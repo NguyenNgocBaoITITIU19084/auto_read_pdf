@@ -674,6 +674,20 @@ export const getStorageUsageApi = async (): Promise<import('../types').StorageUs
 export const cleanStorageApi = async (target: 'zalo_media_cache' | 'backups' | 'database'): Promise<{ target: string; freed_bytes: number }> =>
   (await apiClient.post<{ target: string; freed_bytes: number }>(`/system/storage/clean/${target}`, null, { timeout: LONG_TIMEOUT })).data;
 
+// Permanent archive of Zalo photos and files (dashboard storage card, Zalo tab warning)
+export const getZaloArchiveApi = async (): Promise<import('../types').ZaloArchiveStats> =>
+  (await apiClient.get<import('../types').ZaloArchiveStats>('/zalo/archive')).data;
+
+export const retryZaloArchiveApi = async (): Promise<{ queued: number }> =>
+  (await apiClient.post<{ queued: number }>('/zalo/archive/retry')).data;
+
+export const moveZaloArchiveApi = async (path: string): Promise<import('../types').ZaloArchiveStats['move']> =>
+  (await apiClient.post('/zalo/archive/move', { path })).data;
+
+export const openZaloArchiveApi = async (): Promise<void> => {
+  await apiClient.post('/zalo/archive/open');
+};
+
 // Gate-open hours before the cut-off, per port and cargo type: {"ITC": {"dry": 144, "reefer": 72, "haz": 48}}
 export type PortGateHours = Record<string, { dry: number; reefer: number; haz: number }>;
 

@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Eraser, HardDrive, Loader2, RefreshCw } from 'lucide-react';
-import { StorageItem, StorageUsage } from '../../types';
-import { cleanStorageApi, getStorageUsageApi } from '../../services/api';
+import { AlertTriangle, Eraser, FolderInput, FolderOpen, HardDrive, Loader2, RefreshCw, RotateCw } from 'lucide-react';
+import { StorageItem, StorageUsage, ZaloArchiveStats } from '../../types';
+import {
+  cleanStorageApi, getStorageUsageApi, getZaloArchiveApi, moveZaloArchiveApi, openZaloArchiveApi, retryZaloArchiveApi,
+} from '../../services/api';
 import { useApp } from '../../context/AppContext';
 import { useConfirm } from '../../hooks/useConfirm';
 import { tf } from '../../services/i18nFormat';
@@ -34,6 +36,7 @@ export const StorageCard: React.FC = () => {
   const electronAPI = typeof window !== 'undefined' ? window.electronAPI : undefined;
 
   const [usage, setUsage] = useState<StorageUsage | null>(null);
+  const [archive, setArchive] = useState<ZaloArchiveStats | null>(null);
   const [uiCache, setUiCache] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -42,10 +45,12 @@ export const StorageCard: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [data, ui] = await Promise.all([
+      const [data, ui, arc] = await Promise.all([
         getStorageUsageApi(),
         electronAPI?.getRendererCacheSize ? electronAPI.getRendererCacheSize().catch(() => null) : Promise.resolve(null),
+        getZaloArchiveApi().catch(() => null),
       ]);
+      setArchive(arc);
       setUsage(data);
       setUiCache(ui ? ui.total : null);
       setFailed(false);
@@ -59,6 +64,18 @@ export const StorageCard: React.FC = () => {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (archive?.move?.state !== 'running') return;
+    const id = window.setInterval(async () => {
+      const next = await getZaloArchiveApi().catch(() => null);
+      if (!next) return;
+      setArchive(next);
+      if (next.move?.state === 'done') addToast(tf(s.archiveMoveDone, { target: next.move.target }), 'success');
+      if (next.move?.state === 'failed') addToast(tf(s.archiveMoveFailed, { error: next.move.error }), 'error');
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [archive?.move?.state, addToast, s]);
 
   const item = (id: StorageItem['id']) => usage?.items.find((i) => i.id === id);
 
@@ -112,6 +129,37 @@ export const StorageCard: React.FC = () => {
     </button>
   );
 
+  const iconButton = (label: string, icon: React.ReactNode, onClick: () => void, disabled = false) => (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={label}
+      title={label}
+      className="shrink-0 p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+    >
+      {icon}
+    </button>
+  );
+
+  const moveArchive = async () => {
+    if (!archive || !electronAPI?.selectFolder) return;
+    const picked = await electronAPI.selectFolder(archive.root).catch(() => null);
+    if (!picked) return;
+    const ok = await confirm({
+      title: s.archiveMoveConfirmTitle,
+      message: tf(s.archiveMoveConfirm, { n: archive.counts.saved, target: picked }),
+      confirmText: s.archiveMoveConfirmButton,
+    });
+    if (!ok) return;
+    try {
+      await moveZaloArchiveApi(picked);
+      setArchive(await getZaloArchiveApi());
+    } catch (e: any) {
+      addToast(tf(s.archiveMoveFailed, { error: e?.response?.data?.detail || e?.message || '' }), 'error');
+    }
+  };
+
   const row = (label: string, bytes: number, sub: React.ReactNode, action?: React.ReactNode) => (
     <div className="flex items-center gap-2 px-2 py-1">
       <div className="min-w-0 flex-1">
@@ -158,6 +206,37 @@ export const StorageCard: React.FC = () => {
             cleanButton('database', s.cleanDatabase, db.cleanable),
           )}
           {item('zalo_files') && row(s.zalo_files, item('zalo_files')!.bytes, files(item('zalo_files')!.files))}
+          {archive && (
+            <>
+              {row(
+                s.zaloArchive,
+                archive.saved_bytes,
+                <span title={archive.root}>
+                  {archive.move?.state === 'running'
+                    ? tf(s.archiveMoving, { done: archive.move.done, total: archive.move.total })
+                    : tf(s.archiveCounts, archive.counts)}
+                </span>,
+                <div className="flex items-center gap-1">
+                  {iconButton(s.archiveOpen, <FolderOpen className="w-3 h-3" />, () => void openZaloArchiveApi())}
+                  {electronAPI?.selectFolder &&
+                    iconButton(s.archiveMove, <FolderInput className="w-3 h-3" />, () => void moveArchive(),
+                      archive.move?.state === 'running')}
+                  {archive.counts.failed > 0 &&
+                    iconButton(s.archiveRetry, <RotateCw className="w-3 h-3" />, async () => {
+                      const r = await retryZaloArchiveApi();
+                      addToast(tf(s.archiveRetried, { n: r.queued }), 'success');
+                      void load();
+                    })}
+                </div>,
+              )}
+              {archive.paused && (
+                <div className="flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>{archive.paused}</span>
+                </div>
+              )}
+            </>
+          )}
           {item('zalo_media_cache') && row(
             s.zalo_media_cache, item('zalo_media_cache')!.bytes, files(item('zalo_media_cache')!.files),
             cleanButton('zalo_media_cache', s.clean, item('zalo_media_cache')!.cleanable),

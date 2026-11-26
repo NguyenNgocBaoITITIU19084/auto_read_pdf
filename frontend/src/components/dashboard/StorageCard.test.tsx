@@ -9,9 +9,17 @@ vi.mock('../../hooks/useConfirm', () => ({ useConfirm: () => confirmMock }));
 
 const getStorageUsageApi = vi.fn();
 const cleanStorageApi = vi.fn();
+const getZaloArchiveApi = vi.fn();
+const openZaloArchiveApi = vi.fn();
+const retryZaloArchiveApi = vi.fn();
+const moveZaloArchiveApi = vi.fn();
 vi.mock('../../services/api', () => ({
   getStorageUsageApi: () => getStorageUsageApi(),
   cleanStorageApi: (target: string) => cleanStorageApi(target),
+  getZaloArchiveApi: () => getZaloArchiveApi(),
+  openZaloArchiveApi: () => openZaloArchiveApi(),
+  retryZaloArchiveApi: () => retryZaloArchiveApi(),
+  moveZaloArchiveApi: (p: string) => moveZaloArchiveApi(p),
 }));
 
 import { StorageCard, diskLow, sizeText } from './StorageCard';
@@ -19,6 +27,16 @@ import { StorageCard, diskLow, sizeText } from './StorageCard';
 const s = translations.vi.dashboard.storage;
 const MB = 1024 ** 2;
 const GB = 1024 ** 3;
+
+const archive = (over: Partial<{ failed: number; paused: string }> = {}) => ({
+  root: 'C:\\Data\\Zalo Archive',
+  default_root: 'C:\\Data\\Zalo Archive',
+  counts: { pending: 3, saved: 120, failed: over.failed ?? 2, expired: 5, skipped: 9 },
+  saved_bytes: 50 * MB,
+  free_bytes: 100 * GB,
+  paused: over.paused ?? '',
+  move: null,
+});
 
 const usage = (over: Partial<{ free: number; backupsCleanable: number }> = {}) => ({
   data_dir: '/data',
@@ -40,6 +58,10 @@ describe('StorageCard', () => {
     cleanStorageApi.mockReset();
     confirmMock.mockReset();
     addToast.mockReset();
+    getZaloArchiveApi.mockReset();
+    getZaloArchiveApi.mockResolvedValue(archive());
+    retryZaloArchiveApi.mockReset();
+    retryZaloArchiveApi.mockResolvedValue({ queued: 2 });
   });
 
   it('formats sizes and spots a low disk', () => {
@@ -76,5 +98,24 @@ describe('StorageCard', () => {
     await act(async () => { fireEvent.click(row.querySelector('button')!); });
     expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({ danger: true, message: expect.stringContaining('Xoá 3 bản sao lưu cũ (2.0 MB)') }));
     expect(cleanStorageApi).not.toHaveBeenCalled();
+  });
+
+  it('shows the Zalo archive with open and retry but no clean button', async () => {
+    getStorageUsageApi.mockResolvedValue(usage());
+    render(<StorageCard />);
+    const label = await screen.findByText(s.zaloArchive);
+    const row = label.closest('div.flex') as HTMLElement;
+    expect(row.textContent).toContain('120');
+    expect(screen.getByRole('button', { name: s.archiveOpen })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: s.archiveRetry }));
+    await waitFor(() => expect(retryZaloArchiveApi).toHaveBeenCalled());
+    expect(row.textContent).not.toContain(s.clean);
+  });
+
+  it('warns when the archive is paused', async () => {
+    getStorageUsageApi.mockResolvedValue(usage());
+    getZaloArchiveApi.mockResolvedValue(archive({ paused: 'Ổ đĩa chứa kho Zalo sắp đầy' }));
+    render(<StorageCard />);
+    expect(await screen.findByText(/Ổ đĩa chứa kho Zalo sắp đầy/)).toBeTruthy();
   });
 });

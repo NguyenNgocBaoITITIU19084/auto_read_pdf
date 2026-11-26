@@ -127,6 +127,12 @@ export const getZaloMediaUrl = (url: string): string => {
   return url;
 };
 
+/** The message's photo/file: the archived copy once saved (works after Zalo deletes it), else Zalo's link. */
+export const zaloMessageMediaUrl = (m: Pick<ZaloMessage, 'id' | 'media_url' | 'archive_status'>): string => {
+  if (m.archive_status === 'saved') return `${apiClient.defaults.baseURL || ''}/zalo/messages/${m.id}/file`;
+  return getZaloMediaUrl(m.media_url);
+};
+
 // ---- Watched chats and booking scans ----------------------------------------------------------
 export type ZaloImageScanMode = 'manual' | 'caption' | 'auto';
 

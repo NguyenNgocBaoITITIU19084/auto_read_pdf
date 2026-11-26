@@ -31,7 +31,7 @@ import { useToast } from '../../context/ToastContext';
 import { useApp } from '../../context/AppContext';
 import { useImageQueue } from '../../context/ImageQueueContext';
 import { ImageBookingModal } from '../booking/ImageBookingModal';
-import { getBookingTasksApi } from '../../services/api';
+import { getBookingTasksApi, getZaloArchiveApi } from '../../services/api';
 import { ZaloTemplateManager, type TemplateSelection } from './ZaloTemplateManager';
 import { BookingFillSearch } from './BookingFillSearch';
 import {
@@ -52,7 +52,7 @@ import {
   getZaloConversation,
   getZaloConversations,
   getZaloLinkCandidates,
-  getZaloMediaUrl,
+  zaloMessageMediaUrl,
   getZaloMessages,
   getZaloSession,
   getZaloTemplates,
@@ -349,6 +349,17 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const [reviewFocusId, setReviewFocusId] = useState<string | null>(null);
   const [loadingReview, setLoadingReview] = useState(false);
   const [showBookingSettings, setShowBookingSettings] = useState(false);
+  const [archivePaused, setArchivePaused] = useState('');
+  useEffect(() => {
+    let alive = true;
+    const check = () => getZaloArchiveApi().then((a) => alive && setArchivePaused(a.paused)).catch(() => {});
+    check();
+    const id = window.setInterval(check, 120_000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, []);
   const [bookingSettings, setBookingSettings] = useState<{ collection_id: number | null; image_mode: ZaloImageScanMode }>({
     collection_id: null,
     image_mode: 'manual',
@@ -1159,7 +1170,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   title="Bấm để xem ảnh lớn"
                 >
                   <img
-                    src={getZaloMediaUrl(m.media_url)}
+                    src={zaloMessageMediaUrl(m)}
                     referrerPolicy="no-referrer"
                     alt="Zalo media"
                     loading="lazy"
@@ -1416,6 +1427,11 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           )}
           {bridgeState.lastError && (
             <span className="text-xs text-rose-600 dark:text-rose-400 truncate max-w-md">{bridgeState.lastError}</span>
+          )}
+          {archivePaused && (
+            <span className="text-xs font-semibold text-rose-600 dark:text-rose-400 truncate max-w-md" title={archivePaused}>
+              ⚠ {archivePaused}
+            </span>
           )}
         </div>
 
@@ -1951,7 +1967,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                               title="Bấm để xem ảnh lớn"
                             >
                               <img
-                                src={getZaloMediaUrl(m.media_url)}
+                                src={zaloMessageMediaUrl(m)}
                                 referrerPolicy="no-referrer"
                                 alt="Zalo media"
                                 onLoad={keepPinnedToBottom}
@@ -1964,7 +1980,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                           )}
                           {m.msg_type === 'file' && m.media_url && (
                             <a
-                              href={m.media_url}
+                              href={zaloMessageMediaUrl(m)}
                               target="_blank"
                               rel="noreferrer"
                               className={`flex items-center gap-2 px-2.5 py-2 rounded-lg mb-1 text-xs font-medium underline ${
@@ -2493,7 +2509,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             </span>
             <div className="flex items-center gap-2">
               <a
-                href={getZaloMediaUrl(lightboxMsg.media_url)}
+                href={zaloMessageMediaUrl(lightboxMsg)}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20"
@@ -2519,7 +2535,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
               <ChevronLeft className="w-6 h-6" />
             </button>
             <img
-              src={getZaloMediaUrl(lightboxMsg.media_url)}
+              src={zaloMessageMediaUrl(lightboxMsg)}
               referrerPolicy="no-referrer"
               alt="Ảnh Zalo"
               onClick={(e) => e.stopPropagation()}

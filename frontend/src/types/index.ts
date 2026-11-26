@@ -587,6 +587,19 @@ export interface ZaloConversation {
   updated_at: string;
 }
 
+export type ZaloArchiveStatus = 'pending' | 'saved' | 'failed' | 'expired' | 'skipped';
+
+export interface ZaloArchiveStats {
+  root: string;
+  default_root: string;
+  counts: Record<ZaloArchiveStatus, number>;
+  saved_bytes: number;
+  free_bytes: number | null;
+  /** Why saving is paused (disk full, folder unavailable); '' while it runs */
+  paused: string;
+  move: { state: 'running' | 'done' | 'failed'; done: number; total: number; error: string; target: string } | null;
+}
+
 export interface ZaloMessage {
   id: number;
   msg_id: string | null;
@@ -604,6 +617,8 @@ export interface ZaloMessage {
   reactions?: { icon: string; count: number; mine: boolean; names: string[] }[];
   /** The booking read from this message's file, when it was scanned. */
   booking_scan?: ZaloBookingScan | null;
+  /** Where this message's photo/file stands in the permanent archive (null: no file) */
+  archive_status?: ZaloArchiveStatus | null;
 }
 
 export type ZaloBookingScanStatus =
