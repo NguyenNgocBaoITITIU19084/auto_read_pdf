@@ -285,6 +285,18 @@ _ALLOWED_MEDIA_SUFFIXES = (".zdn.vn", ".zadn.vn", ".dlfl.vn", ".zaloapp.com", ".
 _MEDIA_CACHE_DIR = storage.zalo_media_cache_dir()
 
 
+def _archived_file_response(path: Path) -> FileResponse:
+    """Serve an archived file. The extension comes from the sender: only known-safe types render inline on the
+    app's origin; anything else is a download. Never sniffed."""
+    headers = {"X-Content-Type-Options": "nosniff"}
+    media_type = _INLINE_TYPES.get(path.suffix.lower())
+    if media_type:
+        return FileResponse(path, filename=path.name, media_type=media_type,
+                            content_disposition_type="inline", headers=headers)
+    return FileResponse(path, filename=path.name, media_type="application/octet-stream",
+                        content_disposition_type="attachment", headers=headers)
+
+
 @router.get("/media")
 def proxy_zalo_media(url: str = Query(...)):
     parsed = urlparse(url)
@@ -294,10 +306,7 @@ def proxy_zalo_media(url: str = Query(...)):
 
     archived = zalo_archive.local_path_for_url(url)
     if archived and archived.is_file():
-        try:
-            return FileResponse(archived)
-        except Exception as e:  # fall through to the network path
-            logger.warning(f"Zalo archive: could not serve {archived}: {e}")
+        return _archived_file_response(archived)
 
     _MEDIA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
@@ -356,14 +365,7 @@ def archived_message_file(message_id: int):
     path = zalo_archive.local_path(message_id)
     if not path:
         raise HTTPException(status_code=404, detail="Tệp chưa có trong kho Zalo")
-    headers = {"X-Content-Type-Options": "nosniff"}
-    # The extension comes from the sender: only known-safe types render inline on the app's origin
-    media_type = _INLINE_TYPES.get(path.suffix.lower())
-    if media_type:
-        return FileResponse(path, filename=path.name, media_type=media_type,
-                            content_disposition_type="inline", headers=headers)
-    return FileResponse(path, filename=path.name, media_type="application/octet-stream",
-                        content_disposition_type="attachment", headers=headers)
+    return _archived_file_response(path)
 
 
 # ---------------------------------------------------------------------------
@@ -422,8 +424,10 @@ def message_local_copy(body: LocalCopyIn):
         raise HTTPException(status_code=400, detail="Dữ liệu tệp không hợp lệ")
     message_id = zalo_archive.message_id_for(body.msg_id)
     if message_id is not None:
-        # Off the request thread: the archive may be busy or its disk slow; the worker downloads it later anyway
-        zalo_archive.store_bytes_later(message_id, data, body.file_name)
+        try:  # saved now, or spooled to disk when the archive is busy; never fails the request
+            zalo_archive.store_sent(message_id, data, body.file_name)
+        except Exception as e:  # the worker downloads it later from Zalo's link
+            logger.warning(f"Could not archive sent file {body.file_name}: {e}")
     return {"scan": zalo_booking.attach_local_copy(body.msg_id, body.file_name, data)}
 
 

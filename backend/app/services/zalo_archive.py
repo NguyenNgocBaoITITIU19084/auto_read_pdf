@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -302,13 +303,110 @@ def store_bytes(message_id: int, data: bytes, file_name: str = "") -> Optional[s
     """Archive bytes already in hand (a file sent from this app). Returns the rel path, or None when there is no
     such message or the data is empty. OSError (disk full, folder unavailable) is raised to the caller."""
     msg = _message(message_id)
+    msg = _msg_to_store(message_id, data, file_name)
+    if not msg:
+        return None
+    with _io_lock:
+        return _store_locked(message_id, msg, data)
+
+
+def _msg_to_store(message_id: int, data: bytes, file_name: str) -> Optional[dict]:
+    msg = _message(message_id)
     if not msg or not data:
         return None
     if file_name and msg.get("msg_type") == "file" and not msg.get("content"):
         msg = {**msg, "content": file_name}
+    return msg
+
+
+def _store_locked(message_id: int, msg: dict, data: bytes) -> str:
+    """store_bytes for a caller that already holds _io_lock."""
+    part, sha, size, head = _write_part(archive_root(), message_id, [data])
+    return _finish(message_id, msg, part, sha, size, head)
+
+
+LOCK_WAIT = 1.0  # seconds the request thread waits for _io_lock before spooling to disk
+SPOOL_SUFFIX = ".spool"
+
+
+def _spool(message_id: int, data: bytes) -> Path:
+    """Write the bytes to <root>/.incoming/sent-<id>.spool (unique temp name, fsync, then rename). No lock needed."""
+    d = _incoming_dir(archive_root())
+    tmp = d / f"sent-{message_id}.{uuid.uuid4().hex}.tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        spool = d / f"sent-{message_id}{SPOOL_SUFFIX}"
+        os.replace(tmp, spool)
+        return spool
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def finalize_spool(spool: Path) -> bool:
+    """Archive a spooled file under _io_lock and delete the spool only after it is saved. True when saved."""
+    try:
+        message_id = int(spool.stem.split("-", 1)[1])
+    except (IndexError, ValueError):
+        return False
     with _io_lock:
-        part, sha, size, head = _write_part(archive_root(), message_id, [data])
-        return _finish(message_id, msg, part, sha, size, head)
+        if not spool.is_file():
+            return False  # another thread finished it
+        msg = _message(message_id)
+        if not msg:
+            return False  # keep the bytes
+        part, sha, size, head = _write_part(archive_root(), message_id, _file_chunks(spool))
+        _finish(message_id, msg, part, sha, size, head)
+        spool.unlink(missing_ok=True)
+    return True
+
+
+def finalize_spools() -> int:
+    d = archive_root() / INCOMING
+    if not d.is_dir():
+        return 0
+    done = 0
+    for spool in sorted(d.glob(f"sent-*{SPOOL_SUFFIX}")):
+        try:
+            done += finalize_spool(spool)
+        except OSError:
+            raise
+        except Exception:
+            logger.exception(f"Zalo archive: could not finalize {spool.name}")
+    return done
+
+
+def store_sent(message_id: int, data: bytes, file_name: str = "") -> Optional[threading.Thread]:
+    """Archive a sent file's bytes without ever holding the only copy in memory for long. Lock free within
+    LOCK_WAIT: saved now (returns None). Busy: spooled to disk now, finished by a daemon thread (returned) or by
+    the worker. If even spooling fails, falls back to the in-memory thread."""
+    msg = _msg_to_store(message_id, data, file_name)
+    if not msg:
+        return None
+    if _io_lock.acquire(timeout=LOCK_WAIT):
+        try:
+            _store_locked(message_id, msg, data)
+        finally:
+            _io_lock.release()
+        return None
+    try:
+        spool = _spool(message_id, data)
+    except OSError as e:
+        logger.warning(f"Could not spool sent file {file_name} to disk, keeping it in memory: {e}")
+        return store_bytes_later(message_id, data, file_name)
+
+    def run() -> None:
+        try:
+            finalize_spool(spool)
+        except Exception as e:  # the worker retries the spool on its next round
+            logger.warning(f"Could not archive sent file {file_name}: {e}")
+
+    t = threading.Thread(target=run, name="zalo-archive-spool", daemon=True)
+    t.start()
+    return t
 
 
 def store_bytes_later(message_id: int, data: bytes, file_name: str = "") -> threading.Thread:
@@ -671,6 +769,7 @@ def run_round() -> bool:
             if not _state["checked"]:
                 startup_check()
                 _state["checked"] = True
+            finalize_spools()
             sweep()
             idle = process_pending() == 0
     except OSError as e:

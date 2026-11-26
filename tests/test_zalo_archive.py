@@ -609,41 +609,72 @@ def _post_local_copy(msg_id="sent1", name="KH_DOI_XE.xlsx"):
     })
 
 
-def test_local_copy_of_sent_file_is_archived_for_any_chat(monkeypatch):
-    threads = []
-    real = za.store_bytes_later
+def _sent(msg_id="sent1"):
+    return add_msg(direction="out", msg_type="file", content="KH_DOI_XE.xlsx", url="", msg_id=msg_id)
 
-    def capture(*a, **k):
-        t = real(*a, **k)
-        threads.append(t)
-        return t
 
-    monkeypatch.setattr(za, "store_bytes_later", capture)
-    m = add_msg(direction="out", msg_type="file", content="KH_DOI_XE.xlsx", url="", msg_id="sent1")
+def _spools():
+    return list((za.archive_root() / za.INCOMING).glob("*.spool"))
+
+
+def test_local_copy_with_free_lock_is_saved_before_the_route_returns(monkeypatch):
+    monkeypatch.setattr(za, "store_bytes_later", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no thread")))
+    m = _sent()
     assert _post_local_copy().status_code == 200
-    assert len(threads) == 1 and threads[0].daemon
-    threads[0].join(10)
     assert za.local_path(m["id"]).name.endswith("KH_DOI_XE.xlsx")
+    assert _spools() == []
+
+
+def test_local_copy_with_busy_lock_spools_to_disk_then_finishes(monkeypatch):
+    import time
+
+    monkeypatch.setattr(za, "LOCK_WAIT", 0.05)
+    m = _sent()
+    za._io_lock.acquire()
+    try:
+        t0 = time.time()
+        assert _post_local_copy().status_code == 200
+        assert time.time() - t0 < 5
+        assert len(_spools()) == 1 and za.local_path(m["id"]) is None
+    finally:
+        za._io_lock.release()
+    for _ in range(100):
+        if za.local_path(m["id"]) and not _spools():
+            break
+        time.sleep(0.05)
+    assert za.local_path(m["id"]).name.endswith("KH_DOI_XE.xlsx") and _spools() == []
+
+
+def test_leftover_spool_is_finalized_by_run_round(monkeypatch):
+    monkeypatch.setattr(za, "root_problem", lambda: "")
+    m = _sent()
+    d = za._incoming_dir(za.archive_root())
+    (d / f"sent-{m['id']}.spool").write_bytes(b"PK\x03\x04xlsx")
+    (d / "99.part").write_bytes(b"half")
+    za.startup_check()
+    assert (d / f"sent-{m['id']}.spool").exists() and not (d / "99.part").exists()
+    za.run_round()
+    assert za.local_path(m["id"]).read_bytes() == b"PK\x03\x04xlsx" and _spools() == []
 
 
 def test_local_copy_survives_archive_failure(monkeypatch):
-    threads = []
-    real = za.store_bytes_later
-
-    def capture(*a, **k):
-        t = real(*a, **k)
-        threads.append(t)
-        return t
-
     def boom(*a, **k):
         raise RuntimeError("disk exploded")
 
-    monkeypatch.setattr(za, "store_bytes_later", capture)
-    monkeypatch.setattr(za, "store_bytes", boom)
-    add_msg(direction="out", msg_type="file", content="KH_DOI_XE.xlsx", url="", msg_id="sent1")
+    monkeypatch.setattr(za, "_write_part", boom)
+    _sent()
     assert _post_local_copy().status_code == 200
-    threads[0].join(10)
-    assert not threads[0].is_alive()
+
+
+def test_media_proxy_serves_archived_html_as_attachment():
+    url = "https://f1.dlfl.vn/file/evil.html"
+    m = add_msg(msg_type="file", content="evil.html", url=url)
+    za.store_bytes(m["id"], b"<script>alert(1)</script>")
+    res = client.get("/api/v1/zalo/media", params={"url": url})
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("application/octet-stream")
+    assert res.headers["content-disposition"].startswith("attachment")
+    assert res.headers["x-content-type-options"] == "nosniff"
 
 
 def test_archive_enqueue_failure_never_blocks_intake(monkeypatch):
