@@ -368,6 +368,36 @@ def archived_message_file(message_id: int):
     return _archived_file_response(path)
 
 
+class ArchiveMoveIn(BaseModel):
+    path: str
+
+
+@router.get("/archive")
+def archive_stats():
+    return zalo_archive.stats()
+
+
+@router.post("/archive/retry")
+def archive_retry():
+    return {"queued": zalo_archive.retry_failed()}
+
+
+@router.post("/archive/move")
+def archive_move(body: ArchiveMoveIn):
+    try:
+        return zalo_archive.start_move(body.path)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/archive/open")
+def archive_open():
+    try:
+        return {"root": zalo_archive.open_root()}
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Không mở được thư mục: {e}")
+
+
 # ---------------------------------------------------------------------------
 # Watched chats and booking scans (services/zalo_booking.py)
 # ---------------------------------------------------------------------------

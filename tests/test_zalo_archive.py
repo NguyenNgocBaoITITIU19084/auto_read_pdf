@@ -732,3 +732,190 @@ def test_no_clean_up_touches_the_archive(monkeypatch, tmp_path):
         storage.clean(target)
     assert path.read_bytes() == JPEG
     assert za.statuses_for([m["id"]]) == {m["id"]: "saved"}
+
+
+# ---- Task 5: stats and move --------------------------------------------------------------------
+def test_stats_counts_and_bytes(monkeypatch):
+    a = add_msg(msg_id="a")
+    za.store_bytes(a["id"], JPEG)
+    add_msg(url="https://photo-stal-1.zdn.vn/gr/jpg/a/p.jpg", msg_id="p")
+    za.sweep()
+    s = za.stats()
+    assert s["counts"]["saved"] == 1 and s["counts"]["pending"] == 1
+    assert s["saved_bytes"] == len(JPEG)
+    assert s["root"] == str(za.archive_root())
+    assert client.get("/api/v1/zalo/archive").json()["counts"]["saved"] == 1
+
+
+def test_move_files_copies_verifies_then_switches(tmp_path):
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    old_root = za.archive_root()
+    old_file = za.local_path(m["id"])
+    new_root = tmp_path / "D" / "Kho Zalo"
+    new_root.mkdir(parents=True)
+    za.move_files(old_root, new_root)
+    assert za.archive_root() == new_root
+    assert za.local_path(m["id"]).read_bytes() == JPEG
+    assert not old_file.exists()
+
+
+def test_move_refuses_to_overwrite_a_different_file(tmp_path):
+    m = add_msg()
+    rel = za.store_bytes(m["id"], JPEG)
+    old_root = za.archive_root()
+    new_root = tmp_path / "Kho2"
+    (new_root / rel).parent.mkdir(parents=True)
+    (new_root / rel).write_bytes(b"someone else's file")
+    with pytest.raises(OSError):
+        za.move_files(old_root, new_root)
+    assert za.archive_root() == old_root
+    assert (old_root / rel).read_bytes() == JPEG
+    assert (new_root / rel).read_bytes() == b"someone else's file"
+
+
+def test_start_move_validates_target(tmp_path):
+    with pytest.raises(ValueError):
+        za.start_move(str(za.archive_root()))
+    with pytest.raises(ValueError):
+        za.start_move(str(za.archive_root() / "inside"))
+    res = client.post("/api/v1/zalo/archive/move", json={"path": str(za.archive_root())})
+    assert res.status_code == 400
+
+
+def test_open_and_retry_routes(monkeypatch):
+    opened = []
+    monkeypatch.setattr(za.subprocess, "Popen", lambda cmd: opened.append(cmd))
+    assert client.post("/api/v1/zalo/archive/open").json()["root"] == str(za.archive_root())
+    assert opened
+    gone = add_msg(msg_id="g")
+    za._set(gone["id"], status="failed", attempts=2)
+    assert client.post("/api/v1/zalo/archive/retry").json() == {"queued": 1}
+
+
+# ---- Task 5: move correctness and hardening ----------------------------------------------------
+def test_move_leaves_new_root_usable_by_the_worker(monkeypatch, tmp_path):
+    m = add_msg(msg_id="a")
+    za.store_bytes(m["id"], JPEG)
+    old_root = za.archive_root()
+    (old_root / za.INCOMING / "7.part").write_bytes(b"leftover")
+    new_root = tmp_path / "Kho3"
+    za.move_files(old_root, new_root)
+    assert (new_root / za.INCOMING).is_dir()
+    assert not (new_root / za.INCOMING / "7.part").exists()
+    assert za.root_problem() == ""
+    p = add_msg(url="https://photo-stal-1.zdn.vn/gr/jpg/a/p.jpg", msg_id="p")
+    monkeypatch.setattr(za, "_fetch", fake_fetch({p["media_url"]: (200, JPEG + b"2")}))
+    monkeypatch.setattr(za, "GAP_SECONDS", 0)
+    za.run_round()
+    assert za._state["paused"] == ""
+    assert za.local_path(p["id"]).read_bytes() == JPEG + b"2"
+    assert za.local_path(p["id"]).is_relative_to(new_root)
+
+
+def test_move_finalizes_pending_spools_first(tmp_path):
+    m = add_msg(direction="out", msg_type="file", content="KH.xlsx", url="", msg_id="s1")
+    d = za._incoming_dir(za.archive_root())
+    (d / f"sent-{m['id']}.spool").write_bytes(b"PK\x03\x04xlsx")
+    old_root = za.archive_root()
+    new_root = tmp_path / "Kho4"
+    za.move_files(old_root, new_root)
+    assert za.local_path(m["id"]).read_bytes() == b"PK\x03\x04xlsx"
+    assert za.local_path(m["id"]).is_relative_to(new_root)
+    assert list(new_root.rglob("*.spool")) == []
+
+
+def test_move_aborts_and_keeps_a_spool_that_cannot_be_finalized(tmp_path):
+    add_msg(msg_id="a")
+    d = za._incoming_dir(za.archive_root())
+    (d / "sent-99999.spool").write_bytes(b"orphan bytes")  # no such message: cannot be finalized
+    old_root = za.archive_root()
+    with pytest.raises(OSError, match="sent-99999.spool"):
+        za.move_files(old_root, tmp_path / "Kho5")
+    assert za.archive_root() == old_root
+    assert (d / "sent-99999.spool").read_bytes() == b"orphan bytes"
+
+
+def test_store_bytes_looks_the_message_up_once(monkeypatch):
+    m = add_msg()
+    calls = []
+    real = za._message
+    monkeypatch.setattr(za, "_message", lambda i: calls.append(i) or real(i))
+    za.store_bytes(m["id"], JPEG)
+    assert len(calls) == 1
+
+
+def test_bad_spool_does_not_stall_the_round(monkeypatch):
+    m = _sent()
+    d = za._incoming_dir(za.archive_root())
+    (d / f"sent-{m['id']}.spool").write_bytes(b"x")
+
+    def boom(spool):
+        raise PermissionError(13, "locked")
+
+    monkeypatch.setattr(za, "finalize_spool", boom)
+    p = add_msg(url="https://photo-stal-1.zdn.vn/gr/jpg/a/p.jpg", msg_id="p")
+    monkeypatch.setattr(za, "_fetch", fake_fetch({p["media_url"]: (200, JPEG)}))
+    monkeypatch.setattr(za, "GAP_SECONDS", 0)
+    za.run_round()
+    assert za._state["paused"] == ""
+    assert za.local_path(p["id"]).read_bytes() == JPEG
+    assert (d / f"sent-{m['id']}.spool").exists()
+
+
+def test_disk_full_while_finalizing_a_spool_still_pauses(monkeypatch):
+    import errno
+
+    m = _sent()
+    d = za._incoming_dir(za.archive_root())
+    (d / f"sent-{m['id']}.spool").write_bytes(b"x")
+
+    def full(spool):
+        raise OSError(errno.ENOSPC, "No space left")
+
+    monkeypatch.setattr(za, "finalize_spool", full)
+    with pytest.raises(OSError):
+        za.finalize_spools()
+
+
+def test_unreadable_booking_copy_falls_back_to_download(monkeypatch, tmp_path):
+    m = add_msg()
+    copy = tmp_path / "scan.jpg"
+    copy.write_bytes(JPEG)
+    with db.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO zalo_booking_scans (message_id, account_uid, thread_id, local_path, status, created_at, updated_at)"
+            " VALUES (?, 'u1', 't1', ?, 'saved', '', '');",
+            (m["id"], str(copy)),
+        )
+
+    def locked(path):
+        raise PermissionError(13, "locked")
+
+    monkeypatch.setattr(za, "_file_chunks", locked)
+    monkeypatch.setattr(za, "_fetch", fake_fetch({m["media_url"]: (200, JPEG)}))
+    za.sweep()
+    assert za.process_one(m["id"]) == "saved"
+    assert za._fetch.calls
+    assert za.local_path(m["id"]).read_bytes() == JPEG
+
+
+def test_retry_resets_attempts_so_a_403_gets_its_grace_again(monkeypatch):
+    m = add_msg(msg_id="f")
+    za._set(m["id"], status="expired", attempts=5)
+    assert za.retry_failed() == 1
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT attempts FROM zalo_media_archive WHERE message_id = ?;", (m["id"],)).fetchone()[0] == 0
+    monkeypatch.setattr(za, "_fetch", fake_fetch({m["media_url"]: (403, b"")}))
+    assert za.process_one(m["id"]) == "failed"
+
+
+def test_generic_round_error_shows_the_pause_at_once(monkeypatch):
+    def boom():
+        raise RuntimeError("weird")
+
+    monkeypatch.setattr(za, "sweep", boom)
+    calls = iter(["", "Ổ đĩa sắp đầy"])
+    monkeypatch.setattr(za, "root_problem", lambda: next(calls, "Ổ đĩa sắp đầy"))
+    za.run_round()
+    assert za._state["paused"] == "Ổ đĩa sắp đầy"

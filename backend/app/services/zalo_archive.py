@@ -302,7 +302,6 @@ def _finish(message_id: int, msg: dict, part: Path, sha: str, size: int, head: b
 def store_bytes(message_id: int, data: bytes, file_name: str = "") -> Optional[str]:
     """Archive bytes already in hand (a file sent from this app). Returns the rel path, or None when there is no
     such message or the data is empty. OSError (disk full, folder unavailable) is raised to the caller."""
-    msg = _message(message_id)
     msg = _msg_to_store(message_id, data, file_name)
     if not msg:
         return None
@@ -346,36 +345,51 @@ def _spool(message_id: int, data: bytes) -> Path:
         raise
 
 
-def finalize_spool(spool: Path) -> bool:
-    """Archive a spooled file under _io_lock and delete the spool only after it is saved. True when saved."""
+_missing_logged: set[str] = set()
+
+
+def _finalize_locked(spool: Path) -> bool:
+    """Archive a spooled file for a caller that holds _io_lock; the spool is deleted only after it is saved."""
     try:
         message_id = int(spool.stem.split("-", 1)[1])
     except (IndexError, ValueError):
         return False
-    with _io_lock:
-        if not spool.is_file():
-            return False  # another thread finished it
-        msg = _message(message_id)
-        if not msg:
-            return False  # keep the bytes
-        part, sha, size, head = _write_part(archive_root(), message_id, _file_chunks(spool))
-        _finish(message_id, msg, part, sha, size, head)
-        spool.unlink(missing_ok=True)
+    if not spool.is_file():
+        return False  # another thread finished it
+    msg = _message(message_id)
+    if not msg:
+        if spool.name not in _missing_logged:  # keep the bytes; say so once, not every round
+            _missing_logged.add(spool.name)
+            logger.warning(f"Zalo archive: {spool.name} has no message row; keeping the file")
+        return False
+    part, sha, size, head = _write_part(archive_root(), message_id, _file_chunks(spool))
+    _finish(message_id, msg, part, sha, size, head)
+    spool.unlink(missing_ok=True)
     return True
 
 
+def finalize_spool(spool: Path) -> bool:
+    """Archive a spooled file under _io_lock and delete the spool only after it is saved. True when saved."""
+    with _io_lock:
+        return _finalize_locked(spool)
+
+
+def _spool_files(root: Path) -> list[Path]:
+    d = root / INCOMING
+    return sorted(d.glob(f"sent-*{SPOOL_SUFFIX}")) if d.is_dir() else []
+
+
 def finalize_spools() -> int:
-    d = archive_root() / INCOMING
-    if not d.is_dir():
-        return 0
+    """Finish every spooled sent file. A disk-wide problem (disk full, archive folder gone) is raised so the worker
+    pauses; a spool that fails for any other reason is logged and skipped so it cannot stall the round."""
     done = 0
-    for spool in sorted(d.glob(f"sent-*{SPOOL_SUFFIX}")):
+    for spool in _spool_files(archive_root()):
         try:
             done += finalize_spool(spool)
-        except OSError:
-            raise
-        except Exception:
-            logger.exception(f"Zalo archive: could not finalize {spool.name}")
+        except Exception as e:
+            if (isinstance(e, OSError) and e.errno == errno.ENOSPC) or root_problem():
+                raise
+            logger.warning(f"Zalo archive: could not finalize {spool.name}: {e}")
     return done
 
 
@@ -595,10 +609,17 @@ def process_one(message_id: int) -> str:
 
     copy = _existing_copy(message_id, url)
     if copy:
-        with _io_lock:
-            part, sha, size, head = _write_part(root, message_id, _file_chunks(copy))
-            _finish(message_id, msg, part, sha, size, head)
-        return SAVED
+        try:
+            with _io_lock:
+                part, sha, size, head = _write_part(root, message_id, _file_chunks(copy))
+                _finish(message_id, msg, part, sha, size, head)
+            return SAVED
+        except OSError as e:
+            # An unreadable or locked local copy is not a reason to lose the file: download it instead.
+            # A disk-wide problem is still raised so the worker pauses.
+            if e.errno == errno.ENOSPC or root_problem():
+                raise
+            logger.warning(f"Zalo archive: local copy of message {message_id} unreadable ({e}); downloading instead")
 
     with db.get_connection() as conn:
         row = conn.execute("SELECT attempts FROM zalo_media_archive WHERE message_id = ?;", (message_id,)).fetchone()
@@ -707,7 +728,7 @@ def enqueue(message_id: int) -> None:
 def retry_failed() -> int:
     with db.get_connection() as conn:
         cur = conn.execute(
-            "UPDATE zalo_media_archive SET status = ?, next_try_at = '' WHERE status IN (?, ?);",
+            "UPDATE zalo_media_archive SET status = ?, next_try_at = '', attempts = 0 WHERE status IN (?, ?);",
             (PENDING, FAILED, EXPIRED),
         )
         count = cur.rowcount or 0
@@ -777,6 +798,10 @@ def run_round() -> bool:
         logger.warning(f"Zalo archive paused: {e}")
     except Exception:
         logger.exception("Zalo archive worker failed a round")
+        try:
+            _state["paused"] = root_problem()  # show a pause at once, not on the next round
+        except Exception:
+            pass
     return idle
 
 
@@ -786,3 +811,136 @@ def _loop() -> None:
         if idle or _state["paused"]:
             _wake.wait(SWEEP_EVERY)
             _wake.clear()
+
+
+# ---------------------------------------------------------------------------
+# Status, open, move
+# ---------------------------------------------------------------------------
+def stats() -> dict:
+    root = archive_root()
+    counts = {s: 0 for s in STATUSES}
+    saved_bytes = 0
+    with db.get_connection() as conn:
+        for status, count, size in conn.execute(
+            "SELECT status, COUNT(*), COALESCE(SUM(size), 0) FROM zalo_media_archive GROUP BY status;"
+        ):
+            counts[status] = int(count)
+            if status == SAVED:
+                saved_bytes = int(size)
+    probe = root if root.exists() else root.parent
+    try:
+        free: Optional[int] = shutil.disk_usage(probe).free
+    except OSError:
+        free = None
+    return {
+        "root": str(root),
+        "default_root": str(default_root()),
+        "counts": counts,
+        "saved_bytes": saved_bytes,
+        "free_bytes": free,
+        "paused": _state["paused"],
+        "move": _state["move"],
+    }
+
+
+def open_root() -> str:
+    """Open the archive folder in Finder / File Explorer (the backend runs on the user's own computer)."""
+    root = archive_root()
+    root.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(str(root))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(root)])
+    else:
+        subprocess.Popen(["xdg-open", str(root)])
+    return str(root)
+
+
+def _remove_empty_dirs(root: Path) -> None:
+    for dirpath, _, _ in sorted(os.walk(root), key=lambda t: len(t[0]), reverse=True):
+        try:
+            os.rmdir(dirpath)  # only succeeds when empty
+        except OSError:
+            pass
+
+
+def move_files(old_root: Path, new_root: Path) -> None:
+    """Copy every saved file to the same place under new_root and verify each by sha256; only then switch the
+    setting and delete the old copies. Any failure raises OSError with the old setting and old files untouched.
+    Pending spools are finished first (never deleted); the old .incoming leftovers are not copied."""
+    with _io_lock:
+        for spool in _spool_files(old_root):
+            try:
+                _finalize_locked(spool)
+            except Exception as e:
+                logger.warning(f"Zalo archive: could not finalize {spool.name} before the move: {e}")
+        left = [p.name for p in _spool_files(old_root)]
+        if left:
+            raise OSError("Còn tệp chưa lưu xong trong kho cũ, chưa chuyển được: " + ", ".join(left))
+        with db.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT rel_path, sha256 FROM zalo_media_archive WHERE status = ?;", (SAVED,)
+            ).fetchall()
+        move = _state["move"] or {}
+        move.update({"done": 0, "total": len(rows)})
+        copied: list[Path] = []
+        for rel, sha in rows:
+            src, dst = old_root / rel, new_root / rel
+            if not src.is_file():
+                move["done"] += 1
+                continue  # startup_check re-downloads it
+            if dst.exists():
+                if _sha_of(dst) != sha:
+                    raise OSError(f"Thư mục mới đã có tệp khác cùng tên: {rel}")
+            else:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_name(dst.name + ".part")
+                shutil.copy2(src, tmp)
+                if _sha_of(tmp) != sha:
+                    tmp.unlink(missing_ok=True)
+                    raise OSError(f"Bản chép không khớp bản gốc: {rel}")
+                os.replace(tmp, dst)
+            copied.append(src)
+            move["done"] += 1
+        # root_problem() pauses the worker on a root that holds saved rows but no .incoming: make it first
+        _incoming_dir(new_root)
+        db.set_system_setting(ROOT_SETTING, str(new_root))
+    for src in copied:
+        src.unlink(missing_ok=True)
+    _remove_empty_dirs(old_root)
+
+
+def start_move(new_dir: str) -> dict:
+    """Check the target, then move in the background. ValueError (shown to the user) when the target is unusable."""
+    new_root = Path(new_dir).expanduser().resolve()
+    old_root = archive_root().resolve()
+    if new_root == old_root:
+        raise ValueError("Thư mục mới trùng thư mục hiện tại")
+    if old_root in new_root.parents or new_root in old_root.parents:
+        raise ValueError("Không chọn thư mục nằm trong, hoặc chứa, thư mục kho hiện tại")
+    if (_state["move"] or {}).get("state") == "running":
+        raise ValueError("Đang chuyển kho, chờ xong rồi thử lại")
+    try:
+        new_root.mkdir(parents=True, exist_ok=True)
+        probe = new_root / ".probe"
+        probe.write_bytes(b"ok")
+        probe.unlink()
+        free = shutil.disk_usage(new_root).free
+    except OSError as e:
+        raise ValueError(f"Không ghi được vào {new_root}: {e}")
+    need = int(stats()["saved_bytes"] * 1.1)
+    if free < need:
+        raise ValueError(f"Không đủ chỗ trống ở {new_root}: cần khoảng {need // (1024 * 1024)} MB")
+    _state["move"] = {"state": "running", "done": 0, "total": 0, "error": "", "target": str(new_root)}
+
+    def run() -> None:
+        try:
+            move_files(old_root, new_root)
+            _state["move"]["state"] = "done"
+        except Exception as e:
+            logger.exception("Zalo archive move failed")
+            _state["move"].update({"state": "failed", "error": str(e)[:300]})
+        wake()
+
+    threading.Thread(target=run, name="zalo-archive-move", daemon=True).start()
+    return _state["move"]
