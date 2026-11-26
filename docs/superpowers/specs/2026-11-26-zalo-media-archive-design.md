@@ -132,7 +132,7 @@ the office connection.
 
 These are the "must never be lost" guarantees:
 
-1. **Atomic write.** Bytes go to `<name>.part` in the target folder, are flushed and `fsync`ed, checked against
+1. **Atomic write.** Bytes go to `<archive root>/.incoming/<message id>.part` (same volume, so the final rename is atomic), are flushed and `fsync`ed, checked against
    the expected size and sha256, then renamed into place. A crash leaves at most a stray `.part`, removed on the
    next start.
 2. **Nothing deletes the archive.** No clean-up target, message delete, chat hide or account switch removes
