@@ -617,6 +617,10 @@ def init_db():
         from backend.app.core.outlook import create_outlook_tables
         create_outlook_tables(conn)
 
+        # AI Chatbot sessions and message history
+        from backend.app.core.chat import create_chat_tables
+        create_chat_tables(conn)
+
         # Create system_settings table
         conn.execute("""
             CREATE TABLE IF NOT EXISTS system_settings (

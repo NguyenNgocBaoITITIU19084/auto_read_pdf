@@ -12,6 +12,8 @@ import { getZaloConversations } from './services/zaloApi';
 import { getGmailUnreadCount } from './services/gmailApi';
 import { getOutlookUnreadCount } from './services/outlookApi';
 import type { ZaloDraftRequest } from './components/zalo/ZaloTab';
+import { ChatDrawer } from './components/chat/ChatDrawer';
+import type { ChatAction } from './types/chat';
 
 const DashboardTab = lazy(() => import('./components/dashboard/DashboardTab').then((m) => ({ default: m.DashboardTab })));
 const BookingTab = lazy(() => import('./components/booking/BookingTab').then((m) => ({ default: m.BookingTab })));
@@ -215,6 +217,20 @@ export const App: React.FC = () => {
           {activeTab === 'logs' && <LogsTab />}
         </Suspense>
       </main>
+      <ChatDrawer
+        onConfirmZaloDraft={(action: ChatAction, editedText: string) => {
+          if (action.threadId) {
+            setZaloThreadId(action.threadId);
+          }
+          setZaloDraft({
+            id: Date.now(),
+            text: editedText,
+            threadId: action.threadId || undefined,
+            bookingNo: action.bookingNo || undefined,
+          });
+          setActiveTab('zalo');
+        }}
+      />
       <ToastContainer />
     </div>
   );
