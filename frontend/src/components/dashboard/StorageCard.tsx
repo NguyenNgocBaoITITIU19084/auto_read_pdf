@@ -255,6 +255,12 @@ export const StorageCard: React.FC = () => {
                   <span>{archive.paused}</span>
                 </div>
               )}
+              {archive.warning && (
+                <div className="flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>{archive.warning}</span>
+                </div>
+              )}
             </>
           )}
           {item('zalo_media_cache') && row(

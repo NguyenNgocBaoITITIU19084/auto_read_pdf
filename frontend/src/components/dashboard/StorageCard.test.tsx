@@ -28,13 +28,14 @@ const s = translations.vi.dashboard.storage;
 const MB = 1024 ** 2;
 const GB = 1024 ** 3;
 
-const archive = (over: Partial<{ failed: number; paused: string }> = {}) => ({
+const archive = (over: Partial<{ failed: number; paused: string; warning: string }> = {}) => ({
   root: 'C:\\Data\\Zalo Archive',
   default_root: 'C:\\Data\\Zalo Archive',
   counts: { pending: 3, saved: 120, failed: over.failed ?? 2, expired: 5, skipped: 9 },
   saved_bytes: 50 * MB,
   free_bytes: 100 * GB,
   paused: over.paused ?? '',
+  warning: over.warning ?? '',
   move: null,
 });
 
@@ -123,6 +124,14 @@ describe('StorageCard', () => {
     getZaloArchiveApi.mockResolvedValue(archive({ paused: 'Ổ đĩa chứa kho Zalo sắp đầy' }));
     render(<StorageCard />);
     expect(await screen.findByText(/Ổ đĩa chứa kho Zalo sắp đầy/)).toBeTruthy();
+  });
+
+  it('shows a non-blocking archive warning', async () => {
+    getStorageUsageApi.mockResolvedValue(usage());
+    getZaloArchiveApi.mockResolvedValue(archive({ warning: 'Kho Zalo thiếu 6/10 tệp — tệp mới vẫn được lưu' }));
+    render(<StorageCard />);
+    const note = await screen.findByText(/Kho Zalo thiếu 6\/10 tệp/);
+    expect(note.parentElement?.className).toContain('text-amber-600');
   });
 
   const archiveRow = async () => (await screen.findByText(s.zaloArchive)).closest('div.flex') as HTMLElement;

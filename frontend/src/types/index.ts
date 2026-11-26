@@ -597,6 +597,8 @@ export interface ZaloArchiveStats {
   free_bytes: number | null;
   /** Why saving is paused (disk full, folder unavailable); '' while it runs */
   paused: string;
+  /** Non-blocking notice (many saved files missing, not re-downloaded); '' when there is none */
+  warning: string;
   move: { state: 'running' | 'done' | 'failed'; done: number; total: number; error: string; target: string } | null;
 }
 
