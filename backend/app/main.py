@@ -54,6 +54,9 @@ async def lifespan(app: FastAPI):
     collections = get_collections()
     if not collections:
         create_collection("Default Collection")
+    # Permanent Zalo photo/file archive: sweeps for files not saved yet and downloads them in the background
+    from backend.app.services import zalo_archive
+    zalo_archive.wake()
     # Restore persisted auto-sync schedule (first run is delayed so startup stays fast)
     await restore_auto_sync()
     # Daily log retention (deletes/trims logs older than 3 days); first run is delayed too

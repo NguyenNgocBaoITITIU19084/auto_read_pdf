@@ -364,7 +364,7 @@ def test_disk_error_propagates_and_keeps_row_pending(monkeypatch):
 
 def test_root_problem_reports_unwritable_folder(tmp_path):
     blocker = tmp_path / "file-not-folder"
-    blocker.write_text("x")
+    blocker.write_text("x", encoding="utf-8")
     db.set_system_setting(za.ROOT_SETTING, str(blocker / "Kho"))
     assert "Không ghi được" in za.root_problem()
 
@@ -563,3 +563,61 @@ def test_fetch_closes_the_response_on_error_and_after_streaming(monkeypatch):
     monkeypatch.setattr(za.requests, "get", lambda *a, **k: unread)
     za._fetch("https://a.zdn.vn/x.jpg")[1].close()
     assert unread.closed
+
+
+# ---- Task 4: hooks -----------------------------------------------------------------------------
+from fastapi.testclient import TestClient  # noqa: E402
+
+from backend.app.main import app  # noqa: E402
+from backend.app.services import storage  # noqa: E402
+
+client = TestClient(app)
+
+
+def test_incoming_message_is_queued_and_listed_with_status():
+    res = client.post("/api/v1/zalo/messages/incoming", json={
+        "thread_id": "t1", "msg_id": "live1", "msg_type": "image", "display_name": "Đội xe",
+        "media_url": "https://photo-stal-1.zdn.vn/gr/jpg/a/live1.jpg",
+    })
+    mid = res.json()["message"]["id"]
+    assert za.statuses_for([mid]) == {mid: "pending"}
+    rows = client.get("/api/v1/zalo/conversations/t1/messages").json()
+    assert next(r for r in rows if r["id"] == mid)["archive_status"] == "pending"
+
+
+def test_archived_file_route_serves_the_saved_copy():
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    res = client.get(f"/api/v1/zalo/messages/{m['id']}/file")
+    assert res.status_code == 200 and res.content == JPEG
+    assert client.get("/api/v1/zalo/messages/999999/file").status_code == 404
+
+
+def test_media_proxy_serves_archived_copy_without_network(monkeypatch):
+    m = add_msg(url="https://photo-stal-1.zdn.vn/gr/jxl/a/b.jxl")
+    za.store_bytes(m["id"], JPEG)
+    monkeypatch.setattr("backend.app.api.zalo.requests.get", lambda *a, **k: (_ for _ in ()).throw(AssertionError()))
+    res = client.get("/api/v1/zalo/media", params={"url": m["media_url"]})
+    assert res.status_code == 200 and res.content == JPEG
+
+
+def test_local_copy_of_sent_file_is_archived_for_any_chat():
+    import base64
+
+    m = add_msg(direction="out", msg_type="file", content="KH_DOI_XE.xlsx", url="", msg_id="sent1")
+    client.post("/api/v1/zalo/messages/local-copy", json={
+        "msg_id": "sent1", "file_name": "KH_DOI_XE.xlsx", "data_b64": base64.b64encode(b"PK\x03\x04xlsx").decode(),
+    })
+    assert za.local_path(m["id"]).name.endswith("KH_DOI_XE.xlsx")
+
+
+def test_no_clean_up_touches_the_archive(monkeypatch, tmp_path):
+    # keep the clean-up away from this machine's real image cache in the OS temp folder
+    monkeypatch.setattr(storage, "zalo_media_cache_dir", lambda: tmp_path / "media-cache")
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    path = za.local_path(m["id"])
+    for target in storage.CLEAN_TARGETS:
+        storage.clean(target)
+    assert path.read_bytes() == JPEG
+    assert za.statuses_for([m["id"]]) == {m["id"]: "saved"}

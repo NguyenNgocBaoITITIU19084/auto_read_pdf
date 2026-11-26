@@ -1,5 +1,6 @@
 """Zalo messaging API: conversations, incoming/outgoing messages, driver linking, and message templates."""
 import hashlib
+import logging
 import subprocess
 from pathlib import Path
 from typing import Optional
@@ -13,7 +14,9 @@ from pydantic import BaseModel
 from fastapi.responses import FileResponse
 
 from backend.app.core import zalo as zalo_core
-from backend.app.services import storage, zalo_booking
+from backend.app.services import storage, zalo_archive, zalo_booking
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/zalo", tags=["Zalo"])
 
@@ -161,16 +164,23 @@ def get_messages(
     before_id: Optional[int] = Query(None),
 ):
     rows = zalo_core.list_messages(thread_id, limit=limit, before_id=before_id)
-    scans = zalo_booking.scans_for_messages([r["id"] for r in rows])
+    ids = [r["id"] for r in rows]
+    scans = zalo_booking.scans_for_messages(ids)
+    archived = zalo_archive.statuses_for(ids)
     for r in rows:
         r["booking_scan"] = scans.get(r["id"])
+        r["archive_status"] = archived.get(r["id"])
     return rows
 
 
 def _after_record(res: dict) -> dict:
-    # A booking file in a watched chat (sent by anyone, the user included) goes to the scan queue
-    if res.get("message") and not res.get("duplicate"):
-        zalo_booking.on_message(res["message"], res.get("conversation"))
+    msg = res.get("message")
+    if msg and not res.get("duplicate"):
+        # A booking file in a watched chat (sent by anyone, the user included) goes to the scan queue
+        zalo_booking.on_message(msg, res.get("conversation"))
+        # Every photo and file goes to the permanent archive
+        if msg.get("media_url"):
+            zalo_archive.enqueue(int(msg["id"]))
     return res
 
 
@@ -201,6 +211,8 @@ class BatchMessageItemIn(BaseModel):
 @router.post("/messages/batch")
 def record_messages_batch(items: list[BatchMessageItemIn]):
     inserted = zalo_core.record_messages_batch([i.model_dump() for i in items])
+    if inserted:
+        zalo_archive.wake()  # its sweep picks up the new rows
     return {"inserted": inserted}
 
 
@@ -273,6 +285,10 @@ def proxy_zalo_media(url: str = Query(...)):
     if parsed.scheme not in ("http", "https") or not any(host == s.lstrip(".") or host.endswith(s) for s in _ALLOWED_MEDIA_SUFFIXES):
         raise HTTPException(status_code=400, detail="URL media không hợp lệ")
 
+    archived = zalo_archive.local_path_for_url(url)
+    if archived:
+        return FileResponse(archived)
+
     _MEDIA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
     cached_jpg = _MEDIA_CACHE_DIR / f"{key}.jpg"
@@ -315,6 +331,15 @@ def proxy_zalo_media(url: str = Query(...)):
             raw_jxl.unlink(missing_ok=True)
 
     return Response(content=resp.content, media_type=content_type or "image/jpeg")
+
+
+@router.get("/messages/{message_id}/file")
+def archived_message_file(message_id: int):
+    """The message's photo or file from the permanent archive: works after Zalo has deleted its copy."""
+    path = zalo_archive.local_path(message_id)
+    if not path:
+        raise HTTPException(status_code=404, detail="Tệp chưa có trong kho Zalo")
+    return FileResponse(path, filename=path.name, content_disposition_type="inline")
 
 
 # ---------------------------------------------------------------------------
@@ -371,6 +396,12 @@ def message_local_copy(body: LocalCopyIn):
         data = base64.b64decode(body.data_b64, validate=True)
     except (binascii.Error, ValueError):
         raise HTTPException(status_code=400, detail="Dữ liệu tệp không hợp lệ")
+    message_id = zalo_archive.message_id_for(body.msg_id)
+    if message_id is not None:
+        try:
+            zalo_archive.store_bytes(message_id, data, body.file_name)
+        except OSError as e:  # the worker downloads it later from Zalo's link
+            logger.warning(f"Could not archive sent file {body.file_name}: {e}")
     return {"scan": zalo_booking.attach_local_copy(body.msg_id, body.file_name, data)}
 
 

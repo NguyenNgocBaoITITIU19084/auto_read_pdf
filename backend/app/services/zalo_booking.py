@@ -497,7 +497,12 @@ def process(message_id: int, force: bool = False) -> None:
     # 1. The bytes: the copy on disk when there is one, else download now (links expire)
     data: Optional[bytes] = None
     local = scan.get("local_path") or ""
-    if local and os.path.exists(local):
+    if not (local and os.path.exists(local)):
+        from backend.app.services import zalo_archive  # lazy: zalo_archive imports this module lazily too
+
+        archived = zalo_archive.local_path(message_id)
+        local = str(archived) if archived else ""
+    if local:
         with open(local, "rb") as f:
             data = f.read()
     else:
