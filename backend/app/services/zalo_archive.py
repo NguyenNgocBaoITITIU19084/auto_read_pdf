@@ -605,13 +605,12 @@ def process_one(message_id: int) -> str:
     if not archivable(url, str(msg.get("msg_type") or "")):
         _set(message_id, status=SKIPPED, error="Không phải tệp Zalo")
         return SKIPPED
-    root = archive_root()
 
     copy = _existing_copy(message_id, url)
     if copy:
         try:
             with _io_lock:
-                part, sha, size, head = _write_part(root, message_id, _file_chunks(copy))
+                part, sha, size, head = _write_part(archive_root(), message_id, _file_chunks(copy))
                 _finish(message_id, msg, part, sha, size, head)
             return SAVED
         except OSError as e:
@@ -641,7 +640,7 @@ def process_one(message_id: int) -> str:
         return FAILED
     try:
         with _io_lock:
-            part, sha, size, head = _write_part(root, message_id, chunks)
+            part, sha, size, head = _write_part(archive_root(), message_id, chunks)
             _finish(message_id, msg, part, sha, size, head)
     except requests.RequestException as e:  # the connection dropped mid-download (subclass of OSError: catch first)
         _set(message_id, status=FAILED, attempts=attempts, error=f"Mất kết nối khi tải: {e}"[:300],
@@ -864,11 +863,55 @@ def _remove_empty_dirs(root: Path) -> None:
             pass
 
 
+def _same_path(a: Path, b: Path) -> bool:
+    """True when both names reach the same folder or file: samefile when both exist (folds case, mapped drive vs
+    UNC, links), else a normalised string comparison."""
+    try:
+        if a.exists() and b.exists():
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return os.path.normcase(os.path.normpath(str(a))) == os.path.normcase(os.path.normpath(str(b)))
+
+
+def _is_inside(child: Path, parent: Path) -> bool:
+    return any(_same_path(p, parent) for p in child.parents)
+
+
+def _carry_spools(old_root: Path, new_root: Path) -> None:
+    """Spools written to the old root while the move ran: copy them into the new .incoming (fsync, size check)
+    and only then remove the old ones; the worker finalizes them there. Failures are logged; the old spool stays."""
+    for spool in _spool_files(old_root):
+        try:
+            dst = _incoming_dir(new_root) / spool.name
+            if dst.exists():
+                logger.warning(f"Zalo archive: {dst} already exists; leaving {spool} in the old folder")
+                continue
+            tmp = dst.with_name(f"{spool.stem}.{uuid.uuid4().hex}.tmp")
+            try:
+                shutil.copyfile(spool, tmp)
+                with open(tmp, "rb+") as f:
+                    os.fsync(f.fileno())
+                if tmp.stat().st_size != spool.stat().st_size:
+                    raise OSError("size mismatch")
+                os.replace(tmp, dst)
+            finally:
+                tmp.unlink(missing_ok=True)
+            spool.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning(f"Zalo archive: could not carry {spool.name} to the new folder: {e}")
+
+
 def move_files(old_root: Path, new_root: Path) -> None:
     """Copy every saved file to the same place under new_root and verify each by sha256; only then switch the
     setting and delete the old copies. Any failure raises OSError with the old setting and old files untouched.
-    Pending spools are finished first (never deleted); the old .incoming leftovers are not copied."""
+    Pending spools are finished first (never deleted); the old .incoming leftovers are not copied.
+    Nothing is ever deleted unless the new copy is a different file with the recorded content."""
+    if new_root.exists() and old_root.exists() and os.path.samefile(new_root, old_root):
+        raise OSError("Thư mục mới trùng thư mục kho hiện tại")
     with _io_lock:
+        if not _same_path(archive_root(), old_root):
+            raise OSError("Thư mục kho đã đổi, chưa chuyển được")
         for spool in _spool_files(old_root):
             try:
                 _finalize_locked(spool)
@@ -881,66 +924,80 @@ def move_files(old_root: Path, new_root: Path) -> None:
             rows = conn.execute(
                 "SELECT rel_path, sha256 FROM zalo_media_archive WHERE status = ?;", (SAVED,)
             ).fetchall()
+        if rows and not (old_root / INCOMING).is_dir():
+            raise OSError(f"Kho cũ đang thiếu {len(rows)} tệp — kiểm tra ổ đĩa trước khi chuyển")
+        missing = [rel for rel, _ in rows if not (old_root / rel).is_file()]
+        if missing:
+            raise OSError(f"Kho cũ đang thiếu {len(missing)} tệp — kiểm tra ổ đĩa trước khi chuyển")
         move = _state["move"] or {}
         move.update({"done": 0, "total": len(rows)})
         copied: list[Path] = []
         for rel, sha in rows:
             src, dst = old_root / rel, new_root / rel
-            if not src.is_file():
-                move["done"] += 1
-                continue  # startup_check re-downloads it
             if dst.exists():
+                if os.path.samefile(dst, src):
+                    raise OSError(f"Thư mục mới chính là thư mục cũ: {rel}")
                 if _sha_of(dst) != sha:
                     raise OSError(f"Thư mục mới đã có tệp khác cùng tên: {rel}")
             else:
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                tmp = dst.with_name(dst.name + ".part")
-                shutil.copy2(src, tmp)
-                if _sha_of(tmp) != sha:
+                tmp = dst.with_name(dst.name + f".{uuid.uuid4().hex}.part")
+                try:
+                    shutil.copy2(src, tmp)
+                    if _sha_of(tmp) != sha:
+                        if _sha_of(src) != sha:
+                            raise OSError(f"Tệp gốc đã thay đổi, không khớp bản ghi: {rel}")
+                        raise OSError(f"Bản chép không khớp bản gốc: {rel}")
+                    os.replace(tmp, dst)
+                finally:
                     tmp.unlink(missing_ok=True)
-                    raise OSError(f"Bản chép không khớp bản gốc: {rel}")
-                os.replace(tmp, dst)
             copied.append(src)
             move["done"] += 1
         # root_problem() pauses the worker on a root that holds saved rows but no .incoming: make it first
         _incoming_dir(new_root)
         db.set_system_setting(ROOT_SETTING, str(new_root))
+        _carry_spools(old_root, new_root)
     for src in copied:
         src.unlink(missing_ok=True)
     _remove_empty_dirs(old_root)
+
+
+_move_claim = threading.Lock()
 
 
 def start_move(new_dir: str) -> dict:
     """Check the target, then move in the background. ValueError (shown to the user) when the target is unusable."""
     new_root = Path(new_dir).expanduser().resolve()
     old_root = archive_root().resolve()
-    if new_root == old_root:
-        raise ValueError("Thư mục mới trùng thư mục hiện tại")
-    if old_root in new_root.parents or new_root in old_root.parents:
-        raise ValueError("Không chọn thư mục nằm trong, hoặc chứa, thư mục kho hiện tại")
-    if (_state["move"] or {}).get("state") == "running":
-        raise ValueError("Đang chuyển kho, chờ xong rồi thử lại")
-    try:
-        new_root.mkdir(parents=True, exist_ok=True)
-        probe = new_root / ".probe"
-        probe.write_bytes(b"ok")
-        probe.unlink()
-        free = shutil.disk_usage(new_root).free
-    except OSError as e:
-        raise ValueError(f"Không ghi được vào {new_root}: {e}")
-    need = int(stats()["saved_bytes"] * 1.1)
-    if free < need:
-        raise ValueError(f"Không đủ chỗ trống ở {new_root}: cần khoảng {need // (1024 * 1024)} MB")
-    _state["move"] = {"state": "running", "done": 0, "total": 0, "error": "", "target": str(new_root)}
+    with _move_claim:  # one move at a time: checking and claiming must be one step
+        if (_state["move"] or {}).get("state") == "running":
+            raise ValueError("Đang chuyển kho, chờ xong rồi thử lại")
+        if _same_path(new_root, old_root):
+            raise ValueError("Thư mục mới trùng thư mục hiện tại")
+        if _is_inside(new_root, old_root) or _is_inside(old_root, new_root):
+            raise ValueError("Không chọn thư mục nằm trong, hoặc chứa, thư mục kho hiện tại")
+        try:
+            new_root.mkdir(parents=True, exist_ok=True)
+            probe = new_root / ".probe"
+            probe.write_bytes(b"ok")
+            probe.unlink()
+            free = shutil.disk_usage(new_root).free
+        except OSError as e:
+            raise ValueError(f"Không ghi được vào {new_root}: {e}")
+        need = int(stats()["saved_bytes"] * 1.1)
+        if free < need:
+            raise ValueError(f"Không đủ chỗ trống ở {new_root}: cần khoảng {need // (1024 * 1024)} MB")
+        state = {"state": "running", "done": 0, "total": 0, "error": "", "target": str(new_root)}
+        _state["move"] = state
 
     def run() -> None:
         try:
             move_files(old_root, new_root)
-            _state["move"]["state"] = "done"
+            state["state"] = "done"
         except Exception as e:
             logger.exception("Zalo archive move failed")
-            _state["move"].update({"state": "failed", "error": str(e)[:300]})
+            state.update({"state": "failed", "error": str(e)[:300]})
         wake()
 
     threading.Thread(target=run, name="zalo-archive-move", daemon=True).start()
-    return _state["move"]
+    return state

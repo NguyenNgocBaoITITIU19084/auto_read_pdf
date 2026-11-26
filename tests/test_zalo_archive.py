@@ -20,6 +20,7 @@ def setup_database(tmp_path, monkeypatch):
     monkeypatch.setattr(za, "wake", lambda: None)  # tests drive the worker by hand
     monkeypatch.setitem(za._state, "paused", "")
     monkeypatch.setitem(za._state, "checked", False)
+    monkeypatch.setitem(za._state, "move", None)
     yield
 
 
@@ -919,3 +920,130 @@ def test_generic_round_error_shows_the_pause_at_once(monkeypatch):
     monkeypatch.setattr(za, "root_problem", lambda: next(calls, "Ổ đĩa sắp đầy"))
     za.run_round()
     assert za._state["paused"] == "Ổ đĩa sắp đầy"
+
+
+# ---- Task 5 fix round 1: the move can never delete the archive ---------------------------------
+def _alias_of(root: Path) -> Path:
+    alias = Path(str(root).swapcase())
+    if alias == root or not alias.exists():
+        pytest.skip("case-sensitive filesystem")
+    return alias
+
+
+def test_start_move_refuses_the_same_folder_under_another_spelling():
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    root = za.archive_root()
+    alias = _alias_of(root)
+    with pytest.raises(ValueError):
+        za.start_move(str(alias))
+    assert za.local_path(m["id"]).read_bytes() == JPEG
+    assert za._state["move"] is None or za._state["move"].get("state") != "running"
+
+
+def test_move_files_to_an_alias_of_the_old_root_deletes_nothing():
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    root = za.archive_root()
+    alias = _alias_of(root)
+    with pytest.raises(OSError):
+        za.move_files(root, alias)
+    assert za.local_path(m["id"]).read_bytes() == JPEG
+    assert za.archive_root() == root
+
+
+def test_start_move_rejects_an_old_root_inside_the_new_folder():
+    with pytest.raises(ValueError):
+        za.start_move(str(za.archive_root().parent))
+
+
+def test_move_from_a_root_missing_files_raises_and_changes_nothing(tmp_path):
+    a = add_msg(msg_id="a")
+    b = add_msg(msg_id="b", url="https://photo-stal-1.zdn.vn/gr/jpg/a/b.jpg")
+    za.store_bytes(a["id"], JPEG)
+    za.store_bytes(b["id"], JPEG + b"b")
+    old_root = za.archive_root()
+    za.local_path(a["id"]).unlink()
+    with pytest.raises(OSError, match="1"):
+        za.move_files(old_root, tmp_path / "KhoX")
+    assert za.archive_root() == old_root
+    assert za.local_path(b["id"]).read_bytes() == JPEG + b"b"
+    assert not (tmp_path / "KhoX").exists() or not list((tmp_path / "KhoX").rglob("*.jpg"))
+
+
+def test_move_from_an_offline_root_raises(tmp_path):
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    old_root = za.archive_root()
+    (old_root / za.INCOMING).rmdir()
+    with pytest.raises(OSError):
+        za.move_files(old_root, tmp_path / "KhoY")
+    assert za.archive_root() == old_root
+
+
+def test_original_changed_since_it_was_saved_is_reported(tmp_path):
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    za.local_path(m["id"]).write_bytes(b"edited")
+    with pytest.raises(OSError, match="Tệp gốc đã thay đổi"):
+        za.move_files(za.archive_root(), tmp_path / "KhoZ")
+
+
+def test_move_aborts_when_the_root_is_not_the_one_it_was_started_for(tmp_path):
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    other = tmp_path / "Other"
+    with pytest.raises(OSError):
+        za.move_files(other, tmp_path / "KhoW")
+    assert za.local_path(m["id"]).read_bytes() == JPEG
+
+
+def test_second_start_move_while_one_is_running_is_refused(monkeypatch, tmp_path):
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(za, "move_files", lambda old, new: release.wait(5))
+    za.start_move(str(tmp_path / "K1"))
+    try:
+        with pytest.raises(ValueError, match="Đang chuyển kho"):
+            za.start_move(str(tmp_path / "K2"))
+    finally:
+        release.set()
+
+
+def test_start_move_happy_path_reports_progress(tmp_path):
+    import time
+
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    new_root = tmp_path / "KhoMoi"
+    za.start_move(str(new_root))
+    for _ in range(100):
+        if za.stats()["move"]["state"] != "running":
+            break
+        time.sleep(0.05)
+    mv = za.stats()["move"]
+    assert mv["state"] == "done" and mv["done"] == mv["total"] == 1
+    assert za.archive_root() == new_root.resolve()
+    assert za.local_path(m["id"]).read_bytes() == JPEG
+
+
+def test_spool_arriving_during_the_move_follows_to_the_new_root(monkeypatch, tmp_path):
+    m = _sent()
+    other = add_msg(msg_id="o")
+    za.store_bytes(other["id"], JPEG)
+    old_root = za.archive_root()
+    new_root = tmp_path / "KhoS"
+    real_set = db.set_system_setting
+
+    def set_and_spool(key, value):
+        # a send that spooled to the old root just before the switch
+        (old_root / za.INCOMING / f"sent-{m['id']}.spool").write_bytes(b"PK\x03\x04xlsx")
+        real_set(key, value)
+
+    monkeypatch.setattr(db, "set_system_setting", set_and_spool)
+    za.move_files(old_root, new_root)
+    assert not list((old_root / za.INCOMING).glob("*.spool")) if (old_root / za.INCOMING).exists() else True
+    assert (new_root / za.INCOMING / f"sent-{m['id']}.spool").exists()
+    za.run_round()
+    assert za.local_path(m["id"]).read_bytes() == b"PK\x03\x04xlsx"
