@@ -396,10 +396,22 @@ def _allowed(url: str) -> bool:
     return parsed.scheme in ("http", "https") and any(host == s.lstrip(".") or host.endswith(s) for s in ALLOWED_MEDIA_SUFFIXES)
 
 
+def jpeg_variant(url: str) -> str:
+    """Zalo stores photos as JPEG XL (…/jxl/…/name.jxl), which Chromium and Gemini cannot read; the same
+    CDN serves the photo as JPEG at …/jpg/…/name.jpg. Any other link comes back unchanged."""
+    parsed = urlparse(url or "")
+    if not parsed.path.lower().endswith(".jxl"):
+        return url
+    path = re.sub(r"/jxl/", "/jpg/", parsed.path, count=1, flags=re.IGNORECASE)
+    path = path[: -len(".jxl")] + ".jpg"
+    return parsed._replace(path=path).geturl()
+
+
 def _download(url: str) -> tuple[Optional[bytes], str, str]:
     """(bytes, status, message): status is '' when downloaded."""
     if not _allowed(url):
         return None, ERROR, "Link tệp không thuộc Zalo"
+    url = jpeg_variant(url)
     try:
         resp = requests.get(url, timeout=30, stream=True, headers={"User-Agent": "Mozilla/5.0"})
     except requests.RequestException as e:

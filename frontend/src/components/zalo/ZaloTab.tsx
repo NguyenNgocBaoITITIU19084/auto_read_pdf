@@ -173,6 +173,54 @@ function stickerImageUrl(content: string): string {
   return m ? `https://zalo-api.zadn.vn/api/emoticon/sticker/webpc?eid=${m[2]}&size=130` : '';
 }
 
+/** Text Zalo puts on a photo that has no caption ("[Hình ảnh]"): not worth showing under the photo. */
+const isPhotoPlaceholder = (text: string) => /^\[(hình ảnh|ảnh|photo|image)\]$/i.test((text || '').trim());
+
+/** A photo with no caption of its own: the kind Zalo lays out together when several are sent at once. */
+const isBarePhoto = (m: ZaloMessage) =>
+  m.msg_type === 'image' && !!m.media_url && (!m.content?.trim() || isPhotoPlaceholder(m.content));
+
+// Photos sent in one go reach us as separate messages a few seconds apart.
+const PHOTO_GROUP_GAP_MS = 60_000;
+const msgTime = (m: ZaloMessage) => Date.parse((m.created_at || '').replace(' ', 'T')) || 0;
+
+/** Runs of caption-less photos from the same sender, close in time, become one group (drawn as a grid). */
+function groupPhotos(list: ZaloMessage[]): ZaloMessage[][] {
+  const out: ZaloMessage[][] = [];
+  for (const m of list) {
+    const last = out[out.length - 1];
+    const prev = last?.[last.length - 1];
+    if (
+      prev && isBarePhoto(prev) && isBarePhoto(m) &&
+      prev.direction === m.direction && prev.sender_id === m.sender_id &&
+      Math.abs(msgTime(m) - msgTime(prev)) <= PHOTO_GROUP_GAP_MS
+    ) {
+      last.push(m);
+    } else {
+      out.push([m]);
+    }
+  }
+  return out;
+}
+
+/** One reaction chip for a photo group: the same icon on several photos adds up. */
+function mergeReactions(group: ZaloMessage[]): ZaloMessage['reactions'] {
+  const byIcon = new Map<string, { icon: string; count: number; mine: boolean; names: string[] }>();
+  for (const m of group) {
+    for (const r of m.reactions || []) {
+      const cur = byIcon.get(r.icon);
+      if (cur) {
+        cur.count += r.count;
+        cur.mine = cur.mine || r.mine;
+        cur.names = Array.from(new Set([...cur.names, ...r.names]));
+      } else {
+        byIcon.set(r.icon, { ...r, names: [...r.names] });
+      }
+    }
+  }
+  return Array.from(byIcon.values()).sort((a, b) => b.count - a.count);
+}
+
 /** List preview: stickers read as "[Sticker]" instead of their raw code. */
 function previewText(text: string): string {
   return STICKER_RE.test((text || '').trim()) ? '[Sticker]' : text;
@@ -1087,6 +1135,64 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     }
   };
 
+  /** Several photos sent together, drawn as one grid like Zalo. Each tile opens the viewer and can be scanned. */
+  const renderPhotoGroup = (group: ZaloMessage[]) => {
+    const first = group[0];
+    const last = group[group.length - 1];
+    const isOut = first.direction === 'out';
+    const n = group.length;
+    const cols = n === 2 || n === 4 ? 2 : 3;
+    const tile = n === 2 ? 160 : n === 4 ? 140 : 116;
+    return (
+      <div key={`g${first.id}`} className={`group flex ${isOut ? 'justify-end' : 'justify-start'}`}>
+        <div className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}>
+          <div
+            className="grid gap-0.5 rounded-xl overflow-hidden"
+            style={{ gridTemplateColumns: `repeat(${cols}, ${tile}px)` }}
+          >
+            {group.map((m) => (
+              <div key={m.id} className="group/tile relative bg-slate-200 dark:bg-slate-800" style={{ height: tile }}>
+                <button
+                  type="button"
+                  onClick={() => setLightboxId(m.id)}
+                  className="block w-full h-full cursor-zoom-in"
+                  title="Bấm để xem ảnh lớn"
+                >
+                  <img
+                    src={getZaloMediaUrl(m.media_url)}
+                    referrerPolicy="no-referrer"
+                    alt="Zalo media"
+                    loading="lazy"
+                    onLoad={keepPinnedToBottom}
+                    onError={(e) => {
+                      e.currentTarget.style.opacity = '0';
+                    }}
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+                {!m.booking_scan && isBookingCandidate(m) && (
+                  <button
+                    type="button"
+                    onClick={() => handleScanMessage(m)}
+                    className="absolute top-1 right-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-black/60 text-white opacity-0 group-hover/tile:opacity-100 transition-opacity cursor-pointer"
+                    title="Quét booking từ ảnh này"
+                  >
+                    <ScanLine className="w-3 h-3" /> Quét
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          <ReactionBar reactions={mergeReactions(group)} isOut={isOut} />
+          {group.map((m) => (m.booking_scan ? <React.Fragment key={m.id}>{renderBookingScan(m, isOut)}</React.Fragment> : null))}
+          <span className="text-[10px] text-slate-400 mt-0.5">
+            {n} ảnh • {formatZaloDateTime(last.created_at)}
+          </span>
+        </div>
+      </div>
+    );
+  };
+
   /** The line under a message with a file: where its booking stands, or a button to read it. */
   const renderBookingScan = (m: ZaloMessage, isOut: boolean) => {
     const scan = m.booking_scan;
@@ -1790,7 +1896,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 ) : messages.length === 0 ? (
                   <div className="text-center text-xs text-slate-400 py-8">Chưa có tin nhắn nào trong hội thoại này.</div>
                 ) : (
-                  messages.map((m) => {
+                  groupPhotos(messages).map((group) => {
+                    if (group.length > 1) return renderPhotoGroup(group);
+                    const m = group[0];
                     const isOut = m.direction === 'out';
                     const sticker = stickerImageUrl(m.content);
                     if (sticker) {
@@ -1869,7 +1977,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                               <span className="truncate max-w-[220px]">{m.content || 'Tải tệp đính kèm'}</span>
                             </a>
                           )}
-                          {m.content && !(m.msg_type === 'file' && m.media_url) && (
+                          {m.content &&
+                            !(m.msg_type === 'file' && m.media_url) &&
+                            !(m.msg_type === 'image' && m.media_url && isPhotoPlaceholder(m.content)) && (
                             <div className="whitespace-pre-wrap break-words leading-relaxed">
                               <LinkifiedText text={m.content} isOut={isOut} />
                             </div>

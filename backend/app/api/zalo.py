@@ -279,6 +279,17 @@ def proxy_zalo_media(url: str = Query(...)):
     if cached_jpg.exists():
         return Response(content=cached_jpg.read_bytes(), media_type="image/jpeg")
 
+    # Browsers cannot show JPEG XL and sips (below) exists only on macOS, so ask Zalo for the JPEG copy first.
+    jpg_url = zalo_booking.jpeg_variant(url)
+    if jpg_url != url:
+        try:
+            jpg = requests.get(jpg_url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+            if jpg.ok and jpg.content[:3] == b"\xff\xd8\xff":
+                cached_jpg.write_bytes(jpg.content)
+                return Response(content=jpg.content, media_type="image/jpeg")
+        except requests.RequestException:
+            pass
+
     try:
         resp = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
         resp.raise_for_status()
