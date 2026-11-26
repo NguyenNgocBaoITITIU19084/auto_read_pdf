@@ -2,6 +2,7 @@
 
 Files live under archive_root()/<chat>/<YYYY-MM>/<YYYY-MM-DD HH-MM-SS> <label><ext>. The app never deletes them:
 no clean-up, message delete or account switch touches this folder; only a verified move (move_files) relocates it."""
+import errno
 import hashlib
 import logging
 import os
@@ -36,6 +37,7 @@ BACKOFF_LAST = 21600
 SWEEP_EVERY = 300
 GAP_SECONDS = 0.5
 MIN_FREE_BYTES = 200 * 1024 * 1024
+FORBIDDEN_EXPIRES_AT_ATTEMPT = 4  # HTTP 403 may be a hiccup: retry with backoff before calling the link dead
 
 
 def create_archive_tables(conn) -> None:
@@ -388,6 +390,28 @@ def archivable(media_url: str, msg_type: str) -> bool:
     )
 
 
+class _Stream:
+    """The response body as an iterator that also closes the HTTP response (after the last chunk, on an error,
+    or via close() when it was never read)."""
+
+    def __init__(self, resp):
+        self._resp = resp
+        self._it = self._chunks()
+
+    def _chunks(self):
+        try:
+            yield from self._resp.iter_content(256 * 1024)
+        finally:
+            self._resp.close()
+
+    def __iter__(self):
+        return self._it
+
+    def close(self) -> None:
+        self._it.close()
+        self._resp.close()
+
+
 def _fetch(url: str) -> tuple[int, Optional[Iterable[bytes]], str]:
     """(HTTP status, chunk iterator or None, error). A network failure is status 0."""
     try:
@@ -395,8 +419,9 @@ def _fetch(url: str) -> tuple[int, Optional[Iterable[bytes]], str]:
     except requests.RequestException as e:
         return 0, None, f"Không tải được: {e}"[:300]
     if resp.status_code >= 400:
+        resp.close()
         return resp.status_code, None, f"Zalo trả lỗi {resp.status_code}"
-    return resp.status_code, resp.iter_content(256 * 1024), ""
+    return resp.status_code, _Stream(resp), ""
 
 
 def _file_chunks(path: Path) -> Iterable[bytes]:
@@ -414,7 +439,21 @@ def _existing_copy(message_id: int, media_url: str) -> Optional[Path]:
         return Path(row[0])
     key = hashlib.sha256(media_url.encode("utf-8")).hexdigest()[:24]
     cached = storage.zalo_media_cache_dir() / f"{key}.jpg"
-    return cached if cached.is_file() else None
+    return cached if _whole_jpeg(cached) else None
+
+
+def _whole_jpeg(path: Path) -> bool:
+    """A cached proxy file may be a half-written download: take it only if it starts and ends like a JPEG."""
+    try:
+        if not path.is_file() or path.stat().st_size < 4:
+            return False
+        with open(path, "rb") as f:
+            head = f.read(2)
+            f.seek(-2, os.SEEK_END)
+            tail = f.read(2)
+    except OSError:
+        return False
+    return head == b"\xff\xd8" and tail == b"\xff\xd9"
 
 
 def _next_try(attempts: int) -> str:
@@ -440,31 +479,41 @@ def process_one(message_id: int) -> str:
 
     copy = _existing_copy(message_id, url)
     if copy:
-        part, sha, size, head = _write_part(root, message_id, _file_chunks(copy))
-        _finish(message_id, msg, part, sha, size, head)
+        with _io_lock:
+            part, sha, size, head = _write_part(root, message_id, _file_chunks(copy))
+            _finish(message_id, msg, part, sha, size, head)
         return SAVED
 
     with db.get_connection() as conn:
         row = conn.execute("SELECT attempts FROM zalo_media_archive WHERE message_id = ?;", (message_id,)).fetchone()
     attempts = (int(row[0]) if row else 0) + 1
 
+    # The HTTP request and headers are fetched outside _io_lock; only the body stream is written inside it.
     jpg = jpeg_variant(url)
-    code, chunks, err = _fetch(jpg)
-    if chunks is None and jpg != url:
-        code, chunks, err = _fetch(url)
+    gone, err, chunks = [], "", None
+    for link in ([jpg, url] if jpg != url else [url]):
+        code, chunks, err = _fetch(link)
+        if chunks is not None:
+            break
+        gone.append(code in (404, 410) or (code == 403 and attempts >= FORBIDDEN_EXPIRES_AT_ATTEMPT))
     if chunks is None:
-        if code in (403, 404, 410):
+        if all(gone):
             _set(message_id, status=EXPIRED, attempts=attempts, error="Zalo đã xoá tệp này")
             return EXPIRED
         _set(message_id, status=FAILED, attempts=attempts, error=err, next_try_at=_next_try(attempts))
         return FAILED
     try:
-        part, sha, size, head = _write_part(root, message_id, chunks)
+        with _io_lock:
+            part, sha, size, head = _write_part(root, message_id, chunks)
+            _finish(message_id, msg, part, sha, size, head)
     except requests.RequestException as e:  # the connection dropped mid-download (subclass of OSError: catch first)
         _set(message_id, status=FAILED, attempts=attempts, error=f"Mất kết nối khi tải: {e}"[:300],
              next_try_at=_next_try(attempts))
         return FAILED
-    _finish(message_id, msg, part, sha, size, head)
+    finally:
+        close = getattr(chunks, "close", None)
+        if close:
+            close()
     return SAVED
 
 
@@ -501,12 +550,25 @@ def due(limit: int) -> list[int]:
     return [int(r[0]) for r in rows]
 
 
-def process_pending(limit: int = 20, gap: float = GAP_SECONDS) -> int:
-    """Work through up to `limit` due rows, one at a time. Returns how many were handled."""
+def process_pending(limit: int = 20, gap: Optional[float] = None) -> int:
+    """Work through up to `limit` due rows, one at a time. Returns how many were handled. A disk problem is raised
+    (the worker pauses); any other error fails only that row, so one bad row never stalls the queue."""
+    gap = GAP_SECONDS if gap is None else gap
     done = 0
     for message_id in due(limit):
-        with _io_lock:
+        try:
             process_one(message_id)
+        except Exception as e:
+            if (isinstance(e, OSError) and e.errno == errno.ENOSPC) or root_problem():
+                raise
+            logger.exception(f"Zalo archive: message {message_id} failed")
+            with db.get_connection() as conn:
+                row = conn.execute(
+                    "SELECT attempts FROM zalo_media_archive WHERE message_id = ?;", (message_id,)
+                ).fetchone()
+            attempts = (int(row[0]) if row else 0) + 1
+            _set(message_id, status=FAILED, attempts=attempts, next_try_at=_next_try(attempts),
+                 error=f"{type(e).__name__}: {e}"[:300])
         done += 1
         if gap:
             time.sleep(gap)
@@ -529,7 +591,8 @@ def enqueue(message_id: int) -> None:
 def retry_failed() -> int:
     with db.get_connection() as conn:
         cur = conn.execute(
-            "UPDATE zalo_media_archive SET status = ?, next_try_at = '' WHERE status = ?;", (PENDING, FAILED)
+            "UPDATE zalo_media_archive SET status = ?, next_try_at = '' WHERE status IN (?, ?);",
+            (PENDING, FAILED, EXPIRED),
         )
         count = cur.rowcount or 0
     wake()
@@ -539,16 +602,23 @@ def retry_failed() -> int:
 # ---------------------------------------------------------------------------
 # Worker
 # ---------------------------------------------------------------------------
-_state: dict[str, Any] = {"paused": "", "move": None}
+_state: dict[str, Any] = {"paused": "", "move": None, "checked": False}
 _wake = threading.Event()
 _worker: Optional[threading.Thread] = None
 _worker_lock = threading.Lock()
 
 
 def root_problem() -> str:
-    """'' when the archive folder can be written and has room, else the reason (shown to the user)."""
+    """'' when the archive folder can be written and has room, else the reason (shown to the user).
+    Once files are saved, a root without .incoming is an offline share or empty mount point: nothing is created."""
     root = archive_root()
     try:
+        with db.get_connection() as conn:
+            has_saved = conn.execute(
+                "SELECT 1 FROM zalo_media_archive WHERE status = ? LIMIT 1;", (SAVED,)
+            ).fetchone()
+        if has_saved and not (root / INCOMING).is_dir():
+            return f"Không thấy kho Zalo ở {root} — ổ đĩa hoặc ổ mạng có thể chưa kết nối"
         probe = _incoming_dir(root) / ".probe"
         probe.write_bytes(b"ok")
         probe.unlink()
@@ -556,7 +626,7 @@ def root_problem() -> str:
     except OSError as e:
         return f"Không ghi được vào thư mục kho Zalo {root}: {e}"
     if free < MIN_FREE_BYTES:
-        return f"Ổ đĩa chứa kho Zalo sắp đầy (còn dưới 200 MB) — đang tạm dừng lưu"
+        return "Ổ đĩa chứa kho Zalo sắp đầy (còn dưới 200 MB) — đang tạm dừng lưu"
     return ""
 
 
@@ -574,23 +644,28 @@ def _ensure_worker() -> None:
         _worker.start()
 
 
+def run_round() -> bool:
+    """One pass of the worker. True when there was nothing to do (or the archive is paused)."""
+    idle = True
+    try:
+        _state["paused"] = root_problem()
+        if not _state["paused"]:
+            if not _state["checked"]:
+                startup_check()
+                _state["checked"] = True
+            sweep()
+            idle = process_pending() == 0
+    except OSError as e:
+        _state["paused"] = f"Tạm dừng lưu kho Zalo: {e}"
+        logger.warning(f"Zalo archive paused: {e}")
+    except Exception:
+        logger.exception("Zalo archive worker failed a round")
+    return idle
+
+
 def _loop() -> None:
-    checked = False
     while True:
-        idle = True
-        try:
-            _state["paused"] = root_problem()
-            if not _state["paused"]:
-                if not checked:
-                    startup_check()
-                    checked = True
-                sweep()
-                idle = process_pending() == 0
-        except OSError as e:
-            _state["paused"] = f"Tạm dừng lưu kho Zalo: {e}"
-            logger.warning(f"Zalo archive paused: {e}")
-        except Exception:
-            logger.exception("Zalo archive worker failed a round")
+        idle = run_round()
         if idle or _state["paused"]:
             _wake.wait(SWEEP_EVERY)
             _wake.clear()

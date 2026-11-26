@@ -2,6 +2,7 @@ import hashlib
 from pathlib import Path
 
 import pytest
+import requests
 
 from backend.app.core import database as db
 from backend.app.core import zalo as zalo_core
@@ -17,6 +18,8 @@ def setup_database(tmp_path, monkeypatch):
             "INSERT OR REPLACE INTO zalo_sessions (id, uid, status, updated_at) VALUES (1, 'u1', 'connected', '');"
         )
     monkeypatch.setattr(za, "wake", lambda: None)  # tests drive the worker by hand
+    monkeypatch.setitem(za._state, "paused", "")
+    monkeypatch.setitem(za._state, "checked", False)
     yield
 
 
@@ -369,13 +372,14 @@ def test_root_problem_reports_unwritable_folder(tmp_path):
 def test_chat_folder_same_thread_id_different_accounts_get_distinct_folders():
     add_msg(thread="tX", name="Khach A")
     with db.get_connection() as conn:
-        conn.execute(
-            "INSERT INTO zalo_conversations (account_uid, thread_id, display_name) VALUES ('u2', 'tX', 'Khach A');"
-        )
-        f1 = za.chat_folder(conn, "u1", "tX")
-        f2 = za.chat_folder(conn, "u2", "tX")
-    assert f1 != f2
-    assert f1.casefold() != f2.casefold()
+        for uid in ("u2", "u3"):
+            conn.execute(
+                "INSERT INTO zalo_conversations (account_uid, thread_id, display_name) VALUES (?, 'tX', 'Khach A');",
+                (uid,),
+            )
+        folders = [za.chat_folder(conn, uid, "tX") for uid in ("u1", "u2", "u3")]
+    assert len({f.casefold() for f in folders}) == 3
+    assert folders[2].endswith(" (2)")
 
 
 def test_chat_folder_long_colliding_names_stay_within_limit_and_distinct():
@@ -387,3 +391,175 @@ def test_chat_folder_long_colliding_names_stay_within_limit_and_distinct():
         f2 = za.chat_folder(conn, "u1", "t-bbb222")
     assert len(f1) <= za.MAX_CHAT_FOLDER and len(f2) <= za.MAX_CHAT_FOLDER
     assert f1 != f2
+
+
+# ---- Task 3 fix round 1 ------------------------------------------------------------------------
+def test_round_on_empty_mount_point_pauses_and_touches_nothing():
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    za.local_path(m["id"]).unlink()
+    (za.archive_root() / za.INCOMING).rmdir()  # root exists but is empty, like an unmounted share
+    assert za.run_round() is True
+    assert za._state["paused"]
+    assert not (za.archive_root() / za.INCOMING).exists()
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT status, rel_path FROM zalo_media_archive WHERE message_id = ?;", (m["id"],)).fetchone()
+    assert row[0] == "saved" and row[1]
+
+
+def test_round_on_fresh_archive_creates_root_and_saves(monkeypatch):
+    m = add_msg()
+    monkeypatch.setattr(za, "_fetch", fake_fetch({m["media_url"]: (200, JPEG)}))
+    monkeypatch.setattr(za, "GAP_SECONDS", 0)
+    assert not za.archive_root().exists()
+    assert za.run_round() is False
+    assert za._state["paused"] == ""
+    assert za.local_path(m["id"]).read_bytes() == JPEG
+
+
+def test_one_bad_row_does_not_stall_the_queue(monkeypatch):
+    bad = add_msg(thread="bad", url="https://photo-stal-1.zdn.vn/gr/jpg/a/bad.jpg", created="2026-11-26 09:00:00", msg_id="b")
+    good = add_msg(thread="ok", url="https://photo-stal-1.zdn.vn/gr/jpg/a/ok.jpg", created="2026-11-25 09:00:00", msg_id="g")
+    monkeypatch.setattr(za, "_fetch", fake_fetch({bad["media_url"]: (200, JPEG), good["media_url"]: (200, JPEG + b"2")}))
+    real = za.chat_folder
+
+    def picky(conn, account_uid, thread_id):
+        if thread_id == "bad":
+            raise ValueError("boom")
+        return real(conn, account_uid, thread_id)
+
+    monkeypatch.setattr(za, "chat_folder", picky)
+    za.sweep()
+    assert za.process_pending(limit=10, gap=0) == 2
+    assert za.statuses_for([bad["id"], good["id"]]) == {bad["id"]: "failed", good["id"]: "saved"}
+    with db.get_connection() as conn:
+        attempts, next_try, err = conn.execute(
+            "SELECT attempts, next_try_at, error FROM zalo_media_archive WHERE message_id = ?;", (bad["id"],)
+        ).fetchone()
+    assert attempts == 1 and next_try > za.now_vn_str() and "boom" in err
+    assert not list((za.archive_root() / za.INCOMING).glob("*.part"))
+
+
+def test_403_is_failed_first_then_expired_from_fourth_attempt(monkeypatch):
+    m = add_msg()
+    monkeypatch.setattr(za, "_fetch", fake_fetch({m["media_url"]: (403, b"")}))
+    za.sweep()
+    assert za.process_one(m["id"]) == "failed"
+    za._set(m["id"], attempts=2)
+    assert za.process_one(m["id"]) == "failed"
+    za._set(m["id"], attempts=3)
+    assert za.process_one(m["id"]) == "expired"
+
+
+def test_jxl_expired_only_when_every_link_is_gone(monkeypatch):
+    jxl = "https://photo-stal-1.zdn.vn/gr/jxl/abc/x.jxl"
+    m = add_msg(url=jxl)
+    jpg = "https://photo-stal-1.zdn.vn/gr/jpg/abc/x.jpg"
+    monkeypatch.setattr(za, "_fetch", fake_fetch({jpg: (404, b""), jxl: (500, b"")}))
+    za.sweep()
+    assert za.process_one(m["id"]) == "failed"
+    monkeypatch.setattr(za, "_fetch", fake_fetch({jpg: (404, b""), jxl: (410, b"")}))
+    assert za.process_one(m["id"]) == "expired"
+
+
+def test_retry_failed_also_requeues_expired():
+    gone = add_msg(msg_id="g")
+    za._set(gone["id"], status="expired", attempts=1)
+    assert za.retry_failed() == 1
+    assert za.statuses_for([gone["id"]]) == {gone["id"]: "pending"}
+    assert gone["id"] in za.due(10)
+
+
+def _proxy_cache(monkeypatch, tmp_path, url, data):
+    from backend.app.services import storage
+
+    cache = tmp_path / "proxy-cache"
+    cache.mkdir()
+    monkeypatch.setattr(storage, "zalo_media_cache_dir", lambda: cache)
+    key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
+    (cache / f"{key}.jpg").write_bytes(data)
+
+
+def test_valid_proxy_cache_is_reused_without_download(monkeypatch, tmp_path):
+    m = add_msg()
+    cached = b"\xff\xd8\xff\xe0" + b"full-photo" * 5 + b"\xff\xd9"
+    _proxy_cache(monkeypatch, tmp_path, m["media_url"], cached)
+    monkeypatch.setattr(za, "_fetch", fake_fetch({}))
+    za.sweep()
+    assert za.process_one(m["id"]) == "saved"
+    assert za._fetch.calls == []
+    assert za.local_path(m["id"]).read_bytes() == cached
+
+
+def test_truncated_proxy_cache_is_ignored_and_downloaded(monkeypatch, tmp_path):
+    m = add_msg()
+    _proxy_cache(monkeypatch, tmp_path, m["media_url"], b"\xff\xd8\xff\xe0" + b"cut-off" * 5)
+    monkeypatch.setattr(za, "_fetch", fake_fetch({m["media_url"]: (200, JPEG)}))
+    za.sweep()
+    assert za.process_one(m["id"]) == "saved"
+    assert za._fetch.calls == [m["media_url"]]
+    assert za.local_path(m["id"]).read_bytes() == JPEG
+
+
+def test_jxl_falls_back_to_original_when_jpg_variant_errors(monkeypatch):
+    jxl = "https://photo-stal-1.zdn.vn/gr/jxl/abc/x.jxl"
+    jxl_bytes = b"\xff\xd8\xff\xe0original-link-bytes"
+    m = add_msg(url=jxl)
+    monkeypatch.setattr(za, "_fetch", fake_fetch({
+        "https://photo-stal-1.zdn.vn/gr/jpg/abc/x.jpg": (500, b""), jxl: (200, jxl_bytes)}))
+    za.sweep()
+    assert za.process_one(m["id"]) == "saved"
+    assert za.local_path(m["id"]).read_bytes() == jxl_bytes
+
+
+def test_connection_dropped_mid_stream_is_failed_and_leaves_no_part(monkeypatch):
+    m = add_msg()
+
+    def dropping():
+        yield JPEG
+        raise requests.ConnectionError("reset")
+
+    monkeypatch.setattr(za, "_fetch", lambda url: (200, dropping(), ""))
+    za.sweep()
+    assert za.process_one(m["id"]) == "failed"
+    assert not list((za.archive_root() / za.INCOMING).glob("*.part"))
+
+
+def test_lock_is_not_held_while_the_response_headers_are_fetched(monkeypatch):
+    m = add_msg()
+    seen = []
+
+    def fetch(url):
+        seen.append(za._io_lock.locked())
+        return 200, iter([JPEG]), ""
+
+    monkeypatch.setattr(za, "_fetch", fetch)
+    za.sweep()
+    assert za.process_pending(limit=5, gap=0) == 1
+    assert za.statuses_for([m["id"]]) == {m["id"]: "saved"}
+    assert seen == [False]
+
+
+class _FakeResp:
+    def __init__(self, code):
+        self.status_code, self.closed = code, False
+
+    def iter_content(self, n):
+        yield b"abc"
+
+    def close(self):
+        self.closed = True
+
+
+def test_fetch_closes_the_response_on_error_and_after_streaming(monkeypatch):
+    err = _FakeResp(500)
+    monkeypatch.setattr(za.requests, "get", lambda *a, **k: err)
+    assert za._fetch("https://a.zdn.vn/x.jpg")[1] is None and err.closed
+    ok = _FakeResp(200)
+    monkeypatch.setattr(za.requests, "get", lambda *a, **k: ok)
+    _, chunks, _ = za._fetch("https://a.zdn.vn/x.jpg")
+    assert list(chunks) == [b"abc"] and ok.closed
+    unread = _FakeResp(200)
+    monkeypatch.setattr(za.requests, "get", lambda *a, **k: unread)
+    za._fetch("https://a.zdn.vn/x.jpg")[1].close()
+    assert unread.closed
