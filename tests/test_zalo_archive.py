@@ -84,3 +84,88 @@ def test_archive_root_default_and_setting(tmp_path):
     assert za.archive_root() == Path(db.get_db_path()).parent / "Zalo Archive"
     db.set_system_setting(za.ROOT_SETTING, str(tmp_path / "Kho"))
     assert za.archive_root() == tmp_path / "Kho"
+
+
+# ---- Task 2: atomic save -----------------------------------------------------------------------
+JPEG = b"\xff\xd8\xff\xe0" + b"photo-bytes" * 10
+
+
+def test_store_bytes_writes_file_and_row():
+    m = add_msg()
+    rel = za.store_bytes(m["id"], JPEG)
+    assert rel == "An Lekhac 50H166.23/2026-11/2026-11-26 13-41-05 An Lekhac.jpg"
+    path = za.local_path(m["id"])
+    assert path and path.read_bytes() == JPEG
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT status, sha256, size FROM zalo_media_archive WHERE message_id = ?;", (m["id"],)).fetchone()
+    assert row == ("saved", hashlib.sha256(JPEG).hexdigest(), len(JPEG))
+    assert not list((za.archive_root() / za.INCOMING).glob("*.part"))
+
+
+def test_same_name_different_bytes_gets_numbered_same_bytes_reused():
+    a = add_msg(msg_id="m1")
+    b = add_msg(msg_id="m2")  # same second, same sender -> same name
+    c = add_msg(msg_id="m3")
+    rel_a = za.store_bytes(a["id"], JPEG)
+    rel_b = za.store_bytes(b["id"], JPEG + b"other")
+    rel_c = za.store_bytes(c["id"], JPEG)
+    assert rel_b.endswith("An Lekhac (2).jpg")
+    assert rel_c == rel_a
+
+
+def test_file_message_keeps_its_name():
+    m = add_msg(msg_type="file", content="EIR_TCLU123.pdf", url="https://f.dlfl.vn/x/EIR_TCLU123.pdf")
+    rel = za.store_bytes(m["id"], b"%PDF-1.7 data")
+    assert rel.endswith("2026-11-26 13-41-05 EIR_TCLU123.pdf")
+
+
+def test_failed_write_leaves_no_final_file(monkeypatch):
+    m = add_msg()
+
+    def broken():
+        yield b"\xff\xd8\xff"
+        raise OSError("disk full")
+
+    with pytest.raises(OSError):
+        za._write_part(za.archive_root(), m["id"], broken())
+    assert not list((za.archive_root() / za.INCOMING).glob("*.part"))
+    assert za.local_path(m["id"]) is None
+
+
+def test_lookups():
+    m = add_msg(msg_id="zm-1")
+    za.store_bytes(m["id"], JPEG)
+    assert za.local_path_for_url(m["media_url"]) == za.local_path(m["id"])
+    assert za.statuses_for([m["id"], 999]) == {m["id"]: "saved"}
+    assert za.message_id_for("zm-1") == m["id"]
+    assert za.message_id_for("nope") is None
+
+
+def test_startup_check_removes_parts_and_requeues_missing_files():
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    za.local_path(m["id"]).unlink()
+    stray = za.archive_root() / za.INCOMING / "77.part"
+    stray.write_bytes(b"half")
+    assert za.startup_check() == 1
+    assert not stray.exists()
+    assert za.statuses_for([m["id"]]) == {m["id"]: "pending"}
+
+
+def test_startup_check_does_nothing_when_root_is_missing(tmp_path):
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    db.set_system_setting(za.ROOT_SETTING, str(tmp_path / "offline-share"))
+    assert za.startup_check() == 0
+    assert za.statuses_for([m["id"]]) == {m["id"]: "saved"}
+
+
+def test_chat_folders_stay_distinct_even_when_names_and_id_tails_collide():
+    add_msg(thread="aaa123456", name="Đội xe")
+    add_msg(thread="bbb123456", name="Đội xe")
+    add_msg(thread="ccc123456", name="Đội xe")
+    add_msg(thread="ddd000000", name="đội xe")  # lowercase: same folder on a case-insensitive disk
+    with db.get_connection() as conn:
+        folders = [za.chat_folder(conn, "u1", t) for t in ("aaa123456", "bbb123456", "ccc123456", "ddd000000")]
+    assert folders[0] == "Đội xe"
+    assert len({f.casefold() for f in folders}) == 4
