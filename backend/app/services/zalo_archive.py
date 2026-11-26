@@ -42,7 +42,7 @@ FORBIDDEN_EXPIRES_AT_ATTEMPT = 4  # HTTP 403 may be a hiccup: retry with backoff
 WINDOWS_PATH_LIMIT = 259  # MAX_PATH 260 minus the terminating NUL: a move target whose paths reach this is refused
 DOWNLOAD_DEADLINE = 15 * 60  # one file's whole body (videos included) must arrive within this; _io_lock is held meanwhile
 FULL_SWEEP_EVERY = 30 * 60  # a normal sweep only looks at new messages; the whole table is rescanned this often
-MASS_MISSING_MIN = 5  # startup_check refuses to requeue when at least this many and over half the saved files are gone
+MASS_MISSING_MIN = 5  # startup_check does not requeue (only warns) when at least this many and over half are gone
 _clock = time.monotonic  # looked up at call time so tests can move it
 
 
@@ -228,8 +228,9 @@ def _sha_of(path: Path) -> str:
 
 
 def _has_saved() -> bool:
+    """True once any file was ever placed in the archive: a row of any status still recording where it lives."""
     with db.get_connection() as conn:
-        return conn.execute("SELECT 1 FROM zalo_media_archive WHERE status = ? LIMIT 1;", (SAVED,)).fetchone() is not None
+        return conn.execute("SELECT 1 FROM zalo_media_archive WHERE rel_path != '' LIMIT 1;").fetchone() is not None
 
 
 def _incoming_dir(root: Path, create: bool = False) -> Path:
@@ -512,9 +513,10 @@ def startup_check() -> int:
     app never loses track of where the file belongs). Runs under _io_lock. Skipped entirely when the root is missing
     or lacks .incoming (an offline share or empty mount point must not look like every file was deleted).
     When most files are missing at once (over half, and at least MASS_MISSING_MIN) it is the wrong disk, not files
-    deleted by hand: nothing is reset, the worker is paused with a message and the check is retried later.
-    Returns how many rows went back to pending."""
+    deleted by hand, or the wrong disk: nothing is reset (rows stay saved), a warning is shown and archiving goes on
+    (the .incoming gate already proves this is the configured root). Returns how many rows went back to pending."""
     with _io_lock:
+        _state["warning"] = ""
         root = archive_root()
         incoming = root / INCOMING
         if not incoming.is_dir():
@@ -527,8 +529,8 @@ def startup_check() -> int:
             ).fetchall()
         missing = [(int(mid), rel) for mid, rel in rows if not (root / rel).is_file()]
         if len(missing) >= MASS_MISSING_MIN and len(missing) * 2 > len(rows):
-            _state["paused"] = (f"Kho Zalo thiếu {len(missing)}/{len(rows)} tệp — có thể ổ đĩa chưa đúng; "
-                                "tạm dừng để không mất dấu tệp")
+            _state["warning"] = (f"Kho Zalo thiếu {len(missing)}/{len(rows)} tệp — không tự tải lại để tránh nhầm ổ; "
+                                 "tệp mới vẫn được lưu")
             logger.warning(f"Zalo archive: {len(missing)}/{len(rows)} saved files missing under {root}; not requeuing")
             return 0
         for mid, rel in missing:
@@ -627,6 +629,28 @@ def _next_try(attempts: int) -> str:
     return (now + timedelta(seconds=secs)).strftime(DATETIME_FMT)
 
 
+def _restore_kept(message_id: int) -> bool:
+    """A requeued (or expired) row whose recorded file is back on disk with the recorded sha256 is saved again
+    without a download. True when restored."""
+    with db.get_connection() as conn:
+        row = conn.execute(
+            "SELECT rel_path, sha256 FROM zalo_media_archive WHERE message_id = ? AND status != ?;", (message_id, SAVED)
+        ).fetchone()
+    if not row or not row[0] or not row[1]:
+        return False
+    with _io_lock:
+        root = archive_root()
+        path = root / row[0]
+        try:
+            path.resolve().relative_to(root.resolve())
+            if not path.is_file() or _sha_of(path) != row[1]:
+                return False
+        except (ValueError, OSError):
+            return False
+        _set(message_id, status=SAVED, error="", next_try_at="")
+    return True
+
+
 def process_one(message_id: int) -> str:
     """Archive one message's file and return its new status. Network trouble is recorded on the row; OSError from
     the disk (full, folder gone) is raised so the worker pauses with the row still pending."""
@@ -636,6 +660,8 @@ def process_one(message_id: int) -> str:
     if not msg:
         _set(message_id, status=SKIPPED, error="Tin nhắn không còn")
         return SKIPPED
+    if _restore_kept(message_id):
+        return SAVED
     url = str(msg.get("media_url") or "")
     if not archivable(url, str(msg.get("msg_type") or "")):
         _set(message_id, status=SKIPPED, error="Không phải tệp Zalo")
@@ -788,7 +814,8 @@ def retry_failed() -> int:
 # ---------------------------------------------------------------------------
 # Worker
 # ---------------------------------------------------------------------------
-_state: dict[str, Any] = {"paused": "", "move": None, "checked": False, "sweep_mark": 0, "full_sweep_at": None}
+_state: dict[str, Any] = {"paused": "", "warning": "", "move": None, "checked": False, "sweep_mark": 0,
+                          "full_sweep_at": None}
 _wake = threading.Event()
 _worker: Optional[threading.Thread] = None
 _worker_lock = threading.Lock()
@@ -799,11 +826,7 @@ def root_problem() -> str:
     Once files are saved, a root without .incoming is an offline share or empty mount point: nothing is created."""
     root = archive_root()
     try:
-        with db.get_connection() as conn:
-            has_saved = conn.execute(
-                "SELECT 1 FROM zalo_media_archive WHERE status = ? LIMIT 1;", (SAVED,)
-            ).fetchone()
-        if has_saved and not (root / INCOMING).is_dir():
+        if _has_saved() and not (root / INCOMING).is_dir():
             return f"Không thấy kho Zalo ở {root} — ổ đĩa hoặc ổ mạng có thể chưa kết nối"
         probe = _incoming_dir(root) / ".probe"
         probe.write_bytes(b"ok")
@@ -838,8 +861,6 @@ def run_round() -> bool:
         if not _state["paused"]:
             if not _state["checked"]:
                 startup_check()
-                if _state["paused"]:  # refused a mass reset: write nothing into a root that looks wrong
-                    return True
                 _state["checked"] = True
             finalize_spools()
             sweep()
@@ -890,6 +911,7 @@ def stats() -> dict:
         "saved_bytes": saved_bytes,
         "free_bytes": free,
         "paused": _state["paused"],
+        "warning": _state.get("warning", ""),
         "move": _state["move"],
     }
 

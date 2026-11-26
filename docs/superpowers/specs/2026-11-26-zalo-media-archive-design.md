@@ -150,10 +150,11 @@ These are the "must never be lost" guarantees:
    deleted by hand is downloaded again while its link is still alive. The check runs under the archive's I/O
    lock and **keeps the row's `rel_path`** (the next successful save overwrites it), so the app never loses track
    of where a file belongs. It **never resets en masse**: when over half of the saved files (and at least 5) are
-   missing at once, the disk is probably the wrong one (renamed folder, empty mount point, reassigned drive
-   letter), so nothing is reset, the worker pauses with "Kho Zalo thiếu n/total tệp — có thể ổ đĩa chưa đúng"
-   and the check is retried later. Nothing recreates `<root>/.incoming` once files are saved (only the first
-   write ever, or a move's new root), so an offline root can never pass for an empty one.
+   missing at once, nothing is reset (the rows stay `saved`) and a non-blocking warning ("Kho Zalo thiếu
+   n/total tệp — không tự tải lại để tránh nhầm ổ; tệp mới vẫn được lưu") is shown while new files keep being
+   archived. A requeued or expired row whose file is back with the recorded sha256 is marked `saved` again
+   without a download. Nothing recreates `<root>/.incoming` once any row records a path (only the first write
+   ever, or a move's new root), so an offline, renamed or unmounted root can never pass for an empty one.
 7. Uninstalling the Windows app does not remove its data folder (`nsis.deleteAppDataOnUninstall` is not set);
    keep it that way.
 

@@ -23,6 +23,7 @@ def setup_database(tmp_path, monkeypatch):
     monkeypatch.setitem(za._state, "move", None)
     monkeypatch.setitem(za._state, "sweep_mark", 0)
     monkeypatch.setitem(za._state, "full_sweep_at", None)
+    monkeypatch.setitem(za._state, "warning", "")
     yield
 
 
@@ -1116,27 +1117,84 @@ def test_c1_startup_check_refuses_a_mass_reset():
     for mid in ids[:5]:  # 5 of 8 gone: looks like the wrong disk, not files deleted by hand
         za.local_path(mid).unlink()
     assert za.startup_check() == 0
-    assert "5/8" in za._state["paused"]
+    assert "5/8" in za._state["warning"] and za._state["paused"] == ""
     assert all(_row(mid)[0] == "saved" and _row(mid)[1] for mid in ids)
+    assert "5/8" in za.stats()["warning"]
 
 
-def test_c1_round_stays_paused_and_unchecked_while_a_mass_reset_is_refused(monkeypatch):
-    ids = []
-    for i in range(5):
+def test_n1_mass_missing_warns_but_keeps_archiving_new_files(monkeypatch):
+    ids, rels = [], []
+    for i in range(10):
         m = add_msg(msg_id=f"m{i}", url=f"https://photo-stal-1.zdn.vn/gr/jpg/a/{i}.jpg",
                     created=f"2026-11-26 13:41:0{i}")
-        za.store_bytes(m["id"], JPEG + bytes([i]))
+        rels.append(za.store_bytes(m["id"], JPEG + bytes([i])))
         ids.append(m["id"])
-        za.local_path(m["id"]).unlink()
+    for mid in ids[:6]:  # the user deleted 6 of 10 photos by hand
+        za.local_path(mid).unlink()
     fresh = add_msg(msg_id="fresh", url="https://photo-stal-1.zdn.vn/gr/jpg/a/fresh.jpg")
-    monkeypatch.setattr(za, "_fetch", fake_fetch({fresh["media_url"]: (200, JPEG)}))
+    monkeypatch.setattr(za, "_fetch", fake_fetch({fresh["media_url"]: (200, JPEG + b"fresh")}))
     monkeypatch.setattr(za, "GAP_SECONDS", 0)
     za.run_round()
-    assert "5/5" in za._state["paused"]
-    assert za._state["checked"] is False
-    assert za.local_path(fresh["id"]) is None  # nothing is written into a root that looks wrong
+    assert za._state["paused"] == ""
+    assert "6/10" in za._state["warning"] and "6/10" in za.stats()["warning"]
+    assert za._state["checked"] is True
+    assert [_row(mid) for mid in ids] == [("saved", rel) for rel in rels]  # nothing erased
     za.run_round()
-    assert "5/5" in za._state["paused"]
+    assert za.local_path(fresh["id"]).read_bytes() == JPEG + b"fresh"
+    assert [_row(mid) for mid in ids] == [("saved", rel) for rel in rels]
+
+
+def test_m2_requeued_rows_still_protect_an_offline_root():
+    import os
+
+    m = add_msg(msg_id="old")
+    za.store_bytes(m["id"], JPEG)
+    za.local_path(m["id"]).unlink()
+    assert za.startup_check() == 1  # the only row is now pending, its rel_path kept
+    root = za.archive_root()
+    os.rename(root, root.with_name("gone"))
+    other = add_msg(msg_id="new", url="https://photo-stal-1.zdn.vn/gr/jpg/a/n.jpg")
+    with pytest.raises(OSError):
+        za.store_bytes(other["id"], JPEG + b"n")
+    assert za.root_problem()
+    assert not root.exists()
+
+
+def test_m3_restored_file_is_saved_again_without_download(monkeypatch):
+    m = add_msg()
+    rel = za.store_bytes(m["id"], JPEG)
+    path = za.local_path(m["id"])
+    path.rename(path.with_name("aside.jpg"))
+    assert za.startup_check() == 1
+    path.with_name("aside.jpg").rename(path)  # the user puts it back
+    monkeypatch.setattr(za, "_fetch", fake_fetch({}))
+    assert za.process_one(m["id"]) == "saved"
+    assert za._fetch.calls == []
+    assert _row(m["id"]) == ("saved", rel)
+    assert za.local_path(m["id"]).read_bytes() == JPEG
+
+
+def test_m3_expired_row_with_its_file_back_is_saved_on_retry(monkeypatch):
+    m = add_msg()
+    rel = za.store_bytes(m["id"], JPEG)
+    za._set(m["id"], status="expired", error="Zalo đã xoá tệp này")  # rel_path kept
+    assert za.retry_failed() == 1
+    monkeypatch.setattr(za, "_fetch", fake_fetch({}))
+    assert za.process_one(m["id"]) == "saved"
+    assert za._fetch.calls == [] and _row(m["id"]) == ("saved", rel)
+
+
+def test_m3_kept_path_with_different_content_is_downloaded_again(monkeypatch):
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    path = za.local_path(m["id"])
+    za._set(m["id"], status="pending")
+    path.write_bytes(b"someone edited it")
+    monkeypatch.setattr(za, "_fetch", fake_fetch({m["media_url"]: (200, JPEG)}))
+    assert za.process_one(m["id"]) == "saved"
+    assert za._fetch.calls == [m["media_url"]]
+    assert path.read_bytes() == b"someone edited it"  # never overwritten
+    assert za.local_path(m["id"]).read_bytes() == JPEG
 
 
 def test_c1_requeued_row_keeps_its_path_until_saved_again(monkeypatch):
