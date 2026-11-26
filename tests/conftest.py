@@ -2,6 +2,11 @@ import os
 import pytest
 from pathlib import Path
 
+# FastAPI's TestClient sends "Host: testserver"; the desktop backend only accepts loopback Host names (DNS-rebinding
+# guard), so treat that name as loopback for the test run.
+from backend.app.core import origin_guard as _origin_guard
+_origin_guard.LOOPBACK_HOSTNAMES.add("testserver")
+
 @pytest.fixture(scope="session", autouse=True)
 def isolated_test_db(tmp_path_factory):
     temp_dir = tmp_path_factory.mktemp("test_db_dir")

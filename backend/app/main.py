@@ -19,6 +19,7 @@ configure_logging()
 logger = logging.getLogger("backend.main")
 
 from backend.app.core.request_logging import RequestLoggingMiddleware
+from backend.app.core.origin_guard import ALLOWED_ORIGINS, OriginGuardMiddleware
 from backend.app.core.config import BACKEND_HOST, BACKEND_PORT
 from backend.app.core.database import init_db, get_collections, create_collection
 from backend.app.core.version import APP_VERSION
@@ -73,15 +74,18 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Enable CORS for Electron / React Vite dev server
+# CORS only for the real front ends (the packaged Electron renderer sends no Origin and needs none).
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=list(ALLOWED_ORIGINS),
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["X-Request-ID", "Content-Disposition"],
 )
+
+# Outside CORS: 403 for POST/PUT/PATCH/DELETE from any other Origin, and no non-loopback Host on the desktop.
+app.add_middleware(OriginGuardMiddleware)
 
 # Per-request log line, X-Request-ID header, and JSON lookup code on unhandled 500s.
 app.add_middleware(RequestLoggingMiddleware)
