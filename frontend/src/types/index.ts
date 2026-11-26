@@ -602,6 +602,43 @@ export interface ZaloArchiveStats {
   move: { state: 'running' | 'done' | 'failed'; done: number; total: number; error: string; target: string } | null;
 }
 
+/** One photo, file or link in a chat's "Ảnh, file, link" panel (GET /zalo/conversations/{id}/media). */
+export type ZaloMediaKind = 'image' | 'file' | 'link';
+
+export interface ZaloMediaItem {
+  /** Unique per item: a text message with two links gives "<id>-0" and "<id>-1" */
+  key: string;
+  /** The message id (opens the archived file, finds the photo in the viewer) */
+  id: number;
+  kind: ZaloMediaKind;
+  msg_type: ZaloMessage['msg_type'];
+  created_at: string;
+  direction: 'in' | 'out';
+  sender_id: string;
+  sender_name: string;
+  /** File name, or the link card's / message's text */
+  name: string;
+  /** Where it points: Zalo's link for photos and files, the web address for links */
+  url: string;
+  media_url: string;
+  archive_status: ZaloArchiveStatus | null;
+  /** Bytes saved in the archive (0 when not saved yet) */
+  size: number;
+}
+
+export interface ZaloMediaPage {
+  items: ZaloMediaItem[];
+  /** Pass back as before_id for the next page; null at the end */
+  next_before_id: number | null;
+}
+
+export interface ZaloMediaSender {
+  sender_id: string;
+  sender_name: string;
+  is_me: boolean;
+  count: number;
+}
+
 export interface ZaloMessage {
   id: number;
   msg_id: string | null;

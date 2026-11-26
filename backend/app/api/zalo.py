@@ -3,7 +3,7 @@ import hashlib
 import logging
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import urlparse
 
 import requests
@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from fastapi.responses import FileResponse
 
 from backend.app.core import zalo as zalo_core
-from backend.app.services import storage, zalo_archive, zalo_booking
+from backend.app.services import storage, zalo_archive, zalo_booking, zalo_media
 
 logger = logging.getLogger(__name__)
 
@@ -394,6 +394,36 @@ def archive_move(body: ArchiveMoveIn):
 def archive_open():
     try:
         return {"root": zalo_archive.open_root()}
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Không mở được thư mục: {e}")
+
+
+# ---------------------------------------------------------------------------
+# One chat's photos, files and links (the "Ảnh, file, link" panel, services/zalo_media.py)
+# ---------------------------------------------------------------------------
+@router.get("/conversations/{thread_id}/media")
+def conversation_media(
+    thread_id: str,
+    kind: Literal["image", "file", "link"] = Query("image"),
+    sender_id: Optional[str] = Query(None),
+    q: str = Query(""),
+    before_id: Optional[int] = Query(None),
+    limit: int = Query(60, ge=1, le=200),
+):
+    return zalo_media.list_media(thread_id, kind, sender_id=sender_id, q=q, before_id=before_id, limit=limit)
+
+
+@router.get("/conversations/{thread_id}/media/senders")
+def conversation_media_senders(thread_id: str):
+    return zalo_media.list_senders(thread_id)
+
+
+@router.post("/conversations/{thread_id}/archive-folder/open")
+def open_conversation_archive_folder(thread_id: str):
+    try:
+        return {"path": zalo_archive.open_chat_folder(thread_id)}
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
     except OSError as e:
         raise HTTPException(status_code=500, detail=f"Không mở được thư mục: {e}")
 

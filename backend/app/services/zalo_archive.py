@@ -920,13 +920,39 @@ def open_root() -> str:
     """Open the archive folder in Finder / File Explorer (the backend runs on the user's own computer)."""
     root = archive_root()
     _incoming_dir(root)  # creates the root on a fresh archive; raises OSError (nothing created) when it is offline
-    if sys.platform == "win32":
-        os.startfile(str(root))  # type: ignore[attr-defined]
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(root)])
-    else:
-        subprocess.Popen(["xdg-open", str(root)])
+    _open_path(root)
     return str(root)
+
+
+def _open_path(path: Path) -> None:
+    if sys.platform == "win32":
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
+def open_chat_folder(thread_id: str) -> str:
+    """Open one chat's folder in the archive (active Zalo account). LookupError when nothing of it is saved yet;
+    OSError when the archive is offline (nothing is created then)."""
+    with db.get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT f.folder FROM zalo_archive_folders f JOIN zalo_sessions s ON s.id = 1 AND s.uid = f.account_uid
+            WHERE f.thread_id = ?;
+            """,
+            (thread_id,),
+        ).fetchone()
+    if not row:
+        raise LookupError("Chưa có ảnh hay tệp nào của cuộc trò chuyện này được lưu vào kho")
+    root = archive_root()
+    _incoming_dir(root)  # the offline gate: raises instead of creating anything
+    path = root / row[0]
+    if not path.is_dir():
+        raise LookupError("Chưa có ảnh hay tệp nào của cuộc trò chuyện này được lưu vào kho")
+    _open_path(path)
+    return str(path)
 
 
 def _remove_empty_dirs(root: Path) -> None:

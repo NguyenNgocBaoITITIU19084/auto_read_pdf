@@ -1,5 +1,14 @@
 import { apiClient } from './api';
-import type { ZaloBookingScan, ZaloConversation, ZaloMessage, ZaloTemplate, ZaloUnlinkedDriver } from '../types';
+import type {
+  ZaloBookingScan,
+  ZaloConversation,
+  ZaloMediaKind,
+  ZaloMediaPage,
+  ZaloMediaSender,
+  ZaloMessage,
+  ZaloTemplate,
+  ZaloUnlinkedDriver,
+} from '../types';
 
 export type ZaloFilter = 'all' | 'drivers' | 'unread' | 'pending' | 'watching' | 'hidden';
 
@@ -224,4 +233,22 @@ export const getZaloBookingSettings = async (): Promise<{ collection_id: number 
 export const saveZaloBookingSettings = async (payload: { collection_id: number | null; image_mode: ZaloImageScanMode }) => {
   const res = await apiClient.put('/zalo/booking-settings', payload);
   return res.data as { collection_id: number | null; image_mode: ZaloImageScanMode };
+};
+
+// ---- One chat's photos, files and links (the "Ảnh, file, link" panel) -----------------------------
+export const getZaloConversationMedia = async (
+  threadId: string,
+  params: { kind: ZaloMediaKind; sender_id?: string; q?: string; before_id?: number; limit?: number },
+): Promise<ZaloMediaPage> => {
+  const res = await apiClient.get<ZaloMediaPage>(`/zalo/conversations/${encodeURIComponent(threadId)}/media`, { params });
+  return res.data;
+};
+
+export const getZaloMediaSenders = async (threadId: string): Promise<ZaloMediaSender[]> => {
+  const res = await apiClient.get<ZaloMediaSender[]>(`/zalo/conversations/${encodeURIComponent(threadId)}/media/senders`);
+  return res.data;
+};
+
+export const openZaloChatArchiveFolder = async (threadId: string): Promise<void> => {
+  await apiClient.post(`/zalo/conversations/${encodeURIComponent(threadId)}/archive-folder/open`);
 };

@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Images,
   Link2,
   Unlink,
   LogOut,
@@ -34,6 +35,7 @@ import { ImageBookingModal } from '../booking/ImageBookingModal';
 import { getBookingTasksApi, getZaloArchiveApi } from '../../services/api';
 import { ZaloTemplateManager, type TemplateSelection } from './ZaloTemplateManager';
 import { BookingFillSearch } from './BookingFillSearch';
+import { ZaloMediaPanel } from './ZaloMediaPanel';
 import {
   BOOKING_FIELD_KEYS,
   categoryOf,
@@ -344,6 +346,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [lightboxId, setLightboxId] = useState<number | null>(null);
+  const [lightboxList, setLightboxList] = useState<ZaloMessage[] | null>(null);
+  // The right panel shows the open chat's photos, files and links instead of today's tasks.
+  const [mediaPanelOpen, setMediaPanelOpen] = useState(false);
   const [linkTarget, setLinkTarget] = useState<ZaloConversation | null>(null);
   const [bookingSummary, setBookingSummary] = useState({ pending_review: 0, in_progress: 0 });
   // The Booking tab's "Đọc & Kiểm Tra Booking" window, opened here on bookings read from Zalo
@@ -883,19 +888,24 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
 
   // Images of the open chat in order, for the viewer's previous/next.
   const imageMessages = useMemo(() => messages.filter((m) => m.msg_type === 'image' && m.media_url), [messages]);
-  const lightboxIndex = lightboxId === null ? -1 : imageMessages.findIndex((m) => m.id === lightboxId);
-  const lightboxMsg = lightboxIndex >= 0 ? imageMessages[lightboxIndex] : null;
+  // The viewer walks the chat's loaded photos, or the list it was opened with (the "Ảnh, file, link" panel).
+  const lightboxItems = lightboxList ?? imageMessages;
+  useEffect(() => {
+    if (lightboxId === null) setLightboxList(null);
+  }, [lightboxId]);
+  const lightboxIndex = lightboxId === null ? -1 : lightboxItems.findIndex((m) => m.id === lightboxId);
+  const lightboxMsg = lightboxIndex >= 0 ? lightboxItems[lightboxIndex] : null;
 
   useEffect(() => {
     if (!lightboxMsg) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setLightboxId(null);
-      else if (e.key === 'ArrowLeft' && lightboxIndex > 0) setLightboxId(imageMessages[lightboxIndex - 1].id);
-      else if (e.key === 'ArrowRight' && lightboxIndex < imageMessages.length - 1) setLightboxId(imageMessages[lightboxIndex + 1].id);
+      else if (e.key === 'ArrowLeft' && lightboxIndex > 0) setLightboxId(lightboxItems[lightboxIndex - 1].id);
+      else if (e.key === 'ArrowRight' && lightboxIndex < lightboxItems.length - 1) setLightboxId(lightboxItems[lightboxIndex + 1].id);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [lightboxMsg, lightboxIndex, imageMessages]);
+  }, [lightboxMsg, lightboxIndex, lightboxItems]);
 
   // Each action takes the chat it acts on, so the header and the right-click menu share them.
   // The snapshot is refreshed only when that chat is the open one.
@@ -1797,6 +1807,19 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => setMediaPanelOpen((v) => !v)}
+                  title="Ảnh, file, link của cuộc trò chuyện này"
+                  aria-pressed={mediaPanelOpen}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                    mediaPanelOpen
+                      ? 'bg-blue-600 text-white hover:bg-blue-700'
+                      : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Images className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">Ảnh, file, link</span>
+                </button>
                 {selectedConv.thread_type === 'user' &&
                   (selectedConv.driver_id !== null ? (
                     <span className="inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-lg text-xs font-semibold whitespace-nowrap bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
@@ -2212,6 +2235,17 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
 
         {/* Right: Context Panel (Today's tasks & safe tips) */}
         <div className="w-72 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shrink-0 overflow-hidden">
+          {mediaPanelOpen && selectedConv ? (
+            <ZaloMediaPanel
+              conv={selectedConv}
+              onClose={() => setMediaPanelOpen(false)}
+              onOpenPhoto={(photos, id) => {
+                setLightboxList(photos);
+                setLightboxId(id);
+              }}
+            />
+          ) : (
+          <>
           <div className="px-3 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <span className="text-xs font-bold text-slate-700 dark:text-slate-200">Việc hôm nay (Chèn nhanh)</span>
             <span title={t.tabs.zalo}>
@@ -2252,6 +2286,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 text-[11px] text-slate-500 dark:text-slate-400">
             Gửi nhóm tự động giãn cách <b>1.5–3s/người</b> để bảo vệ tài khoản Zalo.
           </div>
+          </>
+          )}
         </div>
       </div>
       )}
@@ -2512,7 +2548,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
         >
           <div className="flex items-center justify-between px-4 py-3 text-white/90 text-xs" onClick={(e) => e.stopPropagation()}>
             <span>
-              {lightboxIndex + 1}/{imageMessages.length} • {lightboxMsg.direction === 'out' ? 'Bạn gửi' : lightboxMsg.sender_name || selectedConv?.driver_name || selectedConv?.display_name || ''} •{' '}
+              {lightboxIndex + 1}/{lightboxItems.length} • {lightboxMsg.direction === 'out' ? 'Bạn gửi' : lightboxMsg.sender_name || selectedConv?.driver_name || selectedConv?.display_name || ''} •{' '}
               {formatZaloDateTime(lightboxMsg.created_at)}
             </span>
             <div className="flex items-center gap-2">
@@ -2544,7 +2580,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                if (lightboxIndex > 0) setLightboxId(imageMessages[lightboxIndex - 1].id);
+                if (lightboxIndex > 0) setLightboxId(lightboxItems[lightboxIndex - 1].id);
               }}
               disabled={lightboxIndex <= 0}
               className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white disabled:opacity-20 cursor-pointer shrink-0"
@@ -2564,9 +2600,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                if (lightboxIndex < imageMessages.length - 1) setLightboxId(imageMessages[lightboxIndex + 1].id);
+                if (lightboxIndex < lightboxItems.length - 1) setLightboxId(lightboxItems[lightboxIndex + 1].id);
               }}
-              disabled={lightboxIndex >= imageMessages.length - 1}
+              disabled={lightboxIndex >= lightboxItems.length - 1}
               className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white disabled:opacity-20 cursor-pointer shrink-0"
               title="Ảnh sau (→)"
             >
