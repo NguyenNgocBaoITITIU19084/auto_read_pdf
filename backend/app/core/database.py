@@ -621,6 +621,10 @@ def init_db():
         from backend.app.core.chat import create_chat_tables
         create_chat_tables(conn)
 
+        # Permanent archive of Zalo photos and files (services/zalo_archive.py)
+        from backend.app.services.zalo_archive import create_archive_tables
+        create_archive_tables(conn)
+
         # Create system_settings table
         conn.execute("""
             CREATE TABLE IF NOT EXISTS system_settings (
