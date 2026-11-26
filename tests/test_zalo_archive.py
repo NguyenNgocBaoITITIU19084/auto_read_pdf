@@ -111,6 +111,8 @@ def test_same_name_different_bytes_gets_numbered_same_bytes_reused():
     rel_c = za.store_bytes(c["id"], JPEG)
     assert rel_b.endswith("An Lekhac (2).jpg")
     assert rel_c == rel_a
+    assert (za.archive_root() / rel_a).read_bytes() == JPEG  # the first file is never overwritten
+    assert (za.archive_root() / rel_b).read_bytes() == JPEG + b"other"
 
 
 def test_file_message_keeps_its_name():
@@ -119,7 +121,7 @@ def test_file_message_keeps_its_name():
     assert rel.endswith("2026-11-26 13-41-05 EIR_TCLU123.pdf")
 
 
-def test_failed_write_leaves_no_final_file(monkeypatch):
+def test_failed_write_leaves_no_final_file():
     m = add_msg()
 
     def broken():
@@ -130,6 +132,69 @@ def test_failed_write_leaves_no_final_file(monkeypatch):
         za._write_part(za.archive_root(), m["id"], broken())
     assert not list((za.archive_root() / za.INCOMING).glob("*.part"))
     assert za.local_path(m["id"]) is None
+
+
+def test_failure_after_write_part_leaves_no_part(monkeypatch):
+    m = add_msg()
+
+    def boom(*a, **k):
+        raise OSError("share went away")
+
+    monkeypatch.setattr(za, "_place", boom)
+    with pytest.raises(OSError):
+        za.store_bytes(m["id"], JPEG)
+    assert not list((za.archive_root() / za.INCOMING).glob("*.part"))
+    assert za.local_path(m["id"]) is None
+
+
+def test_place_never_overwrites_a_file_that_is_already_there():
+    root = za.archive_root()
+    target = root / "Chat" / "2026-11" / "2026-11-26 13-41-05 An.jpg"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"someone else's file")
+    part = za._incoming_dir(root) / "5.part"
+    part.write_bytes(JPEG)
+    rel = za._place(part, root, "Chat/2026-11/2026-11-26 13-41-05 An.jpg", hashlib.sha256(JPEG).hexdigest())
+    assert rel.endswith("An (2).jpg")
+    assert target.read_bytes() == b"someone else's file"
+    assert (root / rel).read_bytes() == JPEG
+    assert not part.exists()
+
+
+def test_place_loses_race_without_clobbering(monkeypatch):
+    # a different file appears at the target right after _place first looks at it
+    root = za.archive_root()
+    rel = "Chat/2026-11/x.jpg"
+    target = root / rel
+    part = za._incoming_dir(root) / "6.part"
+    part.write_bytes(JPEG)
+    real_open = za.os.open
+    state = {"n": 0}
+
+    def racing_open(path, flags, *a, **k):
+        if Path(path) == target and state["n"] == 0:
+            state["n"] += 1
+            Path(path).write_bytes(b"raced in")
+        return real_open(path, flags, *a, **k)
+
+    monkeypatch.setattr(za.os, "open", racing_open)
+    out = za._place(part, root, rel, hashlib.sha256(JPEG).hexdigest())
+    assert out == "Chat/2026-11/x (2).jpg"
+    assert target.read_bytes() == b"raced in"
+
+
+def test_place_removes_its_reservation_when_replace_fails(monkeypatch):
+    root = za.archive_root()
+    part = za._incoming_dir(root) / "7.part"
+    part.write_bytes(JPEG)
+
+    def boom(*a, **k):
+        raise OSError("nope")
+
+    monkeypatch.setattr(za.os, "replace", boom)
+    with pytest.raises(OSError):
+        za._place(part, root, "Chat/2026-11/y.jpg", hashlib.sha256(JPEG).hexdigest())
+    assert not (root / "Chat/2026-11/y.jpg").exists()
 
 
 def test_lookups():
@@ -156,6 +221,15 @@ def test_startup_check_does_nothing_when_root_is_missing(tmp_path):
     m = add_msg()
     za.store_bytes(m["id"], JPEG)
     db.set_system_setting(za.ROOT_SETTING, str(tmp_path / "offline-share"))
+    assert za.startup_check() == 0
+    assert za.statuses_for([m["id"]]) == {m["id"]: "saved"}
+
+
+def test_startup_check_does_nothing_on_an_empty_mount_point():
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    za.local_path(m["id"]).unlink()
+    (za.archive_root() / za.INCOMING).rmdir()  # root exists but looks like an unmounted share
     assert za.startup_check() == 0
     assert za.statuses_for([m["id"]]) == {m["id"]: "saved"}
 

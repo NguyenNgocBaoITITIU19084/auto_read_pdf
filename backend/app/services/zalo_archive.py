@@ -254,31 +254,46 @@ def _place(part: Path, root: Path, rel: str, sha: str) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
     stem, ext = target.stem, target.suffix
     n = 1
-    while target.exists():
-        if _sha_of(target) == sha:
-            part.unlink(missing_ok=True)
-            return target.relative_to(root).as_posix()
-        n += 1
-        target = target.with_name(f"{stem} ({n}){ext}")
-    os.replace(part, target)
+    while True:
+        try:
+            # O_EXCL reserves the name atomically on NTFS/SMB, macOS and Linux (no hard links needed)
+            os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except FileExistsError:
+            if target.is_file() and _sha_of(target) == sha:
+                part.unlink(missing_ok=True)
+                return target.relative_to(root).as_posix()
+            n += 1
+            target = target.with_name(f"{stem} ({n}){ext}")
+            continue
+        break
+    try:
+        os.replace(part, target)  # only replaces our own empty reservation
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
     return target.relative_to(root).as_posix()
 
 
 def _finish(message_id: int, msg: dict, part: Path, sha: str, size: int, head: bytes) -> str:
-    root = archive_root()
-    with db.get_connection() as conn:
-        folder = chat_folder(conn, str(msg.get("account_uid") or ""), str(msg.get("thread_id") or ""))
-    label, own_name = file_label(msg)
-    ext = guess_ext(own_name, head, str(msg.get("media_url") or ""))
-    rel = build_rel_path(folder, str(msg.get("created_at") or ""), label, ext, len(str(root)))
-    rel = _place(part, root, rel, sha)
-    _set(message_id, status=SAVED, rel_path=rel, sha256=sha, size=size, error="", next_try_at="")
-    return rel
+    """Place a verified .part and record it. Any failure removes the .part and is re-raised."""
+    try:
+        root = archive_root()
+        with db.get_connection() as conn:
+            folder = chat_folder(conn, str(msg.get("account_uid") or ""), str(msg.get("thread_id") or ""))
+        label, own_name = file_label(msg)
+        ext = guess_ext(own_name, head, str(msg.get("media_url") or ""))
+        rel = build_rel_path(folder, str(msg.get("created_at") or ""), label, ext, len(str(root)))
+        rel = _place(part, root, rel, sha)
+        _set(message_id, status=SAVED, rel_path=rel, sha256=sha, size=size, error="", next_try_at="")
+        return rel
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
 
 
 def store_bytes(message_id: int, data: bytes, file_name: str = "") -> Optional[str]:
     """Archive bytes already in hand (a file sent from this app). Returns the rel path, or None when there is no
-    such message. OSError (disk full, folder unavailable) is raised to the caller."""
+    such message or the data is empty. OSError (disk full, folder unavailable) is raised to the caller."""
     msg = _message(message_id)
     if not msg or not data:
         return None
@@ -336,22 +351,22 @@ def message_id_for(msg_id: str) -> Optional[int]:
 
 def startup_check() -> int:
     """Remove half-written .part files; send saved rows whose file is gone back to pending. Skipped entirely when
-    the root folder itself is missing (an offline network share must not look like every file was deleted).
+    the root is missing or lacks .incoming (an offline share or empty mount point must not look like every file was
+    deleted; the app creates .incoming on its first write).
     Returns how many rows went back to pending."""
     root = archive_root()
-    if not root.is_dir():
-        return 0
     incoming = root / INCOMING
-    if incoming.is_dir():
-        for part in incoming.glob("*.part"):
-            part.unlink(missing_ok=True)
+    if not incoming.is_dir():
+        return 0
+    for part in incoming.glob("*.part"):
+        part.unlink(missing_ok=True)
     with db.get_connection() as conn:
         rows = conn.execute(
             "SELECT message_id, rel_path FROM zalo_media_archive WHERE status = ?;", (SAVED,)
         ).fetchall()
-    missing = [int(mid) for mid, rel in rows if not (root / rel).is_file()]
-    for mid in missing:
-        _set(mid, status=PENDING, rel_path="", error="Tệp đã mất khỏi ổ, sẽ tải lại")
+    missing = [(int(mid), rel) for mid, rel in rows if not (root / rel).is_file()]
+    for mid, rel in missing:
+        _set(mid, status=PENDING, rel_path="", error=f"Tệp đã mất khỏi ổ ({rel}), sẽ tải lại")
     return len(missing)
 
 
