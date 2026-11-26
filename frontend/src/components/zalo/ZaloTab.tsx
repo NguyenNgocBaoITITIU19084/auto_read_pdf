@@ -2553,6 +2553,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
               <ChevronLeft className="w-6 h-6" />
             </button>
             <img
+              key={lightboxMsg.id}
               src={zaloMessageMediaUrl(lightboxMsg)}
               referrerPolicy="no-referrer"
               alt="Ảnh Zalo"
