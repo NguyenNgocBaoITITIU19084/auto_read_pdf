@@ -243,3 +243,147 @@ def test_chat_folders_stay_distinct_even_when_names_and_id_tails_collide():
         folders = [za.chat_folder(conn, "u1", t) for t in ("aaa123456", "bbb123456", "ccc123456", "ddd000000")]
     assert folders[0] == "Đội xe"
     assert len({f.casefold() for f in folders}) == 4
+
+
+# ---- Task 3: download and status flow ----------------------------------------------------------
+def fake_fetch(responses: dict):
+    """url -> (status, bytes) ; unknown urls -> 404"""
+    calls = []
+
+    def _fetch(url):
+        calls.append(url)
+        code, body = responses.get(url, (404, b""))
+        if code >= 400 or code == 0:
+            return code, None, f"Zalo trả lỗi {code}" if code else "timeout"
+        return code, iter([body]), ""
+
+    _fetch.calls = calls
+    return _fetch
+
+
+def test_archivable():
+    assert za.archivable("https://photo-stal-1.zdn.vn/gr/jxl/a/b.jxl", "image")
+    assert za.archivable("https://f9-zpc.dlfl.vn/x/report.pdf", "file")
+    assert not za.archivable("https://baomoi.com/x.epi", "image")
+    assert not za.archivable("https://zalo.me/s/1/product", "image")
+    assert not za.archivable("https://photo-stal-1.zdn.vn/x.jpg", "text")
+
+
+def test_jxl_is_saved_as_jpeg(monkeypatch):
+    jxl = "https://photo-stal-1.zdn.vn/gr/jxl/abc/x.jxl"
+    m = add_msg(url=jxl)
+    monkeypatch.setattr(za, "_fetch", fake_fetch({"https://photo-stal-1.zdn.vn/gr/jpg/abc/x.jpg": (200, JPEG)}))
+    za.sweep()
+    assert za.process_one(m["id"]) == "saved"
+    assert za.local_path(m["id"]).suffix == ".jpg"
+
+
+def test_404_is_expired_500_is_failed_with_backoff(monkeypatch):
+    gone = add_msg(url="https://photo-stal-1.zdn.vn/gr/jpg/a/gone.jpg", msg_id="g")
+    flaky = add_msg(url="https://photo-stal-1.zdn.vn/gr/jpg/a/flaky.jpg", msg_id="f")
+    monkeypatch.setattr(za, "_fetch", fake_fetch({flaky["media_url"]: (500, b"")}))
+    za.sweep()
+    assert za.process_one(gone["id"]) == "expired"
+    assert za.process_one(flaky["id"]) == "failed"
+    with db.get_connection() as conn:
+        attempts, next_try = conn.execute(
+            "SELECT attempts, next_try_at FROM zalo_media_archive WHERE message_id = ?;", (flaky["id"],)
+        ).fetchone()
+    assert attempts == 1 and next_try > za.now_vn_str()
+    assert flaky["id"] not in za.due(10)  # not due before its backoff
+    assert gone["id"] not in za.due(10)
+
+
+def test_web_page_links_are_skipped(monkeypatch):
+    m = add_msg(url="https://baomoi.com/news.epi", content="Tin tức")
+    monkeypatch.setattr(za, "_fetch", fake_fetch({}))
+    za.sweep()
+    assert za.process_one(m["id"]) == "skipped"
+    assert za._fetch.calls == []
+
+
+def test_sweep_finds_batch_history_and_filled_media(monkeypatch):
+    zalo_core.record_messages_batch([{
+        "thread_id": "t9", "msg_id": "h1", "msg_type": "image", "direction": "in",
+        "media_url": "https://photo-stal-1.zdn.vn/gr/jpg/a/h1.jpg", "created_at": "2026-11-20 08:00:00",
+    }])
+    out = add_msg(direction="out", url="", msg_id="o1")  # sent from the app, link arrives later
+    assert za.sweep() == 1
+    zalo_core.record_message(thread_id="t1", direction="out", msg_id="o1", msg_type="image",
+                             media_url="https://photo-stal-1.zdn.vn/gr/jpg/a/o1.jpg")
+    assert za.sweep() == 1
+    assert out["id"] in za.due(10)
+
+
+def test_existing_booking_copy_is_reused_without_download(monkeypatch, tmp_path):
+    m = add_msg()
+    copy = tmp_path / "scan.jpg"
+    copy.write_bytes(JPEG)
+    with db.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO zalo_booking_scans (message_id, account_uid, thread_id, local_path, status, created_at, updated_at)"
+            " VALUES (?, 'u1', 't1', ?, 'saved', '', '');",
+            (m["id"], str(copy)),
+        )
+    monkeypatch.setattr(za, "_fetch", fake_fetch({}))
+    za.sweep()
+    assert za.process_one(m["id"]) == "saved"
+    assert za._fetch.calls == []
+    assert za.local_path(m["id"]).read_bytes() == JPEG
+
+
+def test_process_pending_newest_first_and_retry_failed(monkeypatch):
+    old = add_msg(url="https://photo-stal-1.zdn.vn/gr/jpg/a/old.jpg", created="2026-11-01 08:00:00", msg_id="o")
+    new = add_msg(url="https://photo-stal-1.zdn.vn/gr/jpg/a/new.jpg", created="2026-11-26 08:00:00", msg_id="n")
+    fetch = fake_fetch({new["media_url"]: (200, JPEG), old["media_url"]: (0, b"")})
+    monkeypatch.setattr(za, "_fetch", fetch)
+    za.sweep()
+    assert za.process_pending(limit=10, gap=0) == 2
+    assert fetch.calls[0] == new["media_url"]
+    assert za.statuses_for([old["id"]]) == {old["id"]: "failed"}
+    assert za.retry_failed() == 1
+    assert old["id"] in za.due(10)
+
+
+def test_disk_error_propagates_and_keeps_row_pending(monkeypatch):
+    m = add_msg()
+    monkeypatch.setattr(za, "_fetch", fake_fetch({m["media_url"]: (200, JPEG)}))
+
+    def no_space(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(za, "_write_part", no_space)
+    za.sweep()
+    with pytest.raises(OSError):
+        za.process_pending(limit=10, gap=0)
+    assert za.statuses_for([m["id"]]) == {m["id"]: "pending"}
+
+
+def test_root_problem_reports_unwritable_folder(tmp_path):
+    blocker = tmp_path / "file-not-folder"
+    blocker.write_text("x")
+    db.set_system_setting(za.ROOT_SETTING, str(blocker / "Kho"))
+    assert "Không ghi được" in za.root_problem()
+
+
+def test_chat_folder_same_thread_id_different_accounts_get_distinct_folders():
+    add_msg(thread="tX", name="Khach A")
+    with db.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO zalo_conversations (account_uid, thread_id, display_name) VALUES ('u2', 'tX', 'Khach A');"
+        )
+        f1 = za.chat_folder(conn, "u1", "tX")
+        f2 = za.chat_folder(conn, "u2", "tX")
+    assert f1 != f2
+    assert f1.casefold() != f2.casefold()
+
+
+def test_chat_folder_long_colliding_names_stay_within_limit_and_distinct():
+    long_name = "N" * 120
+    add_msg(thread="t-aaa111", name=long_name)
+    add_msg(thread="t-bbb222", name=long_name)
+    with db.get_connection() as conn:
+        f1 = za.chat_folder(conn, "u1", "t-aaa111")
+        f2 = za.chat_folder(conn, "u1", "t-bbb222")
+    assert len(f1) <= za.MAX_CHAT_FOLDER and len(f2) <= za.MAX_CHAT_FOLDER
+    assert f1 != f2

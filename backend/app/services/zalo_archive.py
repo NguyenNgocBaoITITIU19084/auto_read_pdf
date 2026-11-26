@@ -31,6 +31,11 @@ INCOMING = ".incoming"  # half-written downloads; same volume as the archive so 
 FILE_HOSTS = (".zdn.vn", ".zadn.vn", ".dlfl.vn", ".zaloapp.com")
 MAX_PATH = 240
 MAX_CHAT_FOLDER = 80
+BACKOFF_SECONDS = (60, 300, 1800, 7200)
+BACKOFF_LAST = 21600
+SWEEP_EVERY = 300
+GAP_SECONDS = 0.5
+MIN_FREE_BYTES = 200 * 1024 * 1024
 
 
 def create_archive_tables(conn) -> None:
@@ -370,5 +375,222 @@ def startup_check() -> int:
     return len(missing)
 
 
+# ---------------------------------------------------------------------------
+# Downloading
+# ---------------------------------------------------------------------------
+def archivable(media_url: str, msg_type: str) -> bool:
+    parsed = urlparse(media_url or "")
+    host = (parsed.hostname or "").lower()
+    return (
+        msg_type in ("image", "file")
+        and parsed.scheme in ("http", "https")
+        and any(host == s.lstrip(".") or host.endswith(s) for s in FILE_HOSTS)
+    )
+
+
+def _fetch(url: str) -> tuple[int, Optional[Iterable[bytes]], str]:
+    """(HTTP status, chunk iterator or None, error). A network failure is status 0."""
+    try:
+        resp = requests.get(url, timeout=30, stream=True, headers={"User-Agent": "Mozilla/5.0"})
+    except requests.RequestException as e:
+        return 0, None, f"Không tải được: {e}"[:300]
+    if resp.status_code >= 400:
+        return resp.status_code, None, f"Zalo trả lỗi {resp.status_code}"
+    return resp.status_code, resp.iter_content(256 * 1024), ""
+
+
+def _file_chunks(path: Path) -> Iterable[bytes]:
+    with open(path, "rb") as f:
+        yield from iter(lambda: f.read(1024 * 1024), b"")
+
+
+def _existing_copy(message_id: int, media_url: str) -> Optional[Path]:
+    """A copy already on this computer: the booking scan's file, or the image proxy's cached JPEG."""
+    from backend.app.services import storage
+
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT local_path FROM zalo_booking_scans WHERE message_id = ?;", (message_id,)).fetchone()
+    if row and row[0] and os.path.isfile(row[0]):
+        return Path(row[0])
+    key = hashlib.sha256(media_url.encode("utf-8")).hexdigest()[:24]
+    cached = storage.zalo_media_cache_dir() / f"{key}.jpg"
+    return cached if cached.is_file() else None
+
+
+def _next_try(attempts: int) -> str:
+    secs = BACKOFF_SECONDS[attempts - 1] if attempts - 1 < len(BACKOFF_SECONDS) else BACKOFF_LAST
+    now = datetime.strptime(now_vn_str(), DATETIME_FMT)
+    return (now + timedelta(seconds=secs)).strftime(DATETIME_FMT)
+
+
+def process_one(message_id: int) -> str:
+    """Archive one message's file and return its new status. Network trouble is recorded on the row; OSError from
+    the disk (full, folder gone) is raised so the worker pauses with the row still pending."""
+    from backend.app.services.zalo_booking import jpeg_variant  # lazy: zalo_booking imports this module lazily too
+
+    msg = _message(message_id)
+    if not msg:
+        _set(message_id, status=SKIPPED, error="Tin nhắn không còn")
+        return SKIPPED
+    url = str(msg.get("media_url") or "")
+    if not archivable(url, str(msg.get("msg_type") or "")):
+        _set(message_id, status=SKIPPED, error="Không phải tệp Zalo")
+        return SKIPPED
+    root = archive_root()
+
+    copy = _existing_copy(message_id, url)
+    if copy:
+        part, sha, size, head = _write_part(root, message_id, _file_chunks(copy))
+        _finish(message_id, msg, part, sha, size, head)
+        return SAVED
+
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT attempts FROM zalo_media_archive WHERE message_id = ?;", (message_id,)).fetchone()
+    attempts = (int(row[0]) if row else 0) + 1
+
+    jpg = jpeg_variant(url)
+    code, chunks, err = _fetch(jpg)
+    if chunks is None and jpg != url:
+        code, chunks, err = _fetch(url)
+    if chunks is None:
+        if code in (403, 404, 410):
+            _set(message_id, status=EXPIRED, attempts=attempts, error="Zalo đã xoá tệp này")
+            return EXPIRED
+        _set(message_id, status=FAILED, attempts=attempts, error=err, next_try_at=_next_try(attempts))
+        return FAILED
+    try:
+        part, sha, size, head = _write_part(root, message_id, chunks)
+    except requests.RequestException as e:  # the connection dropped mid-download (subclass of OSError: catch first)
+        _set(message_id, status=FAILED, attempts=attempts, error=f"Mất kết nối khi tải: {e}"[:300],
+             next_try_at=_next_try(attempts))
+        return FAILED
+    _finish(message_id, msg, part, sha, size, head)
+    return SAVED
+
+
+# ---------------------------------------------------------------------------
+# Queue
+# ---------------------------------------------------------------------------
+def sweep() -> int:
+    """Give every message with a file a pending row: catches live, outgoing, history-batch and late-link messages."""
+    now = now_vn_str()
+    with db.get_connection() as conn:
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO zalo_media_archive (message_id, account_uid, status, created_at, updated_at)
+            SELECT m.id, m.account_uid, ?, ?, ? FROM zalo_messages m
+            WHERE m.media_url != '' AND m.msg_type IN ('image', 'file')
+              AND NOT EXISTS (SELECT 1 FROM zalo_media_archive a WHERE a.message_id = m.id);
+            """,
+            (PENDING, now, now),
+        )
+        return cur.rowcount or 0
+
+
+def due(limit: int) -> list[int]:
+    """Pending rows and failed rows whose retry time has come, newest message first (those links are still alive)."""
+    with db.get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT a.message_id FROM zalo_media_archive a JOIN zalo_messages m ON m.id = a.message_id
+            WHERE a.status = ? OR (a.status = ? AND a.next_try_at <= ?)
+            ORDER BY m.created_at DESC, a.message_id DESC LIMIT ?;
+            """,
+            (PENDING, FAILED, now_vn_str(), limit),
+        ).fetchall()
+    return [int(r[0]) for r in rows]
+
+
+def process_pending(limit: int = 20, gap: float = GAP_SECONDS) -> int:
+    """Work through up to `limit` due rows, one at a time. Returns how many were handled."""
+    done = 0
+    for message_id in due(limit):
+        with _io_lock:
+            process_one(message_id)
+        done += 1
+        if gap:
+            time.sleep(gap)
+    return done
+
+
+def enqueue(message_id: int) -> None:
+    now = now_vn_str()
+    with db.get_connection() as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO zalo_media_archive (message_id, account_uid, status, created_at, updated_at)
+            SELECT id, account_uid, ?, ?, ? FROM zalo_messages WHERE id = ? AND media_url != '';
+            """,
+            (PENDING, now, now, message_id),
+        )
+    wake()
+
+
+def retry_failed() -> int:
+    with db.get_connection() as conn:
+        cur = conn.execute(
+            "UPDATE zalo_media_archive SET status = ?, next_try_at = '' WHERE status = ?;", (PENDING, FAILED)
+        )
+        count = cur.rowcount or 0
+    wake()
+    return count
+
+
+# ---------------------------------------------------------------------------
+# Worker
+# ---------------------------------------------------------------------------
+_state: dict[str, Any] = {"paused": "", "move": None}
+_wake = threading.Event()
+_worker: Optional[threading.Thread] = None
+_worker_lock = threading.Lock()
+
+
+def root_problem() -> str:
+    """'' when the archive folder can be written and has room, else the reason (shown to the user)."""
+    root = archive_root()
+    try:
+        probe = _incoming_dir(root) / ".probe"
+        probe.write_bytes(b"ok")
+        probe.unlink()
+        free = shutil.disk_usage(root).free
+    except OSError as e:
+        return f"Không ghi được vào thư mục kho Zalo {root}: {e}"
+    if free < MIN_FREE_BYTES:
+        return f"Ổ đĩa chứa kho Zalo sắp đầy (còn dưới 200 MB) — đang tạm dừng lưu"
+    return ""
+
+
 def wake() -> None:
-    """Replaced in Task 3 by the real worker wake-up; a no-op until then."""
+    _ensure_worker()
+    _wake.set()
+
+
+def _ensure_worker() -> None:
+    global _worker
+    with _worker_lock:
+        if _worker and _worker.is_alive():
+            return
+        _worker = threading.Thread(target=_loop, name="zalo-archive", daemon=True)
+        _worker.start()
+
+
+def _loop() -> None:
+    checked = False
+    while True:
+        idle = True
+        try:
+            _state["paused"] = root_problem()
+            if not _state["paused"]:
+                if not checked:
+                    startup_check()
+                    checked = True
+                sweep()
+                idle = process_pending() == 0
+        except OSError as e:
+            _state["paused"] = f"Tạm dừng lưu kho Zalo: {e}"
+            logger.warning(f"Zalo archive paused: {e}")
+        except Exception:
+            logger.exception("Zalo archive worker failed a round")
+        if idle or _state["paused"]:
+            _wake.wait(SWEEP_EVERY)
+            _wake.clear()
