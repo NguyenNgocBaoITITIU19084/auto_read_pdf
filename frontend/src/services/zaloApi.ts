@@ -133,6 +133,28 @@ export const zaloMessageMediaUrl = (m: Pick<ZaloMessage, 'id' | 'media_url' | 'a
   return getZaloMediaUrl(m.media_url);
 };
 
+/**
+ * <img onError> for message photos: the archived copy can 404 (other account, missing file), so retry once with
+ * Zalo's own link; hide the image only when that fails too.
+ */
+export const onArchivedImageError = (
+  img: HTMLImageElement,
+  m: Pick<ZaloMessage, 'id' | 'media_url' | 'archive_status'>,
+  hide: 'opacity' | 'display' = 'display',
+): void => {
+  const fallback = m.media_url ? getZaloMediaUrl(m.media_url) : '';
+  if (
+    m.archive_status === 'saved' && fallback && img.dataset.fallback !== String(m.id) &&
+    img.getAttribute('src') === zaloMessageMediaUrl(m)
+  ) {
+    img.dataset.fallback = String(m.id);
+    img.setAttribute('src', fallback);
+    return;
+  }
+  if (hide === 'opacity') img.style.opacity = '0';
+  else img.style.display = 'none';
+};
+
 // ---- Watched chats and booking scans ----------------------------------------------------------
 export type ZaloImageScanMode = 'manual' | 'caption' | 'auto';
 

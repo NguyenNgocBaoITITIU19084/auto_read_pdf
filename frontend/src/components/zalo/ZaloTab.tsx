@@ -53,6 +53,8 @@ import {
   getZaloConversations,
   getZaloLinkCandidates,
   zaloMessageMediaUrl,
+  getZaloMediaUrl,
+  onArchivedImageError,
   getZaloMessages,
   getZaloSession,
   getZaloTemplates,
@@ -1175,9 +1177,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     alt="Zalo media"
                     loading="lazy"
                     onLoad={keepPinnedToBottom}
-                    onError={(e) => {
-                      e.currentTarget.style.opacity = '0';
-                    }}
+                    onError={(e) => onArchivedImageError(e.currentTarget, m, 'opacity')}
                     className="w-full h-full object-cover"
                   />
                 </button>
@@ -1971,9 +1971,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                                 referrerPolicy="no-referrer"
                                 alt="Zalo media"
                                 onLoad={keepPinnedToBottom}
-                                onError={(e) => {
-                                  e.currentTarget.style.display = 'none';
-                                }}
+                                onError={(e) => onArchivedImageError(e.currentTarget, m)}
                                 className="max-h-64 rounded-lg object-contain bg-slate-100 dark:bg-slate-900"
                               />
                             </button>
@@ -1991,6 +1989,16 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                             >
                               <FileText className="w-4 h-4 shrink-0" />
                               <span className="truncate max-w-[220px]">{m.content || 'Tải tệp đính kèm'}</span>
+                            </a>
+                          )}
+                          {m.msg_type === 'file' && m.media_url && m.archive_status === 'saved' && (
+                            <a
+                              href={m.media_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="block mb-1 text-[10px] underline opacity-70"
+                            >
+                              Link Zalo
                             </a>
                           )}
                           {m.content &&
@@ -2517,6 +2525,16 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 <ExternalLink className="w-3.5 h-3.5" />
                 Mở bằng trình duyệt
               </a>
+              {lightboxMsg.archive_status === 'saved' && lightboxMsg.media_url && (
+                <a
+                  href={getZaloMediaUrl(lightboxMsg.media_url)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20"
+                >
+                  Link Zalo
+                </a>
+              )}
               <button onClick={() => setLightboxId(null)} className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer" title="Đóng (Esc)">
                 <X className="w-4 h-4" />
               </button>
@@ -2538,6 +2556,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
               src={zaloMessageMediaUrl(lightboxMsg)}
               referrerPolicy="no-referrer"
               alt="Ảnh Zalo"
+              onError={(e) => onArchivedImageError(e.currentTarget, lightboxMsg)}
               onClick={(e) => e.stopPropagation()}
               className="max-w-full max-h-full object-contain rounded-lg shadow-2xl"
             />

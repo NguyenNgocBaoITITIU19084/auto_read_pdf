@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { translations } from '../../i18n/translations';
 
 const addToast = vi.fn();
@@ -62,6 +62,11 @@ describe('StorageCard', () => {
     getZaloArchiveApi.mockResolvedValue(archive());
     retryZaloArchiveApi.mockReset();
     retryZaloArchiveApi.mockResolvedValue({ queued: 2 });
+    openZaloArchiveApi.mockReset();
+    openZaloArchiveApi.mockResolvedValue(undefined);
+    moveZaloArchiveApi.mockReset();
+    moveZaloArchiveApi.mockResolvedValue({ state: 'running', done: 0, total: 1, error: '', target: 'D:\\Z' });
+    delete (window as any).electronAPI;
   });
 
   it('formats sizes and spots a low disk', () => {
@@ -109,7 +114,8 @@ describe('StorageCard', () => {
     expect(screen.getByRole('button', { name: s.archiveOpen })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: s.archiveRetry }));
     await waitFor(() => expect(retryZaloArchiveApi).toHaveBeenCalled());
-    expect(row.textContent).not.toContain(s.clean);
+    expect(within(row).queryByRole('button', { name: s.clean })).toBeNull();
+    expect(within(row).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual([s.archiveOpen, s.archiveRetry]);
   });
 
   it('warns when the archive is paused', async () => {
@@ -117,5 +123,57 @@ describe('StorageCard', () => {
     getZaloArchiveApi.mockResolvedValue(archive({ paused: 'Ổ đĩa chứa kho Zalo sắp đầy' }));
     render(<StorageCard />);
     expect(await screen.findByText(/Ổ đĩa chứa kho Zalo sắp đầy/)).toBeTruthy();
+  });
+
+  const archiveRow = async () => (await screen.findByText(s.zaloArchive)).closest('div.flex') as HTMLElement;
+
+  it('moves the archive to the picked folder and shows the backend error when it fails', async () => {
+    (window as any).electronAPI = { selectFolder: vi.fn().mockResolvedValue('D:\\Z') };
+    confirmMock.mockResolvedValue(true);
+    getStorageUsageApi.mockResolvedValue(usage());
+    render(<StorageCard />);
+    await archiveRow();
+    fireEvent.click(screen.getByRole('button', { name: s.archiveMove }));
+    await waitFor(() => expect(moveZaloArchiveApi).toHaveBeenCalledWith('D:\\Z'));
+    moveZaloArchiveApi.mockRejectedValue({ response: { data: { detail: 'X' } } });
+    fireEvent.click(screen.getByRole('button', { name: s.archiveMove }));
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith(expect.stringContaining('X'), 'error'));
+  });
+
+  it('has no Change folder button outside Electron', async () => {
+    getStorageUsageApi.mockResolvedValue(usage());
+    render(<StorageCard />);
+    await archiveRow();
+    expect(screen.queryByRole('button', { name: s.archiveMove })).toBeNull();
+  });
+
+  it('hides Retry when nothing failed', async () => {
+    getStorageUsageApi.mockResolvedValue(usage());
+    getZaloArchiveApi.mockResolvedValue(archive({ failed: 0 }));
+    render(<StorageCard />);
+    await archiveRow();
+    expect(screen.queryByRole('button', { name: s.archiveRetry })).toBeNull();
+  });
+
+  it('toasts how many files retry queued, and an error when it fails', async () => {
+    getStorageUsageApi.mockResolvedValue(usage());
+    render(<StorageCard />);
+    await archiveRow();
+    fireEvent.click(screen.getByRole('button', { name: s.archiveRetry }));
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith(expect.stringContaining('2'), 'success'));
+    retryZaloArchiveApi.mockRejectedValue({ response: { data: { detail: 'boom' } } });
+    fireEvent.click(await screen.findByRole('button', { name: s.archiveRetry }));
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith(expect.stringContaining('boom'), 'error'));
+  });
+
+  it('opens the archive folder and toasts when that fails', async () => {
+    getStorageUsageApi.mockResolvedValue(usage());
+    render(<StorageCard />);
+    await archiveRow();
+    fireEvent.click(screen.getByRole('button', { name: s.archiveOpen }));
+    await waitFor(() => expect(openZaloArchiveApi).toHaveBeenCalledTimes(1));
+    openZaloArchiveApi.mockRejectedValue({ message: 'nope' });
+    fireEvent.click(screen.getByRole('button', { name: s.archiveOpen }));
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith(expect.stringContaining('nope'), 'error'));
   });
 });

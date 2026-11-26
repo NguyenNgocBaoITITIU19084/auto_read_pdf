@@ -37,6 +37,7 @@ export const StorageCard: React.FC = () => {
 
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   const [archive, setArchive] = useState<ZaloArchiveStats | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const [uiCache, setUiCache] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -50,7 +51,7 @@ export const StorageCard: React.FC = () => {
         electronAPI?.getRendererCacheSize ? electronAPI.getRendererCacheSize().catch(() => null) : Promise.resolve(null),
         getZaloArchiveApi().catch(() => null),
       ]);
-      setArchive(arc);
+      setArchive((prev) => arc ?? prev);
       setUsage(data);
       setUiCache(ui ? ui.total : null);
       setFailed(false);
@@ -142,6 +143,29 @@ export const StorageCard: React.FC = () => {
     </button>
   );
 
+  const errText = (e: any) => e?.response?.data?.detail || e?.message || '';
+
+  const openArchive = async () => {
+    try {
+      await openZaloArchiveApi();
+    } catch (e: any) {
+      addToast(tf(s.archiveOpenFailed, { error: errText(e) }), 'error');
+    }
+  };
+
+  const retryArchive = async () => {
+    setRetrying(true);
+    try {
+      const r = await retryZaloArchiveApi();
+      addToast(tf(s.archiveRetried, { n: r.queued }), 'success');
+      void load();
+    } catch (e: any) {
+      addToast(tf(s.archiveRetryFailed, { error: errText(e) }), 'error');
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   const moveArchive = async () => {
     if (!archive || !electronAPI?.selectFolder) return;
     const picked = await electronAPI.selectFolder(archive.root).catch(() => null);
@@ -156,7 +180,7 @@ export const StorageCard: React.FC = () => {
       await moveZaloArchiveApi(picked);
       setArchive(await getZaloArchiveApi());
     } catch (e: any) {
-      addToast(tf(s.archiveMoveFailed, { error: e?.response?.data?.detail || e?.message || '' }), 'error');
+      addToast(tf(s.archiveMoveFailed, { error: errText(e) }), 'error');
     }
   };
 
@@ -217,16 +241,12 @@ export const StorageCard: React.FC = () => {
                     : tf(s.archiveCounts, archive.counts)}
                 </span>,
                 <div className="flex items-center gap-1">
-                  {iconButton(s.archiveOpen, <FolderOpen className="w-3 h-3" />, () => void openZaloArchiveApi())}
+                  {iconButton(s.archiveOpen, <FolderOpen className="w-3 h-3" />, () => void openArchive())}
                   {electronAPI?.selectFolder &&
                     iconButton(s.archiveMove, <FolderInput className="w-3 h-3" />, () => void moveArchive(),
                       archive.move?.state === 'running')}
                   {archive.counts.failed > 0 &&
-                    iconButton(s.archiveRetry, <RotateCw className="w-3 h-3" />, async () => {
-                      const r = await retryZaloArchiveApi();
-                      addToast(tf(s.archiveRetried, { n: r.queued }), 'success');
-                      void load();
-                    })}
+                    iconButton(s.archiveRetry, <RotateCw className="w-3 h-3" />, () => void retryArchive(), retrying)}
                 </div>,
               )}
               {archive.paused && (
