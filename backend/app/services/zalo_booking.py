@@ -503,9 +503,12 @@ def process(message_id: int, force: bool = False) -> None:
         archived = zalo_archive.local_path(message_id)
         local = str(archived) if archived else ""
     if local:
-        with open(local, "rb") as f:
-            data = f.read()
-    else:
+        try:
+            with open(local, "rb") as f:
+                data = f.read()
+        except OSError:
+            local = ""  # unreadable copy: download as if there were none
+    if not local:
         data, status, message = _download(msg.get("media_url") or "")
         if data is None:
             _update(message_id, status=status, message=message)

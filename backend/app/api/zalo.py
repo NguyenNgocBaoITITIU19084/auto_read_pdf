@@ -176,11 +176,15 @@ def get_messages(
 def _after_record(res: dict) -> dict:
     msg = res.get("message")
     if msg and not res.get("duplicate"):
+        # Every photo and file goes to the permanent archive; a failure here must never block message intake
+        # (the archive's sweep picks the message up later)
+        if msg.get("media_url"):
+            try:
+                zalo_archive.enqueue(int(msg["id"]))
+            except Exception as e:
+                logger.warning(f"Zalo archive: could not queue message {msg.get('id')}: {e}")
         # A booking file in a watched chat (sent by anyone, the user included) goes to the scan queue
         zalo_booking.on_message(msg, res.get("conversation"))
-        # Every photo and file goes to the permanent archive
-        if msg.get("media_url"):
-            zalo_archive.enqueue(int(msg["id"]))
     return res
 
 
@@ -212,7 +216,10 @@ class BatchMessageItemIn(BaseModel):
 def record_messages_batch(items: list[BatchMessageItemIn]):
     inserted = zalo_core.record_messages_batch([i.model_dump() for i in items])
     if inserted:
-        zalo_archive.wake()  # its sweep picks up the new rows
+        try:
+            zalo_archive.wake()  # its sweep picks up the new rows
+        except Exception as e:
+            logger.warning(f"Zalo archive: could not wake the worker: {e}")
     return {"inserted": inserted}
 
 
@@ -286,8 +293,11 @@ def proxy_zalo_media(url: str = Query(...)):
         raise HTTPException(status_code=400, detail="URL media không hợp lệ")
 
     archived = zalo_archive.local_path_for_url(url)
-    if archived:
-        return FileResponse(archived)
+    if archived and archived.is_file():
+        try:
+            return FileResponse(archived)
+        except Exception as e:  # fall through to the network path
+            logger.warning(f"Zalo archive: could not serve {archived}: {e}")
 
     _MEDIA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
@@ -333,13 +343,27 @@ def proxy_zalo_media(url: str = Query(...)):
     return Response(content=resp.content, media_type=content_type or "image/jpeg")
 
 
+_INLINE_TYPES = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
+    ".webp": "image/webp", ".bmp": "image/bmp", ".pdf": "application/pdf",
+}
+
+
 @router.get("/messages/{message_id}/file")
 def archived_message_file(message_id: int):
     """The message's photo or file from the permanent archive: works after Zalo has deleted its copy."""
+    _own_message(message_id)
     path = zalo_archive.local_path(message_id)
     if not path:
         raise HTTPException(status_code=404, detail="Tệp chưa có trong kho Zalo")
-    return FileResponse(path, filename=path.name, content_disposition_type="inline")
+    headers = {"X-Content-Type-Options": "nosniff"}
+    # The extension comes from the sender: only known-safe types render inline on the app's origin
+    media_type = _INLINE_TYPES.get(path.suffix.lower())
+    if media_type:
+        return FileResponse(path, filename=path.name, media_type=media_type,
+                            content_disposition_type="inline", headers=headers)
+    return FileResponse(path, filename=path.name, media_type="application/octet-stream",
+                        content_disposition_type="attachment", headers=headers)
 
 
 # ---------------------------------------------------------------------------
@@ -398,10 +422,8 @@ def message_local_copy(body: LocalCopyIn):
         raise HTTPException(status_code=400, detail="Dữ liệu tệp không hợp lệ")
     message_id = zalo_archive.message_id_for(body.msg_id)
     if message_id is not None:
-        try:
-            zalo_archive.store_bytes(message_id, data, body.file_name)
-        except OSError as e:  # the worker downloads it later from Zalo's link
-            logger.warning(f"Could not archive sent file {body.file_name}: {e}")
+        # Off the request thread: the archive may be busy or its disk slow; the worker downloads it later anyway
+        zalo_archive.store_bytes_later(message_id, data, body.file_name)
     return {"scan": zalo_booking.attach_local_copy(body.msg_id, body.file_name, data)}
 
 

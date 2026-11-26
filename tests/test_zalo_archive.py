@@ -601,14 +601,94 @@ def test_media_proxy_serves_archived_copy_without_network(monkeypatch):
     assert res.status_code == 200 and res.content == JPEG
 
 
-def test_local_copy_of_sent_file_is_archived_for_any_chat():
+def _post_local_copy(msg_id="sent1", name="KH_DOI_XE.xlsx"):
     import base64
 
-    m = add_msg(direction="out", msg_type="file", content="KH_DOI_XE.xlsx", url="", msg_id="sent1")
-    client.post("/api/v1/zalo/messages/local-copy", json={
-        "msg_id": "sent1", "file_name": "KH_DOI_XE.xlsx", "data_b64": base64.b64encode(b"PK\x03\x04xlsx").decode(),
+    return client.post("/api/v1/zalo/messages/local-copy", json={
+        "msg_id": msg_id, "file_name": name, "data_b64": base64.b64encode(b"PK\x03\x04xlsx").decode(),
     })
+
+
+def test_local_copy_of_sent_file_is_archived_for_any_chat(monkeypatch):
+    threads = []
+    real = za.store_bytes_later
+
+    def capture(*a, **k):
+        t = real(*a, **k)
+        threads.append(t)
+        return t
+
+    monkeypatch.setattr(za, "store_bytes_later", capture)
+    m = add_msg(direction="out", msg_type="file", content="KH_DOI_XE.xlsx", url="", msg_id="sent1")
+    assert _post_local_copy().status_code == 200
+    assert len(threads) == 1 and threads[0].daemon
+    threads[0].join(10)
     assert za.local_path(m["id"]).name.endswith("KH_DOI_XE.xlsx")
+
+
+def test_local_copy_survives_archive_failure(monkeypatch):
+    threads = []
+    real = za.store_bytes_later
+
+    def capture(*a, **k):
+        t = real(*a, **k)
+        threads.append(t)
+        return t
+
+    def boom(*a, **k):
+        raise RuntimeError("disk exploded")
+
+    monkeypatch.setattr(za, "store_bytes_later", capture)
+    monkeypatch.setattr(za, "store_bytes", boom)
+    add_msg(direction="out", msg_type="file", content="KH_DOI_XE.xlsx", url="", msg_id="sent1")
+    assert _post_local_copy().status_code == 200
+    threads[0].join(10)
+    assert not threads[0].is_alive()
+
+
+def test_archive_enqueue_failure_never_blocks_intake(monkeypatch):
+    import sqlite3
+
+    def boom(_):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(za, "enqueue", boom)
+    res = client.post("/api/v1/zalo/messages/incoming", json={
+        "thread_id": "t1", "msg_id": "live2", "msg_type": "image", "display_name": "Đội xe",
+        "media_url": "https://photo-stal-1.zdn.vn/gr/jpg/a/live2.jpg",
+    })
+    assert res.status_code == 200
+    assert za.message_id_for("live2") is not None
+    assert za.sweep() == 1
+
+
+def test_archived_file_html_is_served_as_attachment():
+    m = add_msg(msg_type="file", content="evil.html", url="https://f.zdn.vn/evil.html")
+    za.store_bytes(m["id"], b"<script>alert(1)</script>")
+    res = client.get(f"/api/v1/zalo/messages/{m['id']}/file")
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("application/octet-stream")
+    assert res.headers["content-disposition"].startswith("attachment")
+    assert res.headers["x-content-type-options"] == "nosniff"
+
+
+def test_archived_file_jpg_is_served_inline():
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    res = client.get(f"/api/v1/zalo/messages/{m['id']}/file")
+    assert res.headers["content-type"] == "image/jpeg"
+    assert res.headers["content-disposition"].startswith("inline")
+    assert res.headers["x-content-type-options"] == "nosniff"
+
+
+def test_archived_file_of_other_account_is_404():
+    with db.get_connection() as conn:
+        conn.execute("UPDATE zalo_sessions SET uid = 'u2' WHERE id = 1;")
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE zalo_sessions SET uid = 'u1' WHERE id = 1;")
+    assert client.get(f"/api/v1/zalo/messages/{m['id']}/file").status_code == 404
 
 
 def test_no_clean_up_touches_the_archive(monkeypatch, tmp_path):

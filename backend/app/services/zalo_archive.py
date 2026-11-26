@@ -311,6 +311,19 @@ def store_bytes(message_id: int, data: bytes, file_name: str = "") -> Optional[s
         return _finish(message_id, msg, part, sha, size, head)
 
 
+def store_bytes_later(message_id: int, data: bytes, file_name: str = "") -> threading.Thread:
+    """store_bytes on a daemon thread (waits for _io_lock, never drops the bytes); failures are only logged."""
+    def run() -> None:
+        try:
+            store_bytes(message_id, data, file_name)
+        except Exception as e:  # the worker downloads it later from Zalo's link
+            logger.warning(f"Could not archive sent file {file_name}: {e}")
+
+    t = threading.Thread(target=run, name="zalo-archive-store", daemon=True)
+    t.start()
+    return t
+
+
 # ---------------------------------------------------------------------------
 # Finding saved files
 # ---------------------------------------------------------------------------
@@ -321,7 +334,12 @@ def local_path(message_id: int) -> Optional[Path]:
         ).fetchone()
     if not row or not row[0]:
         return None
-    path = archive_root() / row[0]
+    root = archive_root()
+    path = root / row[0]
+    try:
+        path.resolve().relative_to(root.resolve())
+    except (ValueError, OSError):
+        return None
     return path if path.is_file() else None
 
 
