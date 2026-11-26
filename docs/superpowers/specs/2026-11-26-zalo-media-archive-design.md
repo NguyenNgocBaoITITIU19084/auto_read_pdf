@@ -147,7 +147,13 @@ These are the "must never be lost" guarantees:
    rows `pending`, records the reason, and shows a warning in the Dashboard card and the Zalo tab header.
    It checks again every 5 minutes and resumes by itself.
 6. **Self-check at start-up.** `saved` rows whose file is missing from disk return to `pending`, so a file
-   deleted by hand is downloaded again while its link is still alive.
+   deleted by hand is downloaded again while its link is still alive. The check runs under the archive's I/O
+   lock and **keeps the row's `rel_path`** (the next successful save overwrites it), so the app never loses track
+   of where a file belongs. It **never resets en masse**: when over half of the saved files (and at least 5) are
+   missing at once, the disk is probably the wrong one (renamed folder, empty mount point, reassigned drive
+   letter), so nothing is reset, the worker pauses with "Kho Zalo thiếu n/total tệp — có thể ổ đĩa chưa đúng"
+   and the check is retried later. Nothing recreates `<root>/.incoming` once files are saved (only the first
+   write ever, or a move's new root), so an offline root can never pass for an empty one.
 7. Uninstalling the Windows app does not remove its data folder (`nsis.deleteAppDataOnUninstall` is not set);
    keep it that way.
 

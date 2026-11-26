@@ -39,6 +39,11 @@ SWEEP_EVERY = 300
 GAP_SECONDS = 0.5
 MIN_FREE_BYTES = 200 * 1024 * 1024
 FORBIDDEN_EXPIRES_AT_ATTEMPT = 4  # HTTP 403 may be a hiccup: retry with backoff before calling the link dead
+WINDOWS_PATH_LIMIT = 259  # MAX_PATH 260 minus the terminating NUL: a move target whose paths reach this is refused
+DOWNLOAD_DEADLINE = 15 * 60  # one file's whole body (videos included) must arrive within this; _io_lock is held meanwhile
+FULL_SWEEP_EVERY = 30 * 60  # a normal sweep only looks at new messages; the whole table is rescanned this often
+MASS_MISSING_MIN = 5  # startup_check refuses to requeue when at least this many and over half the saved files are gone
+_clock = time.monotonic  # looked up at call time so tests can move it
 
 
 def create_archive_tables(conn) -> None:
@@ -222,8 +227,21 @@ def _sha_of(path: Path) -> str:
     return h.hexdigest()
 
 
-def _incoming_dir(root: Path) -> Path:
+def _has_saved() -> bool:
+    with db.get_connection() as conn:
+        return conn.execute("SELECT 1 FROM zalo_media_archive WHERE status = ? LIMIT 1;", (SAVED,)).fetchone() is not None
+
+
+def _incoming_dir(root: Path, create: bool = False) -> Path:
+    """<root>/.incoming. Once files are saved, a root without it is an offline share, a renamed folder, an empty
+    mount point or a reassigned drive letter: recreating it would make the next start-up check believe every file
+    was deleted. So it is only created by the first-ever write (no saved rows yet) or explicitly (create=True, the
+    move's new root); otherwise OSError is raised and nothing is created."""
     d = root / INCOMING
+    if d.is_dir():
+        return d
+    if not create and _has_saved():
+        raise OSError(f"Không thấy kho Zalo ở {root} — ổ đĩa hoặc ổ mạng có thể chưa kết nối (archive root unavailable)")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -396,13 +414,16 @@ def finalize_spools() -> int:
 def store_sent(message_id: int, data: bytes, file_name: str = "") -> Optional[threading.Thread]:
     """Archive a sent file's bytes without ever holding the only copy in memory for long. Lock free within
     LOCK_WAIT: saved now (returns None). Busy: spooled to disk now, finished by a daemon thread (returned) or by
-    the worker. If even spooling fails, falls back to the in-memory thread."""
+    the worker. If even spooling fails, falls back to the in-memory thread. When the archive is offline nothing is
+    created on disk (see _incoming_dir): the failure is logged and the worker downloads the file later."""
     msg = _msg_to_store(message_id, data, file_name)
     if not msg:
         return None
     if _io_lock.acquire(timeout=LOCK_WAIT):
         try:
             _store_locked(message_id, msg, data)
+        except OSError as e:  # archive offline or disk full: the worker downloads it later from Zalo's link
+            logger.warning(f"Could not archive sent file {file_name} now: {e}")
         finally:
             _io_lock.release()
         return None
@@ -487,24 +508,32 @@ def message_id_for(msg_id: str) -> Optional[int]:
 
 
 def startup_check() -> int:
-    """Remove half-written .part files; send saved rows whose file is gone back to pending. Skipped entirely when
-    the root is missing or lacks .incoming (an offline share or empty mount point must not look like every file was
-    deleted; the app creates .incoming on its first write).
+    """Remove half-written .part files; send saved rows whose file is gone back to pending (keeping rel_path, so the
+    app never loses track of where the file belongs). Runs under _io_lock. Skipped entirely when the root is missing
+    or lacks .incoming (an offline share or empty mount point must not look like every file was deleted).
+    When most files are missing at once (over half, and at least MASS_MISSING_MIN) it is the wrong disk, not files
+    deleted by hand: nothing is reset, the worker is paused with a message and the check is retried later.
     Returns how many rows went back to pending."""
-    root = archive_root()
-    incoming = root / INCOMING
-    if not incoming.is_dir():
-        return 0
-    for part in incoming.glob("*.part"):
-        part.unlink(missing_ok=True)
-    with db.get_connection() as conn:
-        rows = conn.execute(
-            "SELECT message_id, rel_path FROM zalo_media_archive WHERE status = ?;", (SAVED,)
-        ).fetchall()
-    missing = [(int(mid), rel) for mid, rel in rows if not (root / rel).is_file()]
-    for mid, rel in missing:
-        _set(mid, status=PENDING, rel_path="", error=f"Tệp đã mất khỏi ổ ({rel}), sẽ tải lại")
-    return len(missing)
+    with _io_lock:
+        root = archive_root()
+        incoming = root / INCOMING
+        if not incoming.is_dir():
+            return 0
+        for part in incoming.glob("*.part"):
+            part.unlink(missing_ok=True)
+        with db.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT message_id, rel_path FROM zalo_media_archive WHERE status = ?;", (SAVED,)
+            ).fetchall()
+        missing = [(int(mid), rel) for mid, rel in rows if not (root / rel).is_file()]
+        if len(missing) >= MASS_MISSING_MIN and len(missing) * 2 > len(rows):
+            _state["paused"] = (f"Kho Zalo thiếu {len(missing)}/{len(rows)} tệp — có thể ổ đĩa chưa đúng; "
+                                "tạm dừng để không mất dấu tệp")
+            logger.warning(f"Zalo archive: {len(missing)}/{len(rows)} saved files missing under {root}; not requeuing")
+            return 0
+        for mid, rel in missing:
+            _set(mid, status=PENDING, error=f"Tệp đã mất khỏi ổ ({rel}), sẽ tải lại")
+        return len(missing)
 
 
 # ---------------------------------------------------------------------------
@@ -524,13 +553,19 @@ class _Stream:
     """The response body as an iterator that also closes the HTTP response (after the last chunk, on an error,
     or via close() when it was never read)."""
 
-    def __init__(self, resp):
+    def __init__(self, resp, deadline: Optional[float] = None):
         self._resp = resp
+        self._limit = DOWNLOAD_DEADLINE if deadline is None else deadline
+        self._start = _clock()
         self._it = self._chunks()
 
     def _chunks(self):
+        # requests' timeout only bounds each read: a slow trickle could hold _io_lock for hours without this
         try:
-            yield from self._resp.iter_content(256 * 1024)
+            for chunk in self._resp.iter_content(256 * 1024):
+                if _clock() - self._start > self._limit:
+                    raise requests.exceptions.Timeout(f"Tải quá {int(self._limit // 60)} phút, sẽ thử lại sau")
+                yield chunk
         finally:
             self._resp.close()
 
@@ -656,20 +691,35 @@ def process_one(message_id: int) -> str:
 # ---------------------------------------------------------------------------
 # Queue
 # ---------------------------------------------------------------------------
+_SWEEP_WHERE = "m.media_url != '' AND m.msg_type IN ('image', 'file')"
+
+
 def sweep() -> int:
-    """Give every message with a file a pending row: catches live, outgoing, history-batch and late-link messages."""
+    """Give every message with a file a pending row: catches live, outgoing, history-batch and late-link messages.
+    A normal round only looks above the highest eligible message id already swept (_state["sweep_mark"]); the whole
+    table is rescanned on the first round and every FULL_SWEEP_EVERY seconds, which catches a link filled in later
+    on an older message (_fill_missing_media)."""
     now = now_vn_str()
+    last_full = _state.get("full_sweep_at")
+    full = last_full is None or _clock() - last_full >= FULL_SWEEP_EVERY
+    mark = 0 if full else int(_state.get("sweep_mark") or 0)
     with db.get_connection() as conn:
+        top = conn.execute(f"SELECT MAX(m.id) FROM zalo_messages m WHERE {_SWEEP_WHERE} AND m.id > ?;", (mark,)).fetchone()
+        top = int(top[0]) if top and top[0] is not None else mark
         cur = conn.execute(
-            """
+            f"""
             INSERT OR IGNORE INTO zalo_media_archive (message_id, account_uid, status, created_at, updated_at)
             SELECT m.id, m.account_uid, ?, ?, ? FROM zalo_messages m
-            WHERE m.media_url != '' AND m.msg_type IN ('image', 'file')
+            WHERE m.id > ? AND m.id <= ? AND {_SWEEP_WHERE}
               AND NOT EXISTS (SELECT 1 FROM zalo_media_archive a WHERE a.message_id = m.id);
             """,
-            (PENDING, now, now),
+            (PENDING, now, now, mark, top),
         )
-        return cur.rowcount or 0
+        count = cur.rowcount or 0
+    _state["sweep_mark"] = max(top, int(_state.get("sweep_mark") or 0))
+    if full:
+        _state["full_sweep_at"] = _clock()
+    return count
 
 
 def due(limit: int) -> list[int]:
@@ -738,7 +788,7 @@ def retry_failed() -> int:
 # ---------------------------------------------------------------------------
 # Worker
 # ---------------------------------------------------------------------------
-_state: dict[str, Any] = {"paused": "", "move": None, "checked": False}
+_state: dict[str, Any] = {"paused": "", "move": None, "checked": False, "sweep_mark": 0, "full_sweep_at": None}
 _wake = threading.Event()
 _worker: Optional[threading.Thread] = None
 _worker_lock = threading.Lock()
@@ -788,6 +838,8 @@ def run_round() -> bool:
         if not _state["paused"]:
             if not _state["checked"]:
                 startup_check()
+                if _state["paused"]:  # refused a mass reset: write nothing into a root that looks wrong
+                    return True
                 _state["checked"] = True
             finalize_spools()
             sweep()
@@ -845,7 +897,7 @@ def stats() -> dict:
 def open_root() -> str:
     """Open the archive folder in Finder / File Explorer (the backend runs on the user's own computer)."""
     root = archive_root()
-    root.mkdir(parents=True, exist_ok=True)
+    _incoming_dir(root)  # creates the root on a fresh archive; raises OSError (nothing created) when it is offline
     if sys.platform == "win32":
         os.startfile(str(root))  # type: ignore[attr-defined]
     elif sys.platform == "darwin":
@@ -883,7 +935,7 @@ def _carry_spools(old_root: Path, new_root: Path) -> None:
     and only then remove the old ones; the worker finalizes them there. Failures are logged; the old spool stays."""
     for spool in _spool_files(old_root):
         try:
-            dst = _incoming_dir(new_root) / spool.name
+            dst = _incoming_dir(new_root, create=True) / spool.name
             if dst.exists():
                 logger.warning(f"Zalo archive: {dst} already exists; leaving {spool} in the old folder")
                 continue
@@ -931,6 +983,9 @@ def move_files(old_root: Path, new_root: Path) -> None:
             raise OSError(f"Kho cũ đang thiếu {len(missing)} tệp — kiểm tra ổ đĩa trước khi chuyển")
         move = _state["move"] or {}
         move.update({"done": 0, "total": len(rows)})
+        # copies go through a short temp name on the new root's volume: "<long name>.<32hex>.part" next to the
+        # target would pass Windows' 260-character limit. root_problem() also needs .incoming on the new root.
+        new_incoming = _incoming_dir(new_root, create=True)
         copied: list[Path] = []
         for rel, sha in rows:
             src, dst = old_root / rel, new_root / rel
@@ -941,7 +996,7 @@ def move_files(old_root: Path, new_root: Path) -> None:
                     raise OSError(f"Thư mục mới đã có tệp khác cùng tên: {rel}")
             else:
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                tmp = dst.with_name(dst.name + f".{uuid.uuid4().hex}.part")
+                tmp = new_incoming / f"{uuid.uuid4().hex}.part"
                 try:
                     shutil.copy2(src, tmp)
                     if _sha_of(tmp) != sha:
@@ -953,8 +1008,6 @@ def move_files(old_root: Path, new_root: Path) -> None:
                     tmp.unlink(missing_ok=True)
             copied.append(src)
             move["done"] += 1
-        # root_problem() pauses the worker on a root that holds saved rows but no .incoming: make it first
-        _incoming_dir(new_root)
         db.set_system_setting(ROOT_SETTING, str(new_root))
         _carry_spools(old_root, new_root)
     for src in copied:
@@ -963,6 +1016,14 @@ def move_files(old_root: Path, new_root: Path) -> None:
 
 
 _move_claim = threading.Lock()
+
+
+def _longest_path_under(new_root: Path) -> int:
+    """Length of the longest path the move would create under new_root: every saved file and the copy's temp name."""
+    with db.get_connection() as conn:
+        rels = [r[0] for r in conn.execute("SELECT rel_path FROM zalo_media_archive WHERE status = ?;", (SAVED,))]
+    temp = len(str(new_root / INCOMING / f"{'0' * 32}.part"))
+    return max([temp, *(len(str(new_root / rel)) for rel in rels)])
 
 
 def start_move(new_dir: str) -> dict:
@@ -976,6 +1037,10 @@ def start_move(new_dir: str) -> dict:
             raise ValueError("Thư mục mới trùng thư mục hiện tại")
         if _is_inside(new_root, old_root) or _is_inside(old_root, new_root):
             raise ValueError("Không chọn thư mục nằm trong, hoặc chứa, thư mục kho hiện tại")
+        longest = _longest_path_under(new_root)
+        if longest >= WINDOWS_PATH_LIMIT:
+            raise ValueError(f"Thư mục mới quá sâu: đường dẫn dài nhất sẽ là {longest} ký tự (Windows giới hạn "
+                             f"{WINDOWS_PATH_LIMIT - 1}) — chọn thư mục có đường dẫn ngắn hơn")
         try:
             new_root.mkdir(parents=True, exist_ok=True)
             probe = new_root / ".probe"

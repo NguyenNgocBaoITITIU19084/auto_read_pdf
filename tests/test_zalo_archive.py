@@ -21,6 +21,8 @@ def setup_database(tmp_path, monkeypatch):
     monkeypatch.setitem(za._state, "paused", "")
     monkeypatch.setitem(za._state, "checked", False)
     monkeypatch.setitem(za._state, "move", None)
+    monkeypatch.setitem(za._state, "sweep_mark", 0)
+    monkeypatch.setitem(za._state, "full_sweep_at", None)
     yield
 
 
@@ -1047,3 +1049,293 @@ def test_spool_arriving_during_the_move_follows_to_the_new_root(monkeypatch, tmp
     assert (new_root / za.INCOMING / f"sent-{m['id']}.spool").exists()
     za.run_round()
     assert za.local_path(m["id"]).read_bytes() == b"PK\x03\x04xlsx"
+
+
+# ---- Final review fixes ------------------------------------------------------------------------
+def _row(message_id):
+    with db.get_connection() as conn:
+        return conn.execute(
+            "SELECT status, rel_path FROM zalo_media_archive WHERE message_id = ?;", (message_id,)
+        ).fetchone()
+
+
+def test_c1_renamed_root_is_never_recreated_and_rows_keep_their_path(monkeypatch):
+    import os
+
+    old = add_msg(msg_id="old")
+    rel = za.store_bytes(old["id"], JPEG)
+    root = za.archive_root()
+    off = root.with_name("offline")
+    os.rename(root, off)  # share unmounted / drive letter reassigned: the files are intact elsewhere
+    za.run_round()
+    assert za._state["paused"]
+    sent = add_msg(direction="out", msg_type="file", content="KH_DOI_XE.xlsx", url="", msg_id="sent1")
+    assert _post_local_copy().status_code == 200  # a file sent while the archive is offline
+    assert not root.exists()  # neither the root nor .incoming was recreated
+    monkeypatch.setattr(za, "GAP_SECONDS", 0)
+    monkeypatch.setattr(za, "_fetch", lambda url: (404, None, "gone"))
+    za.run_round()
+    assert za._state["paused"]
+    assert not root.exists()
+    assert _row(old["id"]) == ("saved", rel)
+    assert za.local_path(sent["id"]) is None
+    os.rename(off, root)  # the share comes back
+    za.run_round()
+    assert za._state["paused"] == ""
+    assert _row(old["id"]) == ("saved", rel)
+    assert za.local_path(old["id"]).read_bytes() == JPEG
+
+
+def test_c1_store_sent_on_an_offline_root_creates_nothing_and_does_not_raise(monkeypatch):
+    import os
+
+    old = add_msg(msg_id="old")
+    za.store_bytes(old["id"], JPEG)
+    root = za.archive_root()
+    os.rename(root, root.with_name("gone"))
+    sent = _sent()
+    za.store_sent(sent["id"], b"PK\x03\x04xlsx", "KH_DOI_XE.xlsx")
+    monkeypatch.setattr(za, "LOCK_WAIT", 0.01)
+    za._io_lock.acquire()
+    try:
+        t = za.store_sent(sent["id"], b"PK\x03\x04xlsx", "KH_DOI_XE.xlsx")  # busy: spool path
+    finally:
+        za._io_lock.release()
+    if t:
+        t.join(5)
+    assert not root.exists()
+
+
+def test_c1_startup_check_refuses_a_mass_reset():
+    ids = []
+    for i in range(8):
+        m = add_msg(msg_id=f"m{i}", url=f"https://photo-stal-1.zdn.vn/gr/jpg/a/{i}.jpg",
+                    created=f"2026-11-26 13:41:0{i}")
+        za.store_bytes(m["id"], JPEG + bytes([i]))
+        ids.append(m["id"])
+    for mid in ids[:5]:  # 5 of 8 gone: looks like the wrong disk, not files deleted by hand
+        za.local_path(mid).unlink()
+    assert za.startup_check() == 0
+    assert "5/8" in za._state["paused"]
+    assert all(_row(mid)[0] == "saved" and _row(mid)[1] for mid in ids)
+
+
+def test_c1_round_stays_paused_and_unchecked_while_a_mass_reset_is_refused(monkeypatch):
+    ids = []
+    for i in range(5):
+        m = add_msg(msg_id=f"m{i}", url=f"https://photo-stal-1.zdn.vn/gr/jpg/a/{i}.jpg",
+                    created=f"2026-11-26 13:41:0{i}")
+        za.store_bytes(m["id"], JPEG + bytes([i]))
+        ids.append(m["id"])
+        za.local_path(m["id"]).unlink()
+    fresh = add_msg(msg_id="fresh", url="https://photo-stal-1.zdn.vn/gr/jpg/a/fresh.jpg")
+    monkeypatch.setattr(za, "_fetch", fake_fetch({fresh["media_url"]: (200, JPEG)}))
+    monkeypatch.setattr(za, "GAP_SECONDS", 0)
+    za.run_round()
+    assert "5/5" in za._state["paused"]
+    assert za._state["checked"] is False
+    assert za.local_path(fresh["id"]) is None  # nothing is written into a root that looks wrong
+    za.run_round()
+    assert "5/5" in za._state["paused"]
+
+
+def test_c1_requeued_row_keeps_its_path_until_saved_again(monkeypatch):
+    m = add_msg()
+    rel = za.store_bytes(m["id"], JPEG)
+    za.local_path(m["id"]).unlink()
+    assert za.startup_check() == 1
+    assert _row(m["id"]) == ("pending", rel)
+    assert za.local_path(m["id"]) is None
+    monkeypatch.setattr(za, "_fetch", fake_fetch({m["media_url"]: (200, JPEG + b"new")}))
+    assert za.process_one(m["id"]) == "saved"
+    assert _row(m["id"]) == ("saved", rel)
+    assert za.local_path(m["id"]).read_bytes() == JPEG + b"new"
+
+
+def test_c1_startup_check_holds_the_io_lock(monkeypatch):
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    seen = []
+    real = za._set
+
+    def spy(*a, **k):
+        seen.append(za._io_lock.locked())
+        return real(*a, **k)
+
+    monkeypatch.setattr(za, "_set", spy)
+    za.local_path(m["id"]).unlink()
+    za.startup_check()
+    assert seen == [True]
+
+
+def test_open_root_does_not_recreate_an_offline_root(monkeypatch):
+    import os
+
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    root = za.archive_root()
+    os.rename(root, root.with_name("gone"))
+    opened = []
+    monkeypatch.setattr(za.subprocess, "Popen", lambda cmd: opened.append(cmd))
+    res = client.post("/api/v1/zalo/archive/open")
+    assert res.status_code == 500 and res.json()["detail"]
+    assert opened == [] and not root.exists()
+
+
+def test_i1_move_copies_through_a_short_temp_name_in_incoming(monkeypatch, tmp_path):
+    import re
+    import shutil
+
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    new_root = tmp_path / "KhoNgan"
+    temps = []
+    real = shutil.copy2
+
+    def spy(src, dst, *a, **k):
+        temps.append(Path(dst))
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(za.shutil, "copy2", spy)
+    za.move_files(za.archive_root(), new_root)
+    assert len(temps) == 1
+    assert temps[0].parent == new_root / za.INCOMING
+    assert re.fullmatch(r"[0-9a-f]{32}\.part", temps[0].name)
+    assert not temps[0].exists()
+    assert za.local_path(m["id"]).read_bytes() == JPEG
+
+
+def test_i1_start_move_rejects_a_root_too_deep_for_windows(tmp_path):
+    m = add_msg()
+    rel = za.store_bytes(m["id"], JPEG)
+    deep = tmp_path / ("d" * max(1, 259 - len(str(tmp_path)) - 1 - len(rel)))
+    assert len(str(deep / rel)) >= 259
+    with pytest.raises(ValueError, match=str(len(str(deep / rel)))):
+        za.start_move(str(deep))
+    assert not deep.exists()
+    assert za._state["move"] is None
+
+
+def test_i3_sweep_scans_only_new_messages_until_the_periodic_full_rescan():
+    a = add_msg(msg_id="a", url="https://photo-stal-1.zdn.vn/gr/jpg/a/a.jpg")
+    old = add_msg(msg_id="old", url="")  # its link arrives late, after a newer file was swept
+    b = add_msg(msg_id="b", url="https://photo-stal-1.zdn.vn/gr/jpg/a/b.jpg")
+    assert za.sweep() == 2
+    assert za._state["sweep_mark"] == b["id"]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE zalo_messages SET media_url = 'https://photo-stal-1.zdn.vn/gr/jpg/a/o.jpg' WHERE id = ?;",
+                     (old["id"],))
+    assert za.sweep() == 0  # below the mark: a normal round does not rescan the whole table
+    c = add_msg(msg_id="c", url="https://photo-stal-1.zdn.vn/gr/jpg/a/c.jpg")
+    assert za.sweep() == 1 and c["id"] in za.due(10)
+    za._state["full_sweep_at"] = None  # 30 minutes later
+    assert za.sweep() == 1
+    assert old["id"] in za.due(10)
+    assert a["id"] in za.due(10)
+
+
+def test_i3_normal_sweep_filters_on_the_mark(monkeypatch):
+    add_msg(msg_id="a", url="https://photo-stal-1.zdn.vn/gr/jpg/a/a.jpg")
+    za.sweep()
+    sqls = []
+    real = db.get_connection
+
+    class Spy:
+        def __init__(self):
+            self.cm = real()
+
+        def __enter__(self):
+            conn = self.cm.__enter__()
+            conn.set_trace_callback(sqls.append)
+            return conn
+
+        def __exit__(self, *a):
+            return self.cm.__exit__(*a)
+
+    monkeypatch.setattr(db, "get_connection", Spy)
+    za.sweep()
+    insert = [s for s in sqls if "INSERT OR IGNORE INTO zalo_media_archive" in s]
+    assert insert and "m.id >" in insert[0]
+
+
+class _SlowResp:
+    def __init__(self):
+        self.status_code, self.closed = 200, False
+
+    def iter_content(self, n):
+        for _ in range(1000):
+            yield JPEG
+
+    def close(self):
+        self.closed = True
+
+
+def test_i4_download_past_the_deadline_fails_with_backoff(monkeypatch):
+    m = add_msg()
+    clock = [1000.0]
+
+    def tick():
+        clock[0] += 60  # every chunk takes a minute
+        return clock[0]
+
+    monkeypatch.setattr(za, "_clock", tick)
+    resp = _SlowResp()
+    monkeypatch.setattr(za, "_fetch", lambda url: (200, za._Stream(resp), ""))
+    za.sweep()
+    assert za.process_one(m["id"]) == "failed"
+    with db.get_connection() as conn:
+        attempts, next_try, err = conn.execute(
+            "SELECT attempts, next_try_at, error FROM zalo_media_archive WHERE message_id = ?;", (m["id"],)
+        ).fetchone()
+    assert attempts == 1 and next_try > za.now_vn_str()
+    assert resp.closed and not za._io_lock.locked()
+    assert not list((za.archive_root() / za.INCOMING).glob("*.part"))
+
+
+def test_i4_stream_raises_timeout_after_the_deadline(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(za, "_clock", lambda: clock[0])
+    s = za._Stream(_SlowResp())
+    it = iter(s)
+    next(it)
+    clock[0] = za.DOWNLOAD_DEADLINE + 1
+    with pytest.raises(requests.exceptions.Timeout):
+        next(it)
+
+
+def test_lifespan_wakes_the_archive(monkeypatch):
+    import backend.app.main as main
+
+    calls = []
+
+    async def no_sync():
+        return None
+
+    monkeypatch.setattr(main, "restore_auto_sync", no_sync)
+    for name in ("register_log_retention_job", "register_reminder_job", "register_auto_import_job",
+                 "shutdown_scheduler"):
+        monkeypatch.setattr(main, name, lambda: None)
+    monkeypatch.setattr(main.bridge, "stop", lambda: None)
+    monkeypatch.setattr(main.lan_server, "stop", lambda: None)
+    monkeypatch.setattr(za, "wake", lambda: calls.append(1))
+    with TestClient(app):
+        pass
+    assert calls == [1]
+
+
+def test_booking_scan_reads_the_archived_copy_instead_of_downloading(monkeypatch):
+    from backend.app.services import zalo_booking
+
+    m = add_msg()
+    za.store_bytes(m["id"], b"just some text, not a booking")
+    with db.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO zalo_booking_scans (message_id, account_uid, thread_id, local_path, status, created_at, updated_at)"
+            " VALUES (?, 'u1', 't1', '', 'downloading', '', '');",
+            (m["id"],),
+        )
+    monkeypatch.setattr(zalo_booking, "_download", lambda url: (_ for _ in ()).throw(AssertionError("downloaded")))
+    zalo_booking.process(m["id"])
+    scan = zalo_booking.get_scan(m["id"])
+    assert scan["local_path"] == str(za.local_path(m["id"]))
+    assert scan["sha256"] == hashlib.sha256(b"just some text, not a booking").hexdigest()
