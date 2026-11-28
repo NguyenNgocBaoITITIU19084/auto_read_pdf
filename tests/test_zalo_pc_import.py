@@ -1,4 +1,7 @@
+import hashlib
 import io
+import json
+import os
 
 import pytest
 from PIL import Image
@@ -116,3 +119,75 @@ def test_placeholder_photo_listed_in_panel(zdb):
     za.store_bytes(pid, JPEG)
     items = zm.list_media("t1", "image")["items"]
     assert [i["id"] for i in items] == [pid] and items[0]["archive_status"] == "saved"
+
+
+def make_zalo_pc(tmp_path, uid="u1"):
+    """A fake D:\\Zalo Data with two chats and two documents."""
+    root = tmp_path / "Zalo Data"
+    dl = root / "media" / uid / "ZaloDownloads"
+    g = dl / "picture" / "1017308797658031355_group"
+    u = dl / "picture" / "t1"
+    for d in (g, u, dl / "file", dl / "fileNoise", root / "message" / "Database"):
+        d.mkdir(parents=True, exist_ok=True)
+    jxl = make_jxl()
+    (g / "z7792771902352_bb3fe290ade26476947ab36c9ca9d186.jxl").write_bytes(jxl)
+    (g / "z7916471037736_401937c27b23d8181354af9e9a1d667a.jxl").write_bytes(jxl)
+    (u / "z1111111111111_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg").write_bytes(JPEG)
+    (u / "notes.txt").write_text("ignore me")
+    pdf = b"%PDF-1.3\n" + b"y" * 40
+    md5 = hashlib.md5(pdf).hexdigest()
+    (dl / "file" / md5).write_bytes(pdf)
+    (dl / "file" / ("0" * 32)).write_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8 rest")
+    (dl / "picture" / ".rescache").write_text(json.dumps({"_version_": 1, "data": {
+        "1017308797658031355_group": [1, 2 * len(jxl)], "t1": [1, len(JPEG)]}}))
+    (g / ".rescache").write_text(json.dumps({"_version_": 1, "data": {
+        p.name: [0, p.stat().st_size] for p in g.iterdir() if p.suffix == ".jxl"}}))
+    (dl / "file" / ".rescache").write_text(json.dumps({"_version_": 1, "count": 2, "data": {md5: [0, len(pdf)]}}))
+    return root, dl, md5
+
+
+def test_find_downloads_accepts_root_or_inside(zdb):
+    root, dl, _ = make_zalo_pc(zdb)
+    assert zpi.find_downloads(str(root), "u1") == dl
+    assert zpi.find_downloads(str(dl / "picture"), "u1") == dl
+    with pytest.raises(ValueError, match="u1"):
+        zpi.find_downloads(str(root), "u1x")
+
+
+def test_scan_lists_chats_and_documents(zdb):
+    root, dl, _ = make_zalo_pc(zdb)
+    zalo_core.record_message(thread_id="t1", direction="in", display_name="Mạnh hùng", msg_type="text", content="hi")
+    s = zpi.scan(str(root))
+    assert s["account_uid"] == "u1" and s["decoder_ok"] is True
+    chats = {c["thread_id"]: c for c in s["chats"]}
+    assert chats["1017308797658031355"]["is_group"] is True and chats["1017308797658031355"]["photos"] == 2
+    assert chats["1017308797658031355"]["known"] is False
+    assert chats["t1"]["name"] == "Mạnh hùng" and chats["t1"]["known"] is True and chats["t1"]["photos"] == 1
+    assert s["documents"]["count"] == 2  # counted from the folder: the .rescache may be stale
+
+
+def test_scan_refuses_without_session(zdb):
+    root, _, _ = make_zalo_pc(zdb)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE zalo_sessions SET uid = '' WHERE id = 1;")
+    with pytest.raises(ValueError, match="Zalo"):
+        zpi.scan(str(root))
+
+
+def test_scan_reports_other_accounts(zdb):
+    root, _, _ = make_zalo_pc(zdb, uid="u2")
+    with pytest.raises(ValueError) as e:
+        zpi.scan(str(root))
+    assert "u2" in str(e.value)
+
+
+def test_dry_run_counts(zdb):
+    root, dl, md5 = make_zalo_pc(zdb)
+    zalo_core.record_message(thread_id="1017308797658031355", thread_type="group", direction="in",
+                             msg_id="7792771902352", msg_type="image", media_url="https://photo.zdn.vn/gone.jpg")
+    zalo_core.record_message(thread_id="t1", direction="in", msg_id="f1", msg_type="file", content="EIR.pdf",
+                             media_url="https://f.dlfl.vn/EIR.pdf", media_checksum=md5)
+    r = zpi.dry_run(str(root), ["1017308797658031355_group", "t1"], include_documents=True)
+    assert (r["photos"], r["matched"], r["already_saved"], r["placeholders"]) == (3, 1, 0, 2)
+    assert (r["documents"], r["documents_matched"], r["documents_unmatched"]) == (2, 1, 1)
+    assert r["need_bytes"] > 0 and r["free_bytes"] is not None

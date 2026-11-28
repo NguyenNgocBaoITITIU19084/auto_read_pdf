@@ -625,6 +625,9 @@ def init_db():
         from backend.app.services.zalo_archive import create_archive_tables
         create_archive_tables(conn)
 
+        from backend.app.services.zalo_pc_import import create_import_tables
+        create_import_tables(conn)
+
         # Create system_settings table
         conn.execute("""
             CREATE TABLE IF NOT EXISTS system_settings (
