@@ -1397,3 +1397,40 @@ def test_booking_scan_reads_the_archived_copy_instead_of_downloading(monkeypatch
     scan = zalo_booking.get_scan(m["id"])
     assert scan["local_path"] == str(za.local_path(m["id"]))
     assert scan["sha256"] == hashlib.sha256(b"just some text, not a booking").hexdigest()
+
+
+def test_worker_skips_a_file_the_import_saved_meanwhile(monkeypatch):
+    m = add_msg(msg_id="race1")
+    za.sweep()
+    fetch = fake_fetch({m["media_url"]: (200, JPEG + b"from-zalo")})
+
+    def fetch_then_import(url):
+        # the Zalo PC import stores this message's file while the worker is downloading
+        za.store_bytes(m["id"], JPEG + b"from-pc")
+        return fetch(url)
+
+    monkeypatch.setattr(za, "_fetch", fetch_then_import)
+    assert za.process_one(m["id"]) == "saved"
+    assert za.local_path(m["id"]).read_bytes() == JPEG + b"from-pc"
+    files = [p for p in za.archive_root().rglob("*") if p.is_file() and ".incoming" not in p.parts]
+    assert len(files) == 1
+
+
+def test_worker_failure_never_overwrites_a_saved_row(monkeypatch):
+    gone = add_msg(url="https://photo-stal-1.zdn.vn/gr/jpg/a/gone.jpg", msg_id="g2")
+    flaky = add_msg(url="https://photo-stal-1.zdn.vn/gr/jpg/a/flaky.jpg", msg_id="f2")
+    za.sweep()
+    fetch = fake_fetch({flaky["media_url"]: (500, b"")})
+
+    def fetch_then_import(url):
+        mid = gone["id"] if url == gone["media_url"] else flaky["id"]
+        za.store_bytes(mid, JPEG + url.encode())
+        return fetch(url)
+
+    monkeypatch.setattr(za, "_fetch", fetch_then_import)
+    assert za.process_one(gone["id"]) == "saved"
+    assert za.process_one(flaky["id"]) == "saved"
+    with db.get_connection() as conn:
+        rows = conn.execute("SELECT status, error FROM zalo_media_archive WHERE message_id IN (?, ?);",
+                            (gone["id"], flaky["id"])).fetchall()
+    assert rows == [("saved", ""), ("saved", "")]

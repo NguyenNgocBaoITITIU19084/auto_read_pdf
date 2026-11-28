@@ -216,6 +216,34 @@ def _set(message_id: int, **fields: Any) -> None:
         )
 
 
+def _saved_now(message_id: int) -> bool:
+    """True when the row is already SAVED (another writer, e.g. the Zalo PC import, got there first)."""
+    with db.get_connection() as conn:
+        return conn.execute("SELECT 1 FROM zalo_media_archive WHERE message_id = ? AND status = ?;",
+                            (message_id, SAVED)).fetchone() is not None
+
+
+def _set_unless_saved(message_id: int, **fields: Any) -> str:
+    """_set for a worker outcome (failed/expired): never overwrites a row another writer saved meanwhile.
+    Returns the row's status afterwards."""
+    now = now_vn_str()
+    with db.get_connection() as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO zalo_media_archive (message_id, account_uid, status, created_at, updated_at)
+            SELECT id, account_uid, ?, ?, ? FROM zalo_messages WHERE id = ?;
+            """,
+            (PENDING, now, now, message_id),
+        )
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        conn.execute(
+            f"UPDATE zalo_media_archive SET {cols}, updated_at = ? WHERE message_id = ? AND status != ?;",
+            (*fields.values(), now, message_id, SAVED),
+        )
+        row = conn.execute("SELECT status FROM zalo_media_archive WHERE message_id = ?;", (message_id,)).fetchone()
+    return str(row[0]) if row else str(fields.get("status") or "")
+
+
 # ---------------------------------------------------------------------------
 # Writing: .incoming/<id>.part -> verified -> renamed into place, never over another file
 # ---------------------------------------------------------------------------
@@ -690,8 +718,9 @@ def process_one(message_id: int) -> str:
     if copy:
         try:
             with _io_lock:
-                part, sha, size, head = _write_part(archive_root(), message_id, _file_chunks(copy))
-                _finish(message_id, msg, part, sha, size, head)
+                if not _saved_now(message_id):  # the Zalo PC import may have saved it meanwhile
+                    part, sha, size, head = _write_part(archive_root(), message_id, _file_chunks(copy))
+                    _finish(message_id, msg, part, sha, size, head)
             return SAVED
         except OSError as e:
             # An unreadable or locked local copy is not a reason to lose the file: download it instead.
@@ -714,18 +743,18 @@ def process_one(message_id: int) -> str:
         gone.append(code in (404, 410) or (code == 403 and attempts >= FORBIDDEN_EXPIRES_AT_ATTEMPT))
     if chunks is None:
         if all(gone):
-            _set(message_id, status=EXPIRED, attempts=attempts, error="Zalo đã xoá tệp này")
-            return EXPIRED
-        _set(message_id, status=FAILED, attempts=attempts, error=err, next_try_at=_next_try(attempts))
-        return FAILED
+            return _set_unless_saved(message_id, status=EXPIRED, attempts=attempts, error="Zalo đã xoá tệp này")
+        return _set_unless_saved(message_id, status=FAILED, attempts=attempts, error=err,
+                                 next_try_at=_next_try(attempts))
     try:
         with _io_lock:
-            part, sha, size, head = _write_part(archive_root(), message_id, chunks)
-            _finish(message_id, msg, part, sha, size, head)
+            # Re-checked under the lock: the Zalo PC import may have saved this file while it downloaded.
+            if not _saved_now(message_id):
+                part, sha, size, head = _write_part(archive_root(), message_id, chunks)
+                _finish(message_id, msg, part, sha, size, head)
     except requests.RequestException as e:  # the connection dropped mid-download (subclass of OSError: catch first)
-        _set(message_id, status=FAILED, attempts=attempts, error=f"Mất kết nối khi tải: {e}"[:300],
-             next_try_at=_next_try(attempts))
-        return FAILED
+        return _set_unless_saved(message_id, status=FAILED, attempts=attempts,
+                                 error=f"Mất kết nối khi tải: {e}"[:300], next_try_at=_next_try(attempts))
     finally:
         close = getattr(chunks, "close", None)
         if close:
