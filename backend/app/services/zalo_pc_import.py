@@ -532,7 +532,8 @@ def wake() -> None:
 def _retry_paused(job_id: int) -> None:
     """Back to running after a pause - unless the job was cancelled (or otherwise changed) meanwhile."""
     with db.get_connection() as conn:
-        conn.execute("UPDATE zalo_pc_import_jobs SET state = 'running', updated_at = ? WHERE id = ? AND state = 'paused';",
+        conn.execute("UPDATE zalo_pc_import_jobs SET state = 'running', error = '', updated_at = ?"
+                     " WHERE id = ? AND state = 'paused';",
                      (_now(), job_id))
 
 

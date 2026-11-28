@@ -583,7 +583,7 @@ def test_resume_route_retries_a_paused_job(zdb, monkeypatch):
     from fastapi.testclient import TestClient
     from backend.app.main import app
     r = TestClient(app).post("/api/v1/zalo/pc-import/resume")
-    assert r.status_code == 200 and r.json()["state"] == "running" and woke == [1]
+    assert r.status_code == 200 and r.json()["state"] == "running" and r.json()["error"] == "" and woke == [1]
     zpi.cancel()
     assert TestClient(app).post("/api/v1/zalo/pc-import/resume").json()["state"] == "cancelled"
 
