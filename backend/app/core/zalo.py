@@ -665,12 +665,12 @@ def update_conversation(
     return get_conversation(thread_id)
 
 
-def _fill_missing_media(conn: sqlite3.Connection, msg_id: str, msg_type: str, content: str, media_url: str) -> None:
+def _fill_missing_media(conn: sqlite3.Connection, msg_id: str, msg_type: str, content: str, media_url: str) -> bool:
     """A file sent from the app is recorded before Zalo has a link for it; its echo from the listener
-    arrives with the same msg_id and the CDN link, so copy the link onto the existing row."""
+    arrives with the same msg_id and the CDN link, so copy the link onto the existing row. True when it did."""
     if not msg_id or not media_url:
-        return
-    conn.execute(
+        return False
+    return conn.execute(
         """
         UPDATE zalo_messages
         SET media_url = ?,
@@ -679,25 +679,28 @@ def _fill_missing_media(conn: sqlite3.Connection, msg_id: str, msg_type: str, co
         WHERE account_uid = ? AND msg_id = ? AND media_url = '';
         """,
         (media_url, msg_type, msg_type, content or "", _active_uid(conn), msg_id),
-    )
+    ).rowcount > 0
+
+
+def _fill_checksum(conn: sqlite3.Connection, msg_id: str, checksum: str) -> bool:
+    """An empty media_checksum takes the one the message arrives with again. True when it did."""
+    if not msg_id or not checksum:
+        return False
+    return conn.execute(
+        "UPDATE zalo_messages SET media_checksum = ? WHERE account_uid = ? AND msg_id = ? AND media_checksum = '';",
+        (checksum, _active_uid(conn), msg_id),
+    ).rowcount > 0
 
 
 def _upgrade_duplicate(conn: sqlite3.Connection, msg_id: str, item: dict[str, Any]) -> bool:
-    """A message that arrives again: a Zalo PC placeholder (status 'zalo_pc') takes the real message's fields, and an
-    empty media_checksum is filled. Returns True when the row changed."""
+    """A message that arrives again: a Zalo PC placeholder (status 'zalo_pc') takes the real message's fields.
+    Returns True when a placeholder was upgraded."""
     uid = _active_uid(conn)
-    changed = 0
-    checksum = str(item.get("media_checksum") or "")
-    if checksum:
-        changed += conn.execute(
-            "UPDATE zalo_messages SET media_checksum = ? WHERE account_uid = ? AND msg_id = ? AND media_checksum = '';",
-            (checksum, uid, msg_id),
-        ).rowcount
     direction = str(item.get("direction") or "in")
     status = str(item.get("status") or ("sent" if direction == "out" else "received"))
     media_url = str(item.get("media_url") or "")
     created_at = str(item.get("created_at") or "")
-    changed += conn.execute(
+    return conn.execute(
         """
         UPDATE zalo_messages
         SET direction = ?, sender_id = ?, sender_name = ?, msg_type = ?, content = ?,
@@ -711,8 +714,17 @@ def _upgrade_duplicate(conn: sqlite3.Connection, msg_id: str, item: dict[str, An
             str(item.get("msg_type") or "text"), str(item.get("content") or ""),
             media_url, media_url, created_at, created_at, status, uid, msg_id,
         ),
-    ).rowcount
-    return changed > 0
+    ).rowcount > 0
+
+
+def _merge_duplicate(conn: sqlite3.Connection, msg_id: str, item: dict[str, Any]) -> bool:
+    """Everything a repeat of a known message can add: a placeholder upgrade, a missing media link, a missing
+    checksum. True when the chat should redraw (placeholder upgraded or media filled); a checksum alone is silent."""
+    upgraded = _upgrade_duplicate(conn, msg_id, item)
+    filled = _fill_missing_media(conn, msg_id, str(item.get("msg_type") or ""), str(item.get("content") or ""),
+                                 str(item.get("media_url") or ""))
+    _fill_checksum(conn, msg_id, str(item.get("media_checksum") or ""))
+    return upgraded or filled
 
 
 def record_message(
@@ -741,18 +753,15 @@ def record_message(
         if msg_id:
             dup = _rows(conn, "SELECT * FROM zalo_messages WHERE account_uid = ? AND msg_id = ?;", (uid, msg_id))
             if dup:
-                if _upgrade_duplicate(conn, msg_id, {
+                if _merge_duplicate(conn, msg_id, {
                     "direction": direction, "sender_id": sender_id, "sender_name": sender_name, "msg_type": msg_type,
                     "content": content, "media_url": media_url, "created_at": created_at or "",
                     "media_checksum": media_checksum, "status": status,
                 }):
                     dup = _rows(conn, "SELECT * FROM zalo_messages WHERE account_uid = ? AND msg_id = ?;", (uid, msg_id))
+                    # Not a new message, but the open chat should redraw it (placeholder upgraded / image now visible).
                     return {"message": dup[0], "duplicate": False, "updated": True, "conversation": get_conversation(thread_id)}
-                if media_url and not dup[0].get("media_url"):
-                    _fill_missing_media(conn, msg_id, msg_type, content, media_url)
-                    dup = _rows(conn, "SELECT * FROM zalo_messages WHERE account_uid = ? AND msg_id = ?;", (uid, msg_id))
-                    # Not a new message, but the open chat should redraw the now-visible image.
-                    return {"message": dup[0], "duplicate": False, "updated": True, "conversation": get_conversation(thread_id)}
+                dup = _rows(conn, "SELECT * FROM zalo_messages WHERE account_uid = ? AND msg_id = ?;", (uid, msg_id))
                 return {"message": dup[0], "duplicate": True, "conversation": get_conversation(thread_id)}
 
         existing = _rows(conn, "SELECT * FROM zalo_conversations WHERE account_uid = ? AND thread_id = ?;", (uid, thread_id))
@@ -864,11 +873,7 @@ def record_messages_batch(items: list[dict[str, Any]]) -> int:
                 dup = conn.execute("SELECT 1 FROM zalo_messages WHERE account_uid = ? AND msg_id = ?;",
                                    (uid, str(msg_id))).fetchone()
                 if dup:
-                    _upgrade_duplicate(conn, str(msg_id), item)
-                    _fill_missing_media(
-                        conn, str(msg_id), str(item.get("msg_type") or ""), str(item.get("content") or ""),
-                        str(item.get("media_url") or ""),
-                    )
+                    _merge_duplicate(conn, str(msg_id), item)
                     continue
 
             direction = str(item.get("direction") or "in")

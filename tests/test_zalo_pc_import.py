@@ -102,6 +102,36 @@ def test_normal_duplicate_is_not_rewritten(zdb):
     assert _row(m["id"])["content"] == "gốc"
 
 
+def test_sent_file_echo_fills_link_and_checksum(zdb):
+    # Sent from the app: recorded before Zalo has a link. The echo brings the link and the checksum.
+    zalo_core.record_message(thread_id="t1", direction="out", msg_id="m1", msg_type="file", content="EIR.pdf",
+                             status="sent")
+    r = zalo_core.record_message(thread_id="t1", direction="out", msg_id="m1", msg_type="file", content="EIR.pdf",
+                                 media_url="https://f9-zpc.dlfl.vn/x/EIR.pdf", media_checksum="abc", status="sent")
+    assert r["duplicate"] is False and r["updated"] is True
+    assert r["message"]["media_url"] == "https://f9-zpc.dlfl.vn/x/EIR.pdf"
+    assert r["message"]["media_checksum"] == "abc"
+
+
+def test_checksum_only_fill_is_still_a_duplicate(zdb):
+    m = zalo_core.record_message(thread_id="t1", direction="in", msg_id="f1", msg_type="file", content="a.pdf",
+                                 media_url="https://f.dlfl.vn/a.pdf")["message"]
+    r = zalo_core.record_message(thread_id="t1", direction="in", msg_id="f1", msg_type="file", content="a.pdf",
+                                 media_url="https://f.dlfl.vn/a.pdf", media_checksum="abc")
+    assert r["duplicate"] is True and "updated" not in r
+    assert _row(m["id"])["media_checksum"] == "abc"
+
+
+def test_batch_echo_fills_link_and_checksum(zdb):
+    m = zalo_core.record_message(thread_id="t1", direction="out", msg_id="m1", msg_type="file", content="EIR.pdf",
+                                 status="sent")["message"]
+    zalo_core.record_messages_batch([{"thread_id": "t1", "msg_id": "m1", "direction": "out", "msg_type": "file",
+                                      "content": "EIR.pdf", "media_url": "https://f.dlfl.vn/EIR.pdf",
+                                      "media_checksum": "abc"}])
+    row = _row(m["id"])
+    assert (row["media_url"], row["media_checksum"]) == ("https://f.dlfl.vn/EIR.pdf", "abc")
+
+
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 50 + b"\xff\xd9"
 
 
