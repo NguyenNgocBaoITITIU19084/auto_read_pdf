@@ -604,3 +604,8 @@ def pc_import_stats():
 @router.post("/pc-import/cancel")
 def pc_import_cancel():
     return zalo_pc_import.cancel()
+
+
+@router.post("/pc-import/resume")
+def pc_import_resume():
+    return zalo_pc_import.retry_now()

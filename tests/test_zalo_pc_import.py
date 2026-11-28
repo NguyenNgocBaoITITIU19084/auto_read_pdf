@@ -570,3 +570,19 @@ def test_start_lists_folders_outside_the_write_lock(zdb, no_worker, monkeypatch)
     monkeypatch.setattr(zpi, "_photos", photos)
     zpi.start(str(root), ["t1"], include_documents=False)
     assert seen == [False]
+
+
+def test_resume_route_retries_a_paused_job(zdb, monkeypatch):
+    woke = []
+    monkeypatch.setattr(zpi, "wake", lambda: woke.append(1))
+    root, _, _ = make_zalo_pc(zdb)
+    zpi.start(str(root), ["t1"], include_documents=False)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE zalo_pc_import_jobs SET state = 'paused', error = 'Tạm dừng: offline';")
+    woke.clear()
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    r = TestClient(app).post("/api/v1/zalo/pc-import/resume")
+    assert r.status_code == 200 and r.json()["state"] == "running" and woke == [1]
+    zpi.cancel()
+    assert TestClient(app).post("/api/v1/zalo/pc-import/resume").json()["state"] == "cancelled"

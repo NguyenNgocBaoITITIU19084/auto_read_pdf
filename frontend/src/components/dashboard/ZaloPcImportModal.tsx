@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Loader2, X } from 'lucide-react';
 import { ZaloPcDryRun, ZaloPcImportStats, ZaloPcScan } from '../../types';
 import {
-  cancelZaloPcImportApi, dryRunZaloPcApi, getZaloPcImportApi, scanZaloPcApi, startZaloPcImportApi,
+  cancelZaloPcImportApi, dryRunZaloPcApi, getZaloPcImportApi, resumeZaloPcImportApi, scanZaloPcApi, startZaloPcImportApi,
 } from '../../services/api';
 import { useApp } from '../../context/AppContext';
 import { tf } from '../../services/i18nFormat';
@@ -172,6 +172,19 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
     }
   };
 
+  const retry = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      setStats(await resumeZaloPcImportApi());
+    } catch (e: any) {
+      setError(errText(e) || t.common.error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const notEnough = !!dry && dry.free_bytes !== null && dry.need_bytes > dry.free_bytes;
   const btn = 'px-3 py-1.5 rounded-md text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer';
   const primary = `${btn} bg-primary-600 text-white hover:bg-primary-700`;
@@ -301,6 +314,9 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
           )}
           <p className="text-[10px] text-slate-400">{s.pcImportCloseHint}</p>
           <div className="flex justify-end gap-2 pt-1">
+            {stats.state === 'paused' && (
+              <button type="button" className={secondary} onClick={() => void retry()} disabled={busy}>{s.pcImportRetry}</button>
+            )}
             {(stats.state === 'running' || stats.state === 'paused') && (
               <button type="button" className={secondary} onClick={() => void cancel()} disabled={cancelling}>{s.pcImportCancel}</button>
             )}

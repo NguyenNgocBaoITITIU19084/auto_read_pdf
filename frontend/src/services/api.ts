@@ -695,6 +695,8 @@ export const getZaloPcImportApi = async (): Promise<import('../types').ZaloPcImp
   (await apiClient.get('/zalo/pc-import')).data;
 export const cancelZaloPcImportApi = async (): Promise<import('../types').ZaloPcImportStats> =>
   (await apiClient.post('/zalo/pc-import/cancel')).data;
+export const resumeZaloPcImportApi = async (): Promise<import('../types').ZaloPcImportStats> =>
+  (await apiClient.post('/zalo/pc-import/resume')).data;
 
 export const openZaloArchiveApi = async (): Promise<void> => {
   await apiClient.post('/zalo/archive/open');

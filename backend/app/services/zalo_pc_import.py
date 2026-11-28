@@ -536,6 +536,16 @@ def _retry_paused(job_id: int) -> None:
                      (_now(), job_id))
 
 
+def retry_now() -> dict:
+    """The user's "try again" on a paused job: back to running and the worker wakes at once."""
+    with db.get_connection() as conn:
+        job = _job(conn, ("paused",))
+    if job:
+        _retry_paused(job["id"])
+        wake()
+    return stats()
+
+
 def _loop() -> None:
     while True:
         try:

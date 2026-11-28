@@ -14,6 +14,7 @@ const openZaloArchiveApi = vi.fn();
 const retryZaloArchiveApi = vi.fn();
 const moveZaloArchiveApi = vi.fn();
 const getZaloPcImportApi = vi.fn();
+const resumeZaloPcImportApi = vi.fn();
 const idleImport = { state: 'idle', job_id: null, total: 0, done: 0, counts: {}, current: '', error: '' };
 vi.mock('../../services/api', () => ({
   getStorageUsageApi: () => getStorageUsageApi(),
@@ -23,6 +24,7 @@ vi.mock('../../services/api', () => ({
   retryZaloArchiveApi: () => retryZaloArchiveApi(),
   moveZaloArchiveApi: (p: string) => moveZaloArchiveApi(p),
   getZaloPcImportApi: () => getZaloPcImportApi(),
+  resumeZaloPcImportApi: () => resumeZaloPcImportApi(),
   scanZaloPcApi: vi.fn(),
   dryRunZaloPcApi: vi.fn(),
   startZaloPcImportApi: vi.fn(),
@@ -186,6 +188,18 @@ describe('StorageCard', () => {
     getZaloPcImportApi.mockResolvedValue({ ...idleImport, state: 'paused', total: 10, done: 4 });
     render(<StorageCard />);
     expect(await screen.findByText('Tạm dừng nhập từ Zalo PC 4/10')).toBeInTheDocument();
+  });
+
+  it('resumes a paused Zalo PC import from the progress line', async () => {
+    getStorageUsageApi.mockResolvedValue(usage());
+    getZaloPcImportApi.mockResolvedValue({ ...idleImport, state: 'paused', total: 10, done: 4 });
+    resumeZaloPcImportApi.mockReset();
+    resumeZaloPcImportApi.mockResolvedValue({ ...idleImport, state: 'running', total: 10, done: 4 });
+    render(<StorageCard />);
+    fireEvent.click(await screen.findByRole('button', { name: s.pcImportRetry }));
+    expect(await screen.findByText('Đang nhập từ Zalo PC 4/10')).toBeInTheDocument();
+    expect(resumeZaloPcImportApi).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: s.pcImportRetry })).toBeNull();
   });
 
   it('has no Change folder button outside Electron', async () => {

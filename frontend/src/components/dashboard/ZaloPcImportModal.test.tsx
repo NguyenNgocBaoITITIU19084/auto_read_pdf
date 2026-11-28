@@ -11,12 +11,14 @@ const dryRunZaloPcApi = vi.fn();
 const startZaloPcImportApi = vi.fn();
 const getZaloPcImportApi = vi.fn();
 const cancelZaloPcImportApi = vi.fn();
+const resumeZaloPcImportApi = vi.fn();
 vi.mock('../../services/api', () => ({
   scanZaloPcApi: (r: string) => scanZaloPcApi(r),
   dryRunZaloPcApi: (...a: unknown[]) => dryRunZaloPcApi(...a),
   startZaloPcImportApi: (...a: unknown[]) => startZaloPcImportApi(...a),
   getZaloPcImportApi: () => getZaloPcImportApi(),
   cancelZaloPcImportApi: () => cancelZaloPcImportApi(),
+  resumeZaloPcImportApi: () => resumeZaloPcImportApi(),
 }));
 
 import { ZaloPcImportModal } from './ZaloPcImportModal';
@@ -45,7 +47,7 @@ const tickChat = (name: string) => fireEvent.click(screen.getByLabelText(name));
 
 describe('ZaloPcImportModal', () => {
   beforeEach(() => {
-    [scanZaloPcApi, dryRunZaloPcApi, startZaloPcImportApi, getZaloPcImportApi, cancelZaloPcImportApi, addToast]
+    [scanZaloPcApi, dryRunZaloPcApi, startZaloPcImportApi, getZaloPcImportApi, cancelZaloPcImportApi, resumeZaloPcImportApi, addToast]
       .forEach((m) => m.mockReset());
     scanZaloPcApi.mockResolvedValue(scan());
     getZaloPcImportApi.mockResolvedValue(stats({ state: 'idle' }));
@@ -175,5 +177,21 @@ describe('ZaloPcImportModal', () => {
     expect(screen.getByText(s.pcImportNoDecoder)).toBeInTheDocument();
     expect(screen.getByLabelText('Anh Sa')).toBeDisabled();
     expect(screen.getByLabelText('Tài liệu (7 file)')).not.toBeDisabled();
+  });
+
+  it('offers Try again on a paused import and resumes it', async () => {
+    getZaloPcImportApi.mockResolvedValue(stats({ state: 'paused', error: 'Tạm dừng: offline' }));
+    resumeZaloPcImportApi.mockResolvedValue(stats({ state: 'running' }));
+    render(<ZaloPcImportModal open onClose={vi.fn()} onStarted={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: s.pcImportRetry }));
+    await waitFor(() => expect(resumeZaloPcImportApi).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole('button', { name: s.pcImportRetry })).toBeNull());
+  });
+
+  it('shows no Try again while running', async () => {
+    getZaloPcImportApi.mockResolvedValue(stats());
+    render(<ZaloPcImportModal open onClose={vi.fn()} onStarted={vi.fn()} />);
+    await screen.findByText('4/10');
+    expect(screen.queryByRole('button', { name: s.pcImportRetry })).toBeNull();
   });
 });

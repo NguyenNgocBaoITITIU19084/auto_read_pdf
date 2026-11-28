@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Eraser, FolderInput, FolderOpen, HardDrive, Import, Loader2, RefreshCw, RotateCw } from 'lucide-react';
 import { StorageItem, StorageUsage, ZaloArchiveStats, ZaloPcImportStats } from '../../types';
 import {
-  cleanStorageApi, getStorageUsageApi, getZaloArchiveApi, getZaloPcImportApi, moveZaloArchiveApi, openZaloArchiveApi, retryZaloArchiveApi,
+  cleanStorageApi, getStorageUsageApi, getZaloArchiveApi, getZaloPcImportApi, moveZaloArchiveApi, openZaloArchiveApi, resumeZaloPcImportApi,
+  retryZaloArchiveApi,
 } from '../../services/api';
 import { useApp } from '../../context/AppContext';
 import { useConfirm } from '../../hooks/useConfirm';
@@ -41,6 +42,7 @@ export const StorageCard: React.FC = () => {
   const [pcImport, setPcImport] = useState<ZaloPcImportStats | null>(null);
   const [pcModal, setPcModal] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [pcRetrying, setPcRetrying] = useState(false);
   const [uiCache, setUiCache] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -93,6 +95,17 @@ export const StorageCard: React.FC = () => {
     }, 5000);
     return () => window.clearInterval(id);
   }, [pcImport?.state, load]);
+
+  const retryPcImport = async () => {
+    setPcRetrying(true);
+    try {
+      setPcImport(await resumeZaloPcImportApi());
+    } catch {
+      addToast(t.common.error, 'error');
+    } finally {
+      setPcRetrying(false);
+    }
+  };
 
   const item = (id: StorageItem['id']) => usage?.items.find((i) => i.id === id);
 
@@ -268,8 +281,16 @@ export const StorageCard: React.FC = () => {
                 </div>,
               )}
               {(pcImport?.state === 'running' || pcImport?.state === 'paused') && (
-                <div className="px-2 py-1 text-[10px] text-slate-500 dark:text-slate-400">
-                  {tf(pcImport.state === 'paused' ? s.pcImportPausedLine : s.pcImportProgress, { done: pcImport.done, total: pcImport.total })}
+                <div className="flex items-center gap-2 px-2 py-1 text-[10px] text-slate-500 dark:text-slate-400">
+                  <span>
+                    {tf(pcImport.state === 'paused' ? s.pcImportPausedLine : s.pcImportProgress, { done: pcImport.done, total: pcImport.total })}
+                  </span>
+                  {pcImport.state === 'paused' && (
+                    <button type="button" onClick={() => void retryPcImport()} disabled={pcRetrying}
+                      className="font-semibold text-primary-600 dark:text-primary-400 hover:underline disabled:opacity-40 cursor-pointer">
+                      {s.pcImportRetry}
+                    </button>
+                  )}
                 </div>
               )}
               {archive.paused && (
