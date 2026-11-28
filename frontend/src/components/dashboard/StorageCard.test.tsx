@@ -181,6 +181,13 @@ describe('StorageCard', () => {
     expect(await screen.findByText('Đang nhập từ Zalo PC 4/10')).toBeInTheDocument();
   });
 
+  it('labels a paused Zalo PC import as paused', async () => {
+    getStorageUsageApi.mockResolvedValue(usage());
+    getZaloPcImportApi.mockResolvedValue({ ...idleImport, state: 'paused', total: 10, done: 4 });
+    render(<StorageCard />);
+    expect(await screen.findByText('Tạm dừng nhập từ Zalo PC 4/10')).toBeInTheDocument();
+  });
+
   it('has no Change folder button outside Electron', async () => {
     getStorageUsageApi.mockResolvedValue(usage());
     render(<StorageCard />);

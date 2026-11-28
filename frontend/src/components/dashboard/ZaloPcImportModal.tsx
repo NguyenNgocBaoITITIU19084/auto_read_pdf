@@ -39,13 +39,15 @@ interface Props {
 /** Four steps: pick Zalo PC's folder → choose chats → check (dry run) → run in the background. */
 export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted }) => {
   const { t, addToast } = useApp();
-  const s = t.dashboard.storage as Record<string, string>;
+  const s = t.dashboard.storage;
+  const dyn = s as unknown as Record<string, string>;
   const electronAPI = typeof window !== 'undefined' ? window.electronAPI : undefined;
 
   const [step, setStep] = useState<Step>('pick');
   const [root, setRoot] = useState('');
   const [scan, setScan] = useState<ZaloPcScan | null>(null);
   const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -61,10 +63,20 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
 
   useEffect(() => {
     if (!open) return undefined;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !busy) onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, onClose, busy]);
+
+  // Reopening while a job is running or paused goes straight to its progress
+  useEffect(() => {
+    if (!open) return;
+    getZaloPcImportApi().then((cur) => {
+      if (!alive.current || !cur || (cur.state !== 'running' && cur.state !== 'paused')) return;
+      setStats(cur);
+      setStep((prev) => (prev === 'pick' ? 'run' : prev));
+    }).catch(() => undefined);
+  }, [open]);
 
   const running = step === 'run' && (stats?.state === 'running' || stats?.state === 'paused');
   useEffect(() => {
@@ -149,10 +161,14 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
   };
 
   const cancel = async () => {
+    if (cancelling) return;
+    setCancelling(true);
     try {
       setStats(await cancelZaloPcImportApi());
     } catch (e: any) {
       setError(errText(e) || t.common.error);
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -192,7 +208,7 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
               className="flex-1 min-w-0 px-2 py-1 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
             />
             <button type="button" className={secondary} disabled={!decoderOk}
-              onClick={() => setSelected(new Set(visible.map((c) => c.folder)))}>{s.pcImportSelectAll}</button>
+              onClick={() => setSelected((prev) => new Set([...prev, ...visible.map((c) => c.folder)]))}>{s.pcImportSelectAll}</button>
             <button type="button" className={secondary} onClick={() => setSelected(new Set())}>{s.pcImportSelectNone}</button>
           </div>
           <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/60 border border-slate-100 dark:border-slate-800 rounded-md">
@@ -213,6 +229,7 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
           </div>
           <label className="flex items-center gap-2 text-xs cursor-pointer">
             <input type="checkbox" aria-label={tf(s.pcImportDocuments, { n: scan.documents.count })}
+              disabled={scan.documents.count === 0}
               checked={withDocs} onChange={(e) => setWithDocs(e.target.checked)} />
             <span className="text-slate-700 dark:text-slate-200">
               {tf(s.pcImportDocuments, { n: scan.documents.count })} · {sizeText(scan.documents.bytes)}
@@ -252,7 +269,7 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
             </div>
           )}
           <div className="flex justify-end gap-2 pt-1">
-            <button type="button" className={secondary} onClick={() => setStep('choose')}>{s.pcImportBack}</button>
+            <button type="button" className={secondary} onClick={() => { setError(''); setStep('choose'); }}>{s.pcImportBack}</button>
             <button type="button" className={primary} onClick={() => void start()} disabled={busy || notEnough}>{s.pcImportStart}</button>
           </div>
         </div>
@@ -263,16 +280,17 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
       return (
         <div className="space-y-2 text-xs text-slate-700 dark:text-slate-200">
           <div className="flex items-center justify-between">
-            <span className="font-semibold">{s[`pcImportState_${stats.state}`] ?? stats.state}</span>
+            <span className="font-semibold">{dyn[`pcImportState_${stats.state}`] ?? stats.state}</span>
             <span className="tabular-nums">{tf(s.pcImportProgressLabel, { done: stats.done, total: stats.total })}</span>
           </div>
-          <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+          <div role="progressbar" aria-valuenow={stats.done} aria-valuemin={0} aria-valuemax={stats.total}
+            className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
             <div className="h-full bg-primary-500" style={{ width: `${pct}%` }} />
           </div>
           {stats.current && <div className="text-[11px] text-slate-500 truncate">{stats.current}</div>}
           <ul className="text-[11px] text-slate-500 space-y-0.5">
             {Object.entries(stats.counts).filter(([, n]) => n > 0).map(([k, n]) => (
-              <li key={k}>{s[`pcImportCount_${k}`] ?? k}: {n}</li>
+              <li key={k}>{dyn[`pcImportCount_${k}`] ?? k}: {n}</li>
             ))}
           </ul>
           {stats.error && (
@@ -284,7 +302,7 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
           <p className="text-[10px] text-slate-400">{s.pcImportCloseHint}</p>
           <div className="flex justify-end gap-2 pt-1">
             {(stats.state === 'running' || stats.state === 'paused') && (
-              <button type="button" className={secondary} onClick={() => void cancel()}>{s.pcImportCancel}</button>
+              <button type="button" className={secondary} onClick={() => void cancel()} disabled={cancelling}>{s.pcImportCancel}</button>
             )}
             <button type="button" className={primary} onClick={onClose}>{s.pcImportClose}</button>
           </div>
@@ -296,8 +314,8 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-      onMouseDown={(e) => { if (e.target === e.currentTarget && step !== 'run') onClose(); }}>
-      <div role="dialog" aria-label={s.pcImportTitle}
+      onMouseDown={(e) => { if (e.target === e.currentTarget && step !== 'run' && !busy) onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label={s.pcImportTitle}
         className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl p-4 space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{s.pcImportTitle}</h3>

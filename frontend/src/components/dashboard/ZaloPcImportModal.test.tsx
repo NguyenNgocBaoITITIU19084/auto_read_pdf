@@ -48,7 +48,7 @@ describe('ZaloPcImportModal', () => {
     [scanZaloPcApi, dryRunZaloPcApi, startZaloPcImportApi, getZaloPcImportApi, cancelZaloPcImportApi, addToast]
       .forEach((m) => m.mockReset());
     scanZaloPcApi.mockResolvedValue(scan());
-    getZaloPcImportApi.mockResolvedValue(stats());
+    getZaloPcImportApi.mockResolvedValue(stats({ state: 'idle' }));
     (window as any).electronAPI = { selectFolder: vi.fn().mockResolvedValue('D:\\Zalo Data'), platform: 'win32' };
   });
 
@@ -85,24 +85,80 @@ describe('ZaloPcImportModal', () => {
     expect(screen.getByRole('button', { name: s.pcImportStart })).toBeDisabled();
   });
 
-  it('starts the import, shows progress and cancels', async () => {
+  it('starts the import, polls progress, stops when done, and cancels', async () => {
     await pick();
     tickChat('Anh Sa');
     dryRunZaloPcApi.mockResolvedValue({
       photos: 30, matched: 25, already_saved: 5, placeholders: 5, documents: 0, documents_matched: 0,
       documents_unmatched: 0, need_bytes: 100, free_bytes: null,
     });
+    startZaloPcImportApi.mockResolvedValue(stats());
+    fireEvent.click(screen.getByRole('button', { name: s.pcImportCheck }));
+    await screen.findByText('Ghép đúng tin nhắn: 25');
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: s.pcImportStart }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(startZaloPcImportApi).toHaveBeenCalledWith('D:\\Zalo Data', ['111'], false);
+      expect(screen.getByText('4/10')).toBeInTheDocument();
+      getZaloPcImportApi.mockResolvedValue(stats({ done: 7 }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(screen.getByText('7/10')).toBeInTheDocument();
+      getZaloPcImportApi.mockResolvedValue(stats({ state: 'done', done: 10 }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(screen.getByText('10/10')).toBeInTheDocument();
+      const calls = getZaloPcImportApi.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      expect(getZaloPcImportApi.mock.calls.length).toBe(calls);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('calls onStarted, cancels and shows the cancelled state', async () => {
     const onStarted = vi.fn();
+    render(<ZaloPcImportModal open onClose={vi.fn()} onStarted={onStarted} />);
+    fireEvent.click(screen.getByRole('button', { name: s.pcImportPick }));
+    await screen.findByText('Anh Sa');
+    tickChat('Anh Sa');
+    dryRunZaloPcApi.mockResolvedValue({
+      photos: 1, matched: 1, already_saved: 0, placeholders: 0, documents: 0, documents_matched: 0,
+      documents_unmatched: 0, need_bytes: 1, free_bytes: null,
+    });
     startZaloPcImportApi.mockResolvedValue(stats());
     cancelZaloPcImportApi.mockResolvedValue(stats({ state: 'cancelled' }));
     fireEvent.click(screen.getByRole('button', { name: s.pcImportCheck }));
-    await screen.findByText('Ghép đúng tin nhắn: 25');
+    await screen.findByText('Ghép đúng tin nhắn: 1');
     fireEvent.click(screen.getByRole('button', { name: s.pcImportStart }));
-    await waitFor(() => expect(startZaloPcImportApi).toHaveBeenCalledWith('D:\\Zalo Data', ['111'], false));
+    await screen.findByText('4/10');
+    expect(onStarted).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: s.pcImportCancel }));
+    await waitFor(() => expect(cancelZaloPcImportApi).toHaveBeenCalled());
+    expect(await screen.findByText(s.pcImportState_cancelled)).toBeInTheDocument();
+  });
+
+  it('stops polling on unmount', async () => {
+    getZaloPcImportApi.mockResolvedValue(stats());
+    vi.useFakeTimers();
+    try {
+      const { unmount } = render(<ZaloPcImportModal open onClose={vi.fn()} onStarted={vi.fn()} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      const calls = getZaloPcImportApi.mock.calls.length;
+      unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+      expect(getZaloPcImportApi.mock.calls.length).toBe(calls);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reopens straight on the progress of a running import', async () => {
+    getZaloPcImportApi.mockResolvedValue(stats());
+    render(<ZaloPcImportModal open onClose={vi.fn()} onStarted={vi.fn()} />);
     expect(await screen.findByText('4/10')).toBeInTheDocument();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: s.pcImportCancel })); });
-    expect(cancelZaloPcImportApi).toHaveBeenCalled();
-    void onStarted;
+    expect(screen.getByRole('button', { name: s.pcImportCancel })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: s.pcImportPick })).toBeNull();
   });
 
   it('shows the backend detail when the scan fails', async () => {

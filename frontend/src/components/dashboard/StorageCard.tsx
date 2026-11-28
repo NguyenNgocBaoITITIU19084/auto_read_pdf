@@ -56,7 +56,7 @@ export const StorageCard: React.FC = () => {
         getZaloPcImportApi().catch(() => null),
       ]);
       setArchive((prev) => arc ?? prev);
-      setPcImport(pc);
+      setPcImport((prev) => pc ?? prev);
       setUsage(data);
       setUiCache(ui ? ui.total : null);
       setFailed(false);
@@ -84,12 +84,12 @@ export const StorageCard: React.FC = () => {
   }, [archive?.move?.state, addToast, s]);
 
   useEffect(() => {
-    if (pcImport?.state !== 'running') return;
+    if (pcImport?.state !== 'running' && pcImport?.state !== 'paused') return;
     const id = window.setInterval(async () => {
       const next = await getZaloPcImportApi().catch(() => null);
       if (!next) return;
       setPcImport(next);
-      if (next.state !== 'running') void load();
+      if (next.state !== 'running' && next.state !== 'paused') void load();
     }, 5000);
     return () => window.clearInterval(id);
   }, [pcImport?.state, load]);
@@ -269,7 +269,7 @@ export const StorageCard: React.FC = () => {
               )}
               {(pcImport?.state === 'running' || pcImport?.state === 'paused') && (
                 <div className="px-2 py-1 text-[10px] text-slate-500 dark:text-slate-400">
-                  {tf(s.pcImportProgress, { done: pcImport.done, total: pcImport.total })}
+                  {tf(pcImport.state === 'paused' ? s.pcImportPausedLine : s.pcImportProgress, { done: pcImport.done, total: pcImport.total })}
                 </div>
               )}
               {archive.paused && (
