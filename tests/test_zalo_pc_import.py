@@ -132,7 +132,7 @@ def make_zalo_pc(tmp_path, uid="u1"):
     (g / "z7792771902352_bb3fe290ade26476947ab36c9ca9d186.jxl").write_bytes(jxl)
     (g / "z7916471037736_401937c27b23d8181354af9e9a1d667a.jxl").write_bytes(jxl)
     (u / "z1111111111111_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg").write_bytes(JPEG)
-    (u / "notes.txt").write_text("ignore me")
+    (u / "notes.txt").write_text("ignore me", encoding="utf-8")
     pdf = b"%PDF-1.3\n" + b"y" * 40
     md5 = hashlib.md5(pdf).hexdigest()
     (dl / "file" / md5).write_bytes(pdf)
@@ -236,3 +236,121 @@ def test_dry_run_matches_checksums_case_insensitively(zdb):
                              media_url="https://f.dlfl.vn/EIR.pdf", media_checksum=md5)
     r = zpi.dry_run(str(root), [], include_documents=True)
     assert r["documents_matched"] == 1
+
+
+@pytest.fixture
+def no_worker(monkeypatch):
+    monkeypatch.setattr(zpi, "wake", lambda: None)
+
+
+def _items():
+    with db.get_connection() as conn:
+        return {r[0]: r[1] for r in conn.execute("SELECT source_rel, status FROM zalo_pc_import_items;")}
+
+
+def test_import_matched_placeholder_and_documents(zdb, no_worker):
+    root, dl, md5 = make_zalo_pc(zdb)
+    m = zalo_core.record_message(thread_id="1017308797658031355", thread_type="group", direction="in",
+                                 msg_id="7792771902352", msg_type="image", media_url="https://photo.zdn.vn/gone.jpg")["message"]
+    f = zalo_core.record_message(thread_id="t1", direction="in", msg_id="f1", msg_type="file", content="EIR.pdf",
+                                 media_url="https://f.dlfl.vn/EIR.pdf", media_checksum=md5)["message"]
+    zpi.start(str(root), ["1017308797658031355_group", "t1"], include_documents=True)
+    assert zpi.run_pending(100) == 5
+    st = zpi.stats()
+    assert st["state"] == "done" and st["counts"] == {"saved": 2, "placeholder_saved": 2, "loose_saved": 1}
+    p = za.local_path(m["id"])
+    assert p.suffix == ".jpg" and p.read_bytes()[:3] == b"\xff\xd8\xff"
+    assert za.local_path(f["id"]).read_bytes().startswith(b"%PDF")
+    placeholders = zm.list_media("1017308797658031355", "image")["items"]
+    assert len(placeholders) == 2 and all(i["archive_status"] == "saved" for i in placeholders)
+    loose = list((za.archive_root() / "Zalo PC - chưa rõ chat").rglob("*.webp"))
+    assert len(loose) == 1
+    assert not any(p.suffix == ".part" for p in za.archive_root().rglob("*"))
+
+
+def test_reimport_never_duplicates(zdb, no_worker):
+    root, _, _ = make_zalo_pc(zdb)
+    zpi.start(str(root), ["t1"], include_documents=False)
+    zpi.run_pending(100)
+    files_before = sorted(p for p in za.archive_root().rglob("*") if p.is_file() and ".incoming" not in p.parts)
+    zpi.start(str(root), ["t1"], include_documents=False)
+    assert zpi.run_pending(100) == 0
+    files_after = sorted(p for p in za.archive_root().rglob("*") if p.is_file() and ".incoming" not in p.parts)
+    assert files_after == files_before
+
+
+def test_placeholder_upgraded_by_later_sync_keeps_file(zdb, no_worker):
+    root, _, _ = make_zalo_pc(zdb)
+    zpi.start(str(root), ["t1"], include_documents=False)
+    zpi.run_pending(100)
+    zalo_core.record_messages_batch([{"thread_id": "t1", "msg_id": "1111111111111", "direction": "in",
+                                      "sender_id": "s1", "sender_name": "An", "msg_type": "image",
+                                      "media_url": "https://photo.zdn.vn/old.jpg", "created_at": "2025-10-01 08:00:00"}])
+    with db.get_connection() as conn:
+        mid, status, name = conn.execute(
+            "SELECT id, status, sender_name FROM zalo_messages WHERE msg_id = '1111111111111';").fetchone()
+    assert (status, name) == ("received", "An")
+    assert za.local_path(mid) is not None
+
+
+def test_bad_photo_fails_alone(zdb, no_worker):
+    root, dl, _ = make_zalo_pc(zdb)
+    bad = dl / "picture" / "t1" / "z2222222222222_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jxl"
+    bad.write_bytes(b"\xff\x0abroken")
+    zpi.start(str(root), ["t1"], include_documents=False)
+    zpi.run_pending(100)
+    items = _items()
+    assert items["picture/t1/z2222222222222_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jxl"] == "failed"
+    assert items["picture/t1/z1111111111111_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg"] == "placeholder_saved"
+
+
+def test_archive_offline_pauses_and_keeps_pending(zdb, no_worker, monkeypatch):
+    root, _, _ = make_zalo_pc(zdb)
+    zpi.start(str(root), ["t1"], include_documents=False)
+
+    def offline(*a, **k):
+        raise OSError("archive root unavailable")
+
+    monkeypatch.setattr(za, "store_bytes", offline)
+    zpi.run_pending(100)
+    assert zpi.stats()["state"] == "paused"
+    assert set(_items().values()) == {"pending"}
+
+
+def test_cancel_and_routes(zdb, no_worker):
+    root, _, _ = make_zalo_pc(zdb)
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    client = TestClient(app)
+    assert client.post("/api/v1/zalo/pc-import/scan", json={"root": str(root)}).json()["account_uid"] == "u1"
+    assert client.post("/api/v1/zalo/pc-import/scan", json={"root": str(zdb / "nope")}).status_code == 400
+    dr = client.post("/api/v1/zalo/pc-import/dry-run", json={"root": str(root), "folders": ["t1"], "include_documents": False})
+    assert dr.json()["photos"] == 1
+    assert client.post("/api/v1/zalo/pc-import/start", json={"root": str(root), "folders": ["t1"], "include_documents": False}).status_code == 200
+    assert client.post("/api/v1/zalo/pc-import/start", json={"root": str(root), "folders": ["t1"], "include_documents": False}).status_code == 400
+    client.post("/api/v1/zalo/pc-import/cancel")
+    assert client.get("/api/v1/zalo/pc-import").json()["state"] == "cancelled"
+    assert zpi.run_pending(100) == 0
+
+
+def test_resume_marks_running_job_for_the_worker(zdb, no_worker):
+    root, _, _ = make_zalo_pc(zdb)
+    zpi.start(str(root), ["t1"], include_documents=False)
+    zpi.resume()  # as at app start: the job is still running, items pending
+    assert zpi.stats()["state"] == "running" and zpi.run_pending(100) == 1
+
+
+def test_start_rejects_bad_folder_names(zdb, no_worker):
+    root, _, _ = make_zalo_pc(zdb)
+    with pytest.raises(ValueError):
+        zpi.start(str(root), ["../x"], include_documents=False)
+
+
+def test_document_checksum_case_insensitive_import(zdb, no_worker):
+    root, dl, md5 = make_zalo_pc(zdb)
+    (dl / "file" / md5).rename(dl / "file" / md5.upper())
+    f = zalo_core.record_message(thread_id="t1", direction="in", msg_id="f1", msg_type="file", content="EIR.pdf",
+                                 media_url="https://f.dlfl.vn/EIR.pdf", media_checksum=md5)["message"]
+    zpi.start(str(root), [], include_documents=True)
+    zpi.run_pending(100)
+    assert za.local_path(f["id"]).read_bytes().startswith(b"%PDF")

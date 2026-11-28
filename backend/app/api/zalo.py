@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from fastapi.responses import FileResponse
 
 from backend.app.core import zalo as zalo_core
-from backend.app.services import storage, zalo_archive, zalo_booking, zalo_media
+from backend.app.services import storage, zalo_archive, zalo_booking, zalo_media, zalo_pc_import
 
 logger = logging.getLogger(__name__)
 
@@ -562,3 +562,45 @@ def put_booking_settings(body: BookingSettingsIn):
         return zalo_booking.save_settings(body.collection_id, body.image_mode)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+class PcImportRootIn(BaseModel):
+    root: str
+
+
+class PcImportIn(BaseModel):
+    root: str
+    folders: list[str] = []
+    include_documents: bool = False
+
+
+def _bad_input(fn, *args):
+    try:
+        return fn(*args)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/pc-import/scan")
+def pc_import_scan(body: PcImportRootIn):
+    return _bad_input(zalo_pc_import.scan, body.root)
+
+
+@router.post("/pc-import/dry-run")
+def pc_import_dry_run(body: PcImportIn):
+    return _bad_input(zalo_pc_import.dry_run, body.root, body.folders, body.include_documents)
+
+
+@router.post("/pc-import/start")
+def pc_import_start(body: PcImportIn):
+    return _bad_input(zalo_pc_import.start, body.root, body.folders, body.include_documents)
+
+
+@router.get("/pc-import")
+def pc_import_stats():
+    return zalo_pc_import.stats()
+
+
+@router.post("/pc-import/cancel")
+def pc_import_cancel():
+    return zalo_pc_import.cancel()
