@@ -142,6 +142,10 @@ export const zaloMessageMediaUrl = (m: Pick<ZaloMessage, 'id' | 'media_url' | 'a
   return getZaloMediaUrl(m.media_url);
 };
 
+/** A photo message with something to show: Zalo's link, or a copy in the archive (Zalo PC imports have no link). */
+export const messageHasImage = (m: Pick<ZaloMessage, 'msg_type' | 'media_url' | 'archive_status'>): boolean =>
+  m.msg_type === 'image' && (!!m.media_url || m.archive_status === 'saved');
+
 /**
  * <img onError> for message photos: the archived copy can 404 (other account, missing file), so retry once with
  * Zalo's own link; hide the image only when that fails too.

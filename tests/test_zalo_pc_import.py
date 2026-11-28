@@ -586,3 +586,13 @@ def test_resume_route_retries_a_paused_job(zdb, monkeypatch):
     assert r.status_code == 200 and r.json()["state"] == "running" and woke == [1]
     zpi.cancel()
     assert TestClient(app).post("/api/v1/zalo/pc-import/resume").json()["state"] == "cancelled"
+
+
+def test_messages_route_shows_a_saved_placeholder(zdb):
+    pid = _placeholder()
+    za.store_bytes(pid, JPEG)
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    rows = TestClient(app).get("/api/v1/zalo/conversations/t1/messages").json()
+    row = next(r for r in rows if r["id"] == pid)
+    assert (row["status"], row["media_url"], row["archive_status"]) == ("zalo_pc", "", "saved")

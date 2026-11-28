@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { apiClient } from './api';
-import { getZaloMediaUrl, onArchivedImageError, zaloMessageMediaUrl } from './zaloApi';
+import { getZaloMediaUrl, messageHasImage, onArchivedImageError, zaloMessageMediaUrl } from './zaloApi';
 
 const base = () => apiClient.defaults.baseURL || '';
 const msg = (over = {}) => ({ id: 7, media_url: 'https://f.zdn.vn/a.jpg', archive_status: 'saved' as const, ...over });
@@ -34,5 +34,18 @@ describe('onArchivedImageError', () => {
     img.setAttribute('src', 'https://f.zdn.vn/a.jpg');
     onArchivedImageError(img, msg({ archive_status: 'pending' }), 'opacity');
     expect(img.style.opacity).toBe('0');
+  });
+});
+
+describe('messageHasImage', () => {
+  it('counts a Zalo link or an archived copy, nothing else', () => {
+    expect(messageHasImage({ msg_type: 'image', media_url: 'https://f.zdn.vn/a.jpg', archive_status: null })).toBe(true);
+    // a Zalo PC import placeholder: no link, but the photo is in the archive
+    expect(messageHasImage({ msg_type: 'image', media_url: '', archive_status: 'saved' })).toBe(true);
+    expect(messageHasImage({ msg_type: 'image', media_url: '', archive_status: 'pending' })).toBe(false);
+    expect(messageHasImage({ msg_type: 'file', media_url: '', archive_status: 'saved' })).toBe(false);
+  });
+  it('serves an archived placeholder from the archive file route', () => {
+    expect(zaloMessageMediaUrl({ id: 9, media_url: '', archive_status: 'saved' })).toBe(`${base()}/zalo/messages/9/file`);
   });
 });

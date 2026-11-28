@@ -36,6 +36,7 @@ import { getBookingTasksApi, getZaloArchiveApi } from '../../services/api';
 import { ZaloTemplateManager, type TemplateSelection } from './ZaloTemplateManager';
 import { BookingFillSearch } from './BookingFillSearch';
 import { ZaloMediaPanel } from './ZaloMediaPanel';
+import { ChatImagePending } from './ChatImagePending';
 import {
   BOOKING_FIELD_KEYS,
   categoryOf,
@@ -57,6 +58,7 @@ import {
   zaloMessageMediaUrl,
   getZaloMediaUrl,
   onArchivedImageError,
+  messageHasImage,
   getZaloMessages,
   getZaloSession,
   getZaloTemplates,
@@ -887,7 +889,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   };
 
   // Images of the open chat in order, for the viewer's previous/next.
-  const imageMessages = useMemo(() => messages.filter((m) => m.msg_type === 'image' && m.media_url), [messages]);
+  const imageMessages = useMemo(() => messages.filter(messageHasImage), [messages]);
   // The viewer walks the chat's loaded photos, or the list it was opened with (the "Ảnh, file, link" panel).
   const lightboxItems = lightboxList ?? imageMessages;
   useEffect(() => {
@@ -1976,13 +1978,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                               : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-none'
                           }`}
                         >
-                          {m.msg_type === 'image' && !m.media_url && (
-                            <div className={`mb-1 inline-flex items-center gap-1.5 text-[11px] ${isOut ? 'text-blue-100' : 'text-slate-400'}`}>
-                              <RefreshCw className="w-3 h-3 animate-spin" />
-                              Đang tải ảnh lên Zalo...
-                            </div>
-                          )}
-                          {m.msg_type === 'image' && m.media_url && (
+                          {m.msg_type === 'image' && !messageHasImage(m) && <ChatImagePending m={m} isOut={isOut} />}
+                          {messageHasImage(m) && (
                             <button
                               type="button"
                               onClick={() => setLightboxId(m.id)}
