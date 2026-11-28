@@ -25,6 +25,8 @@ a = Analysis(
     datas=extra_datas,
     hiddenimports=[
         'zxingcpp',
+        'pillow_jxl',
+        'pillow_jxl.JpegXLImagePlugin',
         'backend.app.core.oauth_builtin',  # sign-in app ids written by CI (may be absent)
         'uvicorn.logging',
         'uvicorn.loops',
