@@ -1,7 +1,6 @@
 import hashlib
 import io
 import json
-import os
 
 import pytest
 from PIL import Image
@@ -191,3 +190,49 @@ def test_dry_run_counts(zdb):
     assert (r["photos"], r["matched"], r["already_saved"], r["placeholders"]) == (3, 1, 0, 2)
     assert (r["documents"], r["documents_matched"], r["documents_unmatched"]) == (2, 1, 1)
     assert r["need_bytes"] > 0 and r["free_bytes"] is not None
+
+
+def test_dry_run_rejects_bad_folder_names(zdb):
+    root, _, _ = make_zalo_pc(zdb)
+    for bad in ("../..", "a/b", "a\\b", "..", ".", ".hidden", "", "_group"):
+        with pytest.raises(ValueError, match="không hợp lệ"):
+            zpi.dry_run(str(root), [bad], False)
+
+
+def test_dry_run_counts_duplicate_folder_once(zdb):
+    root, _, _ = make_zalo_pc(zdb)
+    one = zpi.dry_run(str(root), ["t1"], False)
+    twice = zpi.dry_run(str(root), ["t1", "t1"], False)
+    assert one["photos"] == twice["photos"] == 1 and one["need_bytes"] == twice["need_bytes"]
+
+
+def test_scan_skips_unsafe_rescache_keys(zdb):
+    root, dl, _ = make_zalo_pc(zdb)
+    (dl / "picture" / ".rescache").write_text(json.dumps({"_version_": 1, "data": {
+        "t1": [1, 5], "../..": [1, 5], ".hidden": [1, 5]}}))
+    s = zpi.scan(str(root))
+    assert [c["folder"] for c in s["chats"]] == ["t1"]
+
+
+def test_find_downloads_skips_empty_media_ancestor(zdb):
+    root, dl, _ = make_zalo_pc(zdb)
+    inner = root / "message"
+    (inner / "media").mkdir()  # an empty media/ between the chosen folder and the real one
+    assert zpi.find_downloads(str(inner), "u1") == dl
+
+
+def test_scan_survives_malformed_rescache(zdb):
+    root, dl, _ = make_zalo_pc(zdb)
+    (dl / "picture" / ".rescache").write_text(json.dumps({"data": []}))
+    s = zpi.scan(str(root))
+    assert {c["folder"] for c in s["chats"]} == {"1017308797658031355_group", "t1"}
+
+
+def test_dry_run_matches_checksums_case_insensitively(zdb):
+    root, dl, md5 = make_zalo_pc(zdb)
+    upper = md5.upper()
+    (dl / "file" / md5).rename(dl / "file" / upper)
+    zalo_core.record_message(thread_id="t1", direction="in", msg_id="f1", msg_type="file", content="EIR.pdf",
+                             media_url="https://f.dlfl.vn/EIR.pdf", media_checksum=md5)
+    r = zpi.dry_run(str(root), [], include_documents=True)
+    assert r["documents_matched"] == 1

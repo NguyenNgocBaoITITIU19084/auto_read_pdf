@@ -44,8 +44,9 @@ def jxl_to_jpeg(data: bytes) -> bytes:
     except Exception as e:
         raise ValueError(f"Không đọc được ảnh JPEG XL: {e}") from e
 
+
 PHOTO_RE = re.compile(r"^z(\d+)_[0-9a-fA-F]+\.(jxl|jpg|jpeg|png|webp)$", re.IGNORECASE)
-MD5_RE = re.compile(r"^[0-9a-f]{32}$")
+MD5_RE = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
 JXL_GROWTH = 1.8
 
 
@@ -78,6 +79,26 @@ def create_import_tables(conn) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS ix_zpi_items_job ON zalo_pc_import_items(job_id, status);")
 
 
+def _chat_folder_ok(name: str) -> bool:
+    """A chat folder name that stays directly inside picture/ (no path parts, no hidden names)."""
+    if not isinstance(name, str) or not name or name.startswith("."):
+        return False
+    if "/" in name or "\\" in name or name != os.path.basename(name):
+        return False
+    return name != "_group"
+
+
+def _clean_folders(folders: list[str]) -> list[str]:
+    """Validated, de-duplicated chat folder names (order kept). ValueError on a bad name."""
+    out: list[str] = []
+    for f in folders:
+        if not _chat_folder_ok(f):
+            raise ValueError(f"Tên thư mục chat không hợp lệ: {f}")
+        if f not in out:
+            out.append(f)
+    return out
+
+
 def _active_uid() -> str:
     with db.get_connection() as conn:
         row = conn.execute("SELECT uid FROM zalo_sessions WHERE id = 1;").fetchone()
@@ -102,6 +123,8 @@ def find_downloads(root: str, uid: str) -> Path:
             return cand
         if (p / "media").is_dir():
             others = _accounts_in(p / "media")
+            if not others:
+                continue
             raise ValueError(
                 f"Thư mục Zalo PC này không có dữ liệu của tài khoản đang kết nối ({uid}). "
                 f"Tài khoản có trong thư mục: {', '.join(others) or 'không có'}"
@@ -114,7 +137,7 @@ def _rescache(path: Path) -> Optional[dict[str, int]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))["data"]
         return {str(k): int(v[1]) for k, v in data.items()}
-    except (OSError, ValueError, KeyError, TypeError, IndexError):
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
         return None
 
 
@@ -170,13 +193,15 @@ def scan(root: str) -> dict[str, Any]:
         sizes = {}
         try:
             for d in pic.iterdir():
-                if d.is_dir():
+                if d.is_dir() and _chat_folder_ok(d.name):
                     sizes[d.name] = sum(s for _, _, s in _photos(d))
         except OSError:
             pass
     chats = []
     with db.get_connection() as conn:
         for folder, size in sizes.items():
+            if not _chat_folder_ok(folder):
+                continue
             thread_id, is_group = _thread_of(folder)
             index = _rescache(pic / folder / ".rescache")
             ids = [PHOTO_RE.match(n).group(1) for n in index if PHOTO_RE.match(n)] if index is not None else \
@@ -216,6 +241,7 @@ def dry_run(root: str, folders: list[str], include_documents: bool) -> dict[str,
     uid = _active_uid()
     if not uid:
         raise ValueError("Chưa kết nối tài khoản Zalo trong app")
+    folders = _clean_folders(folders)
     dl = find_downloads(root, uid)
     r = {"photos": 0, "matched": 0, "already_saved": 0, "placeholders": 0, "documents": 0,
          "documents_matched": 0, "documents_unmatched": 0, "need_bytes": 0, "free_bytes": _free_bytes()}
@@ -234,10 +260,10 @@ def dry_run(root: str, folders: list[str], include_documents: bool) -> dict[str,
                 r["matched" if mid in known else "placeholders"] += 1
                 r["need_bytes"] += int(size * JXL_GROWTH) if name.lower().endswith(".jxl") else size
         if include_documents:
-            sums = {str(x[0]) for x in conn.execute(
+            sums = {str(x[0]).lower() for x in conn.execute(
                 "SELECT media_checksum FROM zalo_messages WHERE account_uid = ? AND media_checksum != '';", (uid,))}
             for md5, size in _documents(dl):
                 r["documents"] += 1
-                r["documents_matched" if md5 in sums else "documents_unmatched"] += 1
+                r["documents_matched" if md5.lower() in sums else "documents_unmatched"] += 1
                 r["need_bytes"] += size
     return r

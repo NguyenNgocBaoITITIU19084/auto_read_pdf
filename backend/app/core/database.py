@@ -625,6 +625,7 @@ def init_db():
         from backend.app.services.zalo_archive import create_archive_tables
         create_archive_tables(conn)
 
+        # Zalo PC folder import jobs and items (services/zalo_pc_import.py)
         from backend.app.services.zalo_pc_import import create_import_tables
         create_import_tables(conn)
 
