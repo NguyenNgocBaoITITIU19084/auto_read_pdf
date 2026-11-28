@@ -56,7 +56,7 @@ Working assumptions, which the scan's dry run measures and reports instead of tr
 2. If a message exists with `(account_uid, thread_id, msg_id = n)`:
    - if it is already `saved` in the archive, skip;
    - otherwise convert and store it as that message's archived file (status `saved`).
-3. If there is no such message, create a placeholder message, with `source = 'zalo_pc'`, and store the photo for it:
+3. If there is no such message, create a placeholder message, with `status = 'zalo_pc'` (the existing `status` column marks placeholders; there is no `source` column), and store the photo for it:
    - `msg_id = n`, `msg_type = 'image'`, `direction = 'in'`, `sender_id = ''`, `sender_name = ''`,
      `content = ''`, `media_url = ''`;
    - `created_at` = the file's modification time in Vietnam time;
@@ -142,7 +142,7 @@ is the second guard.
 - `zalo_archive.store_loose(rel_dir, name, data) -> str`. The same atomic, no-clobber write as `store_bytes`, but not
   tied to a message.
 - `core/zalo.py`:
-  - add the `media_checksum` and `source` columns (migration in `create_zalo_tables`, `ALTER TABLE ... ADD COLUMN`
+  - add the `media_checksum` column (placeholders use `status = 'zalo_pc'`, with no `source` column; migration in `create_zalo_tables`, `ALTER TABLE ... ADD COLUMN`
     guarded);
   - make the duplicate handling in `record_message` and `record_messages_batch` upgrade `zalo_pc` placeholders and
     fill an empty `media_checksum`.
@@ -181,7 +181,7 @@ the Windows/Electron app; on other systems it says it's for Windows.
 - All writes go through the archive's atomic, never-overwrite path and its offline and disk-full gates.
 - Account check: import only from the folder of the account currently connected in the app, so one account's
   photos never land in another account's chats.
-- Placeholders are marked (`source = 'zalo_pc'`) and are only ever upgraded, never deleted.
+- Placeholders are marked (`status = 'zalo_pc'`) and are only ever upgraded, never deleted.
 
 ## 7. Testing
 

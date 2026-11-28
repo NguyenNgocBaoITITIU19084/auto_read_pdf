@@ -159,6 +159,9 @@ def create_zalo_tables(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS ix_zalo_conv_driver ON zalo_conversations(driver_id);")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_zalo_conv_last_at ON zalo_conversations(account_uid, last_message_at DESC);")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_zalo_msg_thread ON zalo_messages(account_uid, thread_id, id DESC);")
+    if "media_checksum" not in _columns(conn, "zalo_messages"):
+        # MD5 Zalo sends with a file message (params.checksum): matches Zalo PC's file\<md5> copies
+        conn.execute("ALTER TABLE zalo_messages ADD COLUMN media_checksum TEXT NOT NULL DEFAULT '';")
 
     # One row per message with a file: the booking read from it and where it stands (services/zalo_booking.py).
     conn.execute("""
@@ -679,6 +682,39 @@ def _fill_missing_media(conn: sqlite3.Connection, msg_id: str, msg_type: str, co
     )
 
 
+def _upgrade_duplicate(conn: sqlite3.Connection, msg_id: str, item: dict[str, Any]) -> bool:
+    """A message that arrives again: a Zalo PC placeholder (status 'zalo_pc') takes the real message's fields, and an
+    empty media_checksum is filled. Returns True when the row changed."""
+    uid = _active_uid(conn)
+    changed = 0
+    checksum = str(item.get("media_checksum") or "")
+    if checksum:
+        changed += conn.execute(
+            "UPDATE zalo_messages SET media_checksum = ? WHERE account_uid = ? AND msg_id = ? AND media_checksum = '';",
+            (checksum, uid, msg_id),
+        ).rowcount
+    direction = str(item.get("direction") or "in")
+    status = str(item.get("status") or ("sent" if direction == "out" else "received"))
+    media_url = str(item.get("media_url") or "")
+    created_at = str(item.get("created_at") or "")
+    changed += conn.execute(
+        """
+        UPDATE zalo_messages
+        SET direction = ?, sender_id = ?, sender_name = ?, msg_type = ?, content = ?,
+            media_url = CASE WHEN ? != '' THEN ? ELSE media_url END,
+            created_at = CASE WHEN ? != '' THEN ? ELSE created_at END,
+            status = ?
+        WHERE account_uid = ? AND msg_id = ? AND status = 'zalo_pc';
+        """,
+        (
+            direction, str(item.get("sender_id") or ""), str(item.get("sender_name") or ""),
+            str(item.get("msg_type") or "text"), str(item.get("content") or ""),
+            media_url, media_url, created_at, created_at, status, uid, msg_id,
+        ),
+    ).rowcount
+    return changed > 0
+
+
 def record_message(
     *,
     thread_id: str,
@@ -697,6 +733,7 @@ def record_message(
     status: str = "received",
     created_at: Optional[str] = None,
     is_history: bool = False,
+    media_checksum: str = "",
 ) -> dict[str, Any]:
     now = created_at or _now()
     with _conn() as conn:
@@ -704,6 +741,13 @@ def record_message(
         if msg_id:
             dup = _rows(conn, "SELECT * FROM zalo_messages WHERE account_uid = ? AND msg_id = ?;", (uid, msg_id))
             if dup:
+                if _upgrade_duplicate(conn, msg_id, {
+                    "direction": direction, "sender_id": sender_id, "sender_name": sender_name, "msg_type": msg_type,
+                    "content": content, "media_url": media_url, "created_at": created_at or "",
+                    "media_checksum": media_checksum, "status": status,
+                }):
+                    dup = _rows(conn, "SELECT * FROM zalo_messages WHERE account_uid = ? AND msg_id = ?;", (uid, msg_id))
+                    return {"message": dup[0], "duplicate": False, "updated": True, "conversation": get_conversation(thread_id)}
                 if media_url and not dup[0].get("media_url"):
                     _fill_missing_media(conn, msg_id, msg_type, content, media_url)
                     dup = _rows(conn, "SELECT * FROM zalo_messages WHERE account_uid = ? AND msg_id = ?;", (uid, msg_id))
@@ -788,11 +832,11 @@ def record_message(
                 """
                 INSERT INTO zalo_messages
                     (account_uid, msg_id, thread_id, direction, sender_id, sender_name, msg_type, content, media_url,
-                     booking_no, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                     booking_no, status, created_at, media_checksum)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (uid, msg_id, thread_id, direction, sender_id, sender_name, msg_type, content, media_url, booking_no,
-                 status, now),
+                 status, now, media_checksum),
             )
             msg_row = _rows(conn, "SELECT * FROM zalo_messages WHERE id = ?;", (cur.lastrowid,))[0]
         except sqlite3.IntegrityError:
@@ -820,6 +864,7 @@ def record_messages_batch(items: list[dict[str, Any]]) -> int:
                 dup = conn.execute("SELECT 1 FROM zalo_messages WHERE account_uid = ? AND msg_id = ?;",
                                    (uid, str(msg_id))).fetchone()
                 if dup:
+                    _upgrade_duplicate(conn, str(msg_id), item)
                     _fill_missing_media(
                         conn, str(msg_id), str(item.get("msg_type") or ""), str(item.get("content") or ""),
                         str(item.get("media_url") or ""),
@@ -853,8 +898,8 @@ def record_messages_batch(items: list[dict[str, Any]]) -> int:
                 """
                 INSERT INTO zalo_messages
                     (account_uid, msg_id, thread_id, direction, sender_id, sender_name, msg_type, content, media_url,
-                     booking_no, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?);
+                     booking_no, status, created_at, media_checksum)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?);
                 """,
                 (
                     uid,
@@ -868,6 +913,7 @@ def record_messages_batch(items: list[dict[str, Any]]) -> int:
                     media_url,
                     "sent" if direction == "out" else "received",
                     created_at,
+                    str(item.get("media_checksum") or ""),
                 ),
             )
             inserted += 1

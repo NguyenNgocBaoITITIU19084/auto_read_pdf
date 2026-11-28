@@ -64,6 +64,7 @@ class MessageIn(BaseModel):
     status: str = "received"
     created_at: Optional[str] = None
     is_history: bool = False
+    media_checksum: str = ""
 
 
 class OutgoingMessageIn(BaseModel):
@@ -78,6 +79,7 @@ class OutgoingMessageIn(BaseModel):
     booking_no: str = ""
     status: str = "sent"
     is_history: bool = False
+    media_checksum: str = ""
 
 
 class TemplateIn(BaseModel):
@@ -210,6 +212,7 @@ class BatchMessageItemIn(BaseModel):
     content: str = ""
     media_url: str = ""
     created_at: Optional[str] = None
+    media_checksum: str = ""
 
 
 @router.post("/messages/batch")
