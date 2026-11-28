@@ -6,6 +6,7 @@ from PIL import Image
 from backend.app.core import database as db
 from backend.app.core import zalo as zalo_core
 from backend.app.services import zalo_archive as za
+from backend.app.services import zalo_media as zm
 from backend.app.services import zalo_pc_import as zpi
 
 
@@ -97,3 +98,21 @@ def test_normal_duplicate_is_not_rewritten(zdb):
     m = zalo_core.record_message(thread_id="t1", direction="in", msg_id="n1", msg_type="text", content="gốc")["message"]
     zalo_core.record_messages_batch([{"thread_id": "t1", "msg_id": "n1", "msg_type": "text", "content": "khác"}])
     assert _row(m["id"])["content"] == "gốc"
+
+
+JPEG = b"\xff\xd8\xff\xe0" + b"x" * 50 + b"\xff\xd9"
+
+
+def test_store_loose_writes_without_a_row(zdb):
+    rel = za.store_loose("Zalo PC - chưa rõ chat/2026-01", "2026-01-02 03-04-05 018acc46.pdf", b"%PDF-1.3 doc")
+    assert rel == "Zalo PC - chưa rõ chat/2026-01/2026-01-02 03-04-05 018acc46.pdf"
+    assert (za.archive_root() / rel).read_bytes() == b"%PDF-1.3 doc"
+    rel2 = za.store_loose("Zalo PC - chưa rõ chat/2026-01", "2026-01-02 03-04-05 018acc46.pdf", b"%PDF-1.3 doc")
+    assert rel2 == rel  # same bytes reuse the file
+
+
+def test_placeholder_photo_listed_in_panel(zdb):
+    pid = _placeholder()
+    za.store_bytes(pid, JPEG)
+    items = zm.list_media("t1", "image")["items"]
+    assert [i["id"] for i in items] == [pid] and items[0]["archive_status"] == "saved"

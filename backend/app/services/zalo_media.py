@@ -17,7 +17,7 @@ _ON_FILE_HOST = "(" + " OR ".join("m.media_url LIKE ?" for _ in _FILE_HOST_LIKES
 _URL_RE = re.compile(r"https?://[^\s<>\"'）)\]]+", re.IGNORECASE)
 
 _KIND_SQL = {
-    "image": (f"m.msg_type = 'image' AND {_ON_FILE_HOST}", _FILE_HOST_LIKES),
+    "image": (f"m.msg_type = 'image' AND ({_ON_FILE_HOST} OR m.status = 'zalo_pc')", _FILE_HOST_LIKES),
     "file": ("m.msg_type = 'file' AND m.media_url != ''", ()),
     "link": (
         f"((m.msg_type = 'image' AND m.media_url LIKE 'http%' AND NOT {_ON_FILE_HOST})"

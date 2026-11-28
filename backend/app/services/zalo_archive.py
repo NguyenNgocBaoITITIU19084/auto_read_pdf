@@ -328,6 +328,25 @@ def store_bytes(message_id: int, data: bytes, file_name: str = "") -> Optional[s
         return _store_locked(message_id, msg, data)
 
 
+def store_loose(rel_dir: str, name: str, data: bytes) -> str:
+    """Archive bytes that belong to no message (an unmatched Zalo PC document) at rel_dir/name, with the same
+    atomic, never-overwrite placement. Returns the rel path; OSError when the archive is unavailable."""
+    if not data:
+        raise ValueError("Tệp rỗng")
+    rel_dir = "/".join(safe_name(p, MAX_CHAT_FOLDER) for p in rel_dir.split("/") if p)
+    stem, dot, ext = name.rpartition(".")
+    clean = f"{safe_name(stem, 120)}.{safe_name(ext, 8)}" if dot else safe_name(name, 120)
+    key = "loose-" + hashlib.sha256(f"{rel_dir}/{clean}".encode("utf-8")).hexdigest()[:16]
+    with _io_lock:
+        root = archive_root()
+        part, sha, _size, _head = _write_part(root, key, [data])  # type: ignore[arg-type]  # only used in the .part name
+        try:
+            return _place(part, root, f"{rel_dir}/{clean}", sha)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+
+
 def _msg_to_store(message_id: int, data: bytes, file_name: str) -> Optional[dict]:
     msg = _message(message_id)
     if not msg or not data:
