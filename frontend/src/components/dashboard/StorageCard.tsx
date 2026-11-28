@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Eraser, FolderInput, FolderOpen, HardDrive, Loader2, RefreshCw, RotateCw } from 'lucide-react';
-import { StorageItem, StorageUsage, ZaloArchiveStats } from '../../types';
+import { AlertTriangle, Eraser, FolderInput, FolderOpen, HardDrive, Import, Loader2, RefreshCw, RotateCw } from 'lucide-react';
+import { StorageItem, StorageUsage, ZaloArchiveStats, ZaloPcImportStats } from '../../types';
 import {
-  cleanStorageApi, getStorageUsageApi, getZaloArchiveApi, moveZaloArchiveApi, openZaloArchiveApi, retryZaloArchiveApi,
+  cleanStorageApi, getStorageUsageApi, getZaloArchiveApi, getZaloPcImportApi, moveZaloArchiveApi, openZaloArchiveApi, retryZaloArchiveApi,
 } from '../../services/api';
 import { useApp } from '../../context/AppContext';
 import { useConfirm } from '../../hooks/useConfirm';
 import { tf } from '../../services/i18nFormat';
+import { ZaloPcImportModal } from './ZaloPcImportModal';
 
 /** "0 B" / "820 KB" / "1.9 MB" / "12 GB" */
 export function sizeText(n: number): string {
@@ -37,6 +38,8 @@ export const StorageCard: React.FC = () => {
 
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   const [archive, setArchive] = useState<ZaloArchiveStats | null>(null);
+  const [pcImport, setPcImport] = useState<ZaloPcImportStats | null>(null);
+  const [pcModal, setPcModal] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [uiCache, setUiCache] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -46,12 +49,14 @@ export const StorageCard: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [data, ui, arc] = await Promise.all([
+      const [data, ui, arc, pc] = await Promise.all([
         getStorageUsageApi(),
         electronAPI?.getRendererCacheSize ? electronAPI.getRendererCacheSize().catch(() => null) : Promise.resolve(null),
         getZaloArchiveApi().catch(() => null),
+        getZaloPcImportApi().catch(() => null),
       ]);
       setArchive((prev) => arc ?? prev);
+      setPcImport(pc);
       setUsage(data);
       setUiCache(ui ? ui.total : null);
       setFailed(false);
@@ -77,6 +82,17 @@ export const StorageCard: React.FC = () => {
     }, 2000);
     return () => window.clearInterval(id);
   }, [archive?.move?.state, addToast, s]);
+
+  useEffect(() => {
+    if (pcImport?.state !== 'running') return;
+    const id = window.setInterval(async () => {
+      const next = await getZaloPcImportApi().catch(() => null);
+      if (!next) return;
+      setPcImport(next);
+      if (next.state !== 'running') void load();
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [pcImport?.state, load]);
 
   const item = (id: StorageItem['id']) => usage?.items.find((i) => i.id === id);
 
@@ -245,9 +261,16 @@ export const StorageCard: React.FC = () => {
                   {electronAPI?.selectFolder &&
                     iconButton(s.archiveMove, <FolderInput className="w-3 h-3" />, () => void moveArchive(),
                       archive.move?.state === 'running')}
+                  {electronAPI?.selectFolder &&
+                    iconButton(s.pcImport, <Import className="w-3 h-3" />, () => setPcModal(true))}
                   {archive.counts.failed > 0 &&
                     iconButton(s.archiveRetry, <RotateCw className="w-3 h-3" />, () => void retryArchive(), retrying)}
                 </div>,
+              )}
+              {(pcImport?.state === 'running' || pcImport?.state === 'paused') && (
+                <div className="px-2 py-1 text-[10px] text-slate-500 dark:text-slate-400">
+                  {tf(s.pcImportProgress, { done: pcImport.done, total: pcImport.total })}
+                </div>
               )}
               {archive.paused && (
                 <div className="flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-rose-600 dark:text-rose-400">
@@ -299,6 +322,13 @@ export const StorageCard: React.FC = () => {
         </button>
       </div>
       {body()}
+      {pcModal && (
+        <ZaloPcImportModal
+          open
+          onClose={() => { setPcModal(false); void load(); }}
+          onStarted={() => void load()}
+        />
+      )}
     </div>
   );
 };

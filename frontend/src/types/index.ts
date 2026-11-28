@@ -589,6 +589,24 @@ export interface ZaloConversation {
 
 export type ZaloArchiveStatus = 'pending' | 'saved' | 'failed' | 'expired' | 'skipped';
 
+export interface ZaloPcChat {
+  folder: string; thread_id: string; is_group: boolean; name: string; known: boolean;
+  photos: number; bytes: number; saved: number;
+}
+export interface ZaloPcScan {
+  downloads: string; account_uid: string; decoder_ok: boolean; other_accounts: string[];
+  chats: ZaloPcChat[]; documents: { count: number; bytes: number };
+}
+export interface ZaloPcDryRun {
+  photos: number; matched: number; already_saved: number; placeholders: number;
+  documents: number; documents_matched: number; documents_unmatched: number;
+  need_bytes: number; free_bytes: number | null;
+}
+export interface ZaloPcImportStats {
+  state: 'idle' | 'running' | 'paused' | 'done' | 'cancelled' | 'failed';
+  job_id: number | null; total: number; done: number; counts: Record<string, number>; current: string; error: string;
+}
+
 export interface ZaloArchiveStats {
   root: string;
   default_root: string;

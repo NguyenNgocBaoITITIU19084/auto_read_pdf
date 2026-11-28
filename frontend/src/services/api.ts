@@ -684,6 +684,18 @@ export const retryZaloArchiveApi = async (): Promise<{ queued: number }> =>
 export const moveZaloArchiveApi = async (path: string): Promise<import('../types').ZaloArchiveStats['move']> =>
   (await apiClient.post('/zalo/archive/move', { path })).data;
 
+// Import old photos/documents from Zalo PC's data folder into the archive
+export const scanZaloPcApi = async (root: string): Promise<import('../types').ZaloPcScan> =>
+  (await apiClient.post('/zalo/pc-import/scan', { root }, { timeout: LONG_TIMEOUT })).data;
+export const dryRunZaloPcApi = async (root: string, folders: string[], include_documents: boolean): Promise<import('../types').ZaloPcDryRun> =>
+  (await apiClient.post('/zalo/pc-import/dry-run', { root, folders, include_documents }, { timeout: LONG_TIMEOUT })).data;
+export const startZaloPcImportApi = async (root: string, folders: string[], include_documents: boolean): Promise<import('../types').ZaloPcImportStats> =>
+  (await apiClient.post('/zalo/pc-import/start', { root, folders, include_documents }, { timeout: LONG_TIMEOUT })).data;
+export const getZaloPcImportApi = async (): Promise<import('../types').ZaloPcImportStats> =>
+  (await apiClient.get('/zalo/pc-import')).data;
+export const cancelZaloPcImportApi = async (): Promise<import('../types').ZaloPcImportStats> =>
+  (await apiClient.post('/zalo/pc-import/cancel')).data;
+
 export const openZaloArchiveApi = async (): Promise<void> => {
   await apiClient.post('/zalo/archive/open');
 };

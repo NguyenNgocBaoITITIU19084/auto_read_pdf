@@ -13,6 +13,8 @@ const getZaloArchiveApi = vi.fn();
 const openZaloArchiveApi = vi.fn();
 const retryZaloArchiveApi = vi.fn();
 const moveZaloArchiveApi = vi.fn();
+const getZaloPcImportApi = vi.fn();
+const idleImport = { state: 'idle', job_id: null, total: 0, done: 0, counts: {}, current: '', error: '' };
 vi.mock('../../services/api', () => ({
   getStorageUsageApi: () => getStorageUsageApi(),
   cleanStorageApi: (target: string) => cleanStorageApi(target),
@@ -20,6 +22,11 @@ vi.mock('../../services/api', () => ({
   openZaloArchiveApi: () => openZaloArchiveApi(),
   retryZaloArchiveApi: () => retryZaloArchiveApi(),
   moveZaloArchiveApi: (p: string) => moveZaloArchiveApi(p),
+  getZaloPcImportApi: () => getZaloPcImportApi(),
+  scanZaloPcApi: vi.fn(),
+  dryRunZaloPcApi: vi.fn(),
+  startZaloPcImportApi: vi.fn(),
+  cancelZaloPcImportApi: vi.fn(),
 }));
 
 import { StorageCard, diskLow, sizeText } from './StorageCard';
@@ -66,6 +73,8 @@ describe('StorageCard', () => {
     openZaloArchiveApi.mockReset();
     openZaloArchiveApi.mockResolvedValue(undefined);
     moveZaloArchiveApi.mockReset();
+    getZaloPcImportApi.mockReset();
+    getZaloPcImportApi.mockResolvedValue(idleImport);
     moveZaloArchiveApi.mockResolvedValue({ state: 'running', done: 0, total: 1, error: '', target: 'D:\\Z' });
     delete (window as any).electronAPI;
   });
@@ -147,6 +156,29 @@ describe('StorageCard', () => {
     moveZaloArchiveApi.mockRejectedValue({ response: { data: { detail: 'X' } } });
     fireEvent.click(screen.getByRole('button', { name: s.archiveMove }));
     await waitFor(() => expect(addToast).toHaveBeenCalledWith(expect.stringContaining('X'), 'error'));
+  });
+
+  it('shows the Zalo PC import button in Electron and opens the modal', async () => {
+    (window as any).electronAPI = { selectFolder: vi.fn() };
+    getStorageUsageApi.mockResolvedValue(usage());
+    render(<StorageCard />);
+    await archiveRow();
+    fireEvent.click(screen.getByRole('button', { name: s.pcImport }));
+    expect(await screen.findByRole('button', { name: s.pcImportPick })).toBeInTheDocument();
+  });
+
+  it('shows no import button outside Electron', async () => {
+    getStorageUsageApi.mockResolvedValue(usage());
+    render(<StorageCard />);
+    await archiveRow();
+    expect(screen.queryByRole('button', { name: s.pcImport })).toBeNull();
+  });
+
+  it('shows the running Zalo PC import progress', async () => {
+    getStorageUsageApi.mockResolvedValue(usage());
+    getZaloPcImportApi.mockResolvedValue({ ...idleImport, state: 'running', total: 10, done: 4 });
+    render(<StorageCard />);
+    expect(await screen.findByText('Đang nhập từ Zalo PC 4/10')).toBeInTheDocument();
   });
 
   it('has no Change folder button outside Electron', async () => {
