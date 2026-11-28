@@ -1,5 +1,6 @@
 """Import old photos and documents from Zalo PC's own data folder into the permanent archive
 (docs/superpowers/specs/2026-11-26-zalo-pc-import-design.md). Read-only on Zalo PC's folder."""
+import errno
 import io
 import json
 import logging
@@ -279,6 +280,7 @@ RETRY_PAUSED_SECONDS = 300
 _wake_event = threading.Event()
 _worker: Optional[threading.Thread] = None
 _worker_lock = threading.Lock()
+_start_lock = threading.Lock()
 _current = {"label": ""}
 
 
@@ -307,7 +309,7 @@ def start(root: str, folders: list[str], include_documents: bool) -> dict:
     dl = find_downloads(root, uid)
     if not folders and not include_documents:
         raise ValueError("Chưa chọn chat hay tài liệu nào để nhập")
-    with db.get_connection() as conn:
+    with _start_lock, db.get_connection() as conn:
         if _job(conn):
             raise ValueError("Đang có một lần nhập chạy — chờ xong hoặc huỷ trước")
         now = _now()
@@ -368,8 +370,13 @@ def _import_one(dl: Path, uid: str, item: dict) -> tuple[str, Optional[int]]:
     from backend.app.services import zalo_archive
 
     src = dl / item["source_rel"]
-    with open(src, "rb") as f:  # read-only; Zalo PC may have it open
-        data = f.read()
+    try:
+        with open(src, "rb") as f:  # read-only; Zalo PC may have it open
+            data = f.read()
+    except OSError as e:  # an unreadable source is this file's problem, not the archive's
+        raise ValueError(f"Không đọc được tệp nguồn: {e}") from e
+    if not data:
+        raise ValueError("Tệp rỗng")
     if item["kind"] == "photo":
         if src.suffix.lower() == ".jxl":
             data = jxl_to_jpeg(data)
@@ -377,11 +384,12 @@ def _import_one(dl: Path, uid: str, item: dict) -> tuple[str, Optional[int]]:
             mid = _message_for(conn, uid, item["thread_id"], item["msg_id"])
             if mid is not None and _is_saved(conn, mid):
                 return "skipped_existing", mid
-            created = mid is None
-            if created:
+            if mid is None:
                 mid = _placeholder(conn, uid, item["thread_id"], item["thread_type"], item["msg_id"], _mtime_vn(src))
-        zalo_archive.store_bytes(mid, data)
-        return ("placeholder_saved" if created else "saved"), mid
+            is_placeholder = conn.execute("SELECT status FROM zalo_messages WHERE id = ?;", (mid,)).fetchone()[0] == "zalo_pc"
+        if zalo_archive.store_bytes(mid, data) is None:
+            raise ValueError("Không lưu được ảnh vào kho")
+        return ("placeholder_saved" if is_placeholder else "saved"), mid
     md5 = src.name.lower()
     with db.get_connection() as conn:
         row = conn.execute(
@@ -390,7 +398,8 @@ def _import_one(dl: Path, uid: str, item: dict) -> tuple[str, Optional[int]]:
         if row and _is_saved(conn, int(row[0])):
             return "skipped_existing", int(row[0])
     if row:
-        zalo_archive.store_bytes(int(row[0]), data, str(row[1] or ""))
+        if zalo_archive.store_bytes(int(row[0]), data, str(row[1] or "")) is None:
+            raise ValueError("Không lưu được tệp vào kho")
         return "saved", int(row[0])
     stamp = _mtime_vn(src)
     ext = zalo_archive.guess_ext("", data[:64], "")
@@ -417,13 +426,22 @@ def run_pending(limit: int = 50) -> int:
         try:
             status, mid = _import_one(dl, uid, item)
             error = ""
-        except (ValueError, FileNotFoundError) as e:
+        except ValueError as e:
             status, mid, error = "failed", None, str(e)
-        except OSError as e:  # archive offline / disk full: keep the item pending, pause the job
-            with db.get_connection() as conn:
-                _set_job(conn, job["id"], "paused", f"Tạm dừng: {e}")
-            logger.warning(f"Zalo PC import paused: {e}")
-            return handled
+        except OSError as e:
+            from backend.app.services import zalo_archive
+            if e.errno == errno.ENOSPC or zalo_archive.root_problem():
+                # archive offline / disk full: keep the item pending, pause the job
+                with db.get_connection() as conn:
+                    conn.execute("UPDATE zalo_pc_import_jobs SET state = 'paused', error = ?, updated_at = ?"
+                                 " WHERE id = ? AND state = 'running';", (f"Tạm dừng: {e}"[:300], _now(), job["id"]))
+                logger.warning(f"Zalo PC import paused: {e}")
+                return handled
+            logger.exception(f"Zalo PC import: {item['source_rel']} failed")
+            status, mid, error = "failed", None, str(e)
+        except Exception as e:  # one unexpected error must not livelock the queue
+            logger.exception(f"Zalo PC import: {item['source_rel']} failed")
+            status, mid, error = "failed", None, f"{type(e).__name__}: {e}"
         with db.get_connection() as conn:
             conn.execute("UPDATE zalo_pc_import_items SET status = ?, message_id = ?, error = ? WHERE source_rel = ?;",
                          (status, mid, error[:300], item["source_rel"]))
@@ -434,7 +452,8 @@ def run_pending(limit: int = 50) -> int:
         left = conn.execute("SELECT 1 FROM zalo_pc_import_items WHERE job_id = ? AND status = 'pending' LIMIT 1;",
                             (job["id"],)).fetchone()
         if not left:
-            _set_job(conn, job["id"], "done")
+            conn.execute("UPDATE zalo_pc_import_jobs SET state = 'done', error = '', updated_at = ? WHERE id = ? AND state = 'running';",
+                         (_now(), job["id"]))
     return handled
 
 
@@ -480,6 +499,13 @@ def wake() -> None:
     _wake_event.set()
 
 
+def _retry_paused(job_id: int) -> None:
+    """Back to running after a pause - unless the job was cancelled (or otherwise changed) meanwhile."""
+    with db.get_connection() as conn:
+        conn.execute("UPDATE zalo_pc_import_jobs SET state = 'running', updated_at = ? WHERE id = ? AND state = 'paused';",
+                     (_now(), job_id))
+
+
 def _loop() -> None:
     while True:
         try:
@@ -487,11 +513,11 @@ def _loop() -> None:
                 continue
             with db.get_connection() as conn:
                 job = _job(conn)
-                if job and job["state"] == "paused":
-                    _wake_event.wait(RETRY_PAUSED_SECONDS)
-                    _wake_event.clear()
-                    _set_job(conn, job["id"], "running")
-                    continue
+            if job and job["state"] == "paused":
+                _wake_event.wait(RETRY_PAUSED_SECONDS)
+                _wake_event.clear()
+                _retry_paused(job["id"])
+                continue
         except Exception:
             logger.exception("Zalo PC import round failed")
         _wake_event.wait(RETRY_PAUSED_SECONDS)

@@ -311,10 +311,110 @@ def test_archive_offline_pauses_and_keeps_pending(zdb, no_worker, monkeypatch):
     def offline(*a, **k):
         raise OSError("archive root unavailable")
 
+    real_store = za.store_bytes
     monkeypatch.setattr(za, "store_bytes", offline)
+    monkeypatch.setattr(za, "root_problem", lambda: "offline")
     zpi.run_pending(100)
     assert zpi.stats()["state"] == "paused"
     assert set(_items().values()) == {"pending"}
+    monkeypatch.setattr(za, "store_bytes", real_store)
+    monkeypatch.setattr(za, "root_problem", lambda: "")
+    zpi.resume()
+    zpi.run_pending(100)
+    st = zpi.stats()
+    assert st["state"] == "done" and st["counts"] == {"placeholder_saved": 1}
+
+
+def test_archive_oserror_with_healthy_root_fails_item(zdb, no_worker, monkeypatch):
+    root, _, _ = make_zalo_pc(zdb)
+    zpi.start(str(root), ["t1"], include_documents=False)
+    monkeypatch.setattr(za, "store_bytes", lambda *a, **k: (_ for _ in ()).throw(OSError("name too long")))
+    zpi.run_pending(100)
+    assert zpi.stats()["state"] == "done" and set(_items().values()) == {"failed"}
+
+
+def test_unexpected_error_fails_item_not_queue(zdb, no_worker, monkeypatch):
+    root, _, _ = make_zalo_pc(zdb)
+    zpi.start(str(root), ["t1"], include_documents=False)
+    monkeypatch.setattr(za, "store_bytes", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    zpi.run_pending(100)
+    assert zpi.stats()["state"] == "done" and set(_items().values()) == {"failed"}
+
+
+def test_unreadable_source_fails_item_not_job(zdb, no_worker, monkeypatch):
+    import builtins
+    root, dl, _ = make_zalo_pc(zdb)
+    bad = dl / "picture" / "t1" / "z3333333333333_cccccccccccccccccccccccccccccccc.jpg"
+    bad.write_bytes(JPEG)
+    zpi.start(str(root), ["t1"], include_documents=False)
+    real_open = builtins.open
+
+    def fake_open(file, *a, **k):
+        if str(file) == str(bad):
+            raise PermissionError(13, "denied")
+        return real_open(file, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(builtins, "open", fake_open)
+        zpi.run_pending(100)
+    assert zpi.stats()["state"] == "done"
+    items = _items()
+    assert items["picture/t1/" + bad.name] == "failed"
+    assert items["picture/t1/z1111111111111_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg"] == "placeholder_saved"
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT error FROM zalo_pc_import_items WHERE source_rel = ?;",
+                            ("picture/t1/" + bad.name,)).fetchone()[0]
+
+
+def test_empty_source_fails_without_placeholder(zdb, no_worker):
+    root, dl, _ = make_zalo_pc(zdb)
+    (dl / "picture" / "t1" / "z4444444444444_dddddddddddddddddddddddddddddddd.jpg").write_bytes(b"")
+    zpi.start(str(root), ["t1"], include_documents=False)
+    zpi.run_pending(100)
+    assert _items()["picture/t1/z4444444444444_dddddddddddddddddddddddddddddddd.jpg"] == "failed"
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM zalo_messages WHERE msg_id = '4444444444444';").fetchone()[0] == 0
+
+
+def test_store_bytes_none_fails_item(zdb, no_worker, monkeypatch):
+    root, _, _ = make_zalo_pc(zdb)
+    zpi.start(str(root), ["t1"], include_documents=False)
+    monkeypatch.setattr(za, "store_bytes", lambda *a, **k: None)
+    zpi.run_pending(100)
+    assert set(_items().values()) == {"failed"}
+
+
+def test_cancel_of_paused_job_stays_cancelled(zdb, no_worker, monkeypatch):
+    root, _, _ = make_zalo_pc(zdb)
+    zpi.start(str(root), ["t1"], include_documents=False)
+    monkeypatch.setattr(za, "store_bytes", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
+    monkeypatch.setattr(za, "root_problem", lambda: "offline")
+    zpi.run_pending(100)
+    assert zpi.stats()["state"] == "paused"
+    job_id = zpi.stats()["job_id"]
+    zpi.cancel()
+    zpi._retry_paused(job_id)
+    assert zpi.stats()["state"] == "cancelled"
+
+
+def test_concurrent_starts_make_one_job(zdb, no_worker):
+    import threading
+    root, _, _ = make_zalo_pc(zdb)
+    results = []
+
+    def go():
+        try:
+            zpi.start(str(root), ["t1"], include_documents=False)
+            results.append("ok")
+        except ValueError:
+            results.append("rejected")
+
+    ts = [threading.Thread(target=go) for _ in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert results.count("ok") == 1
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM zalo_pc_import_jobs;").fetchone()[0] == 1
 
 
 def test_cancel_and_routes(zdb, no_worker):
