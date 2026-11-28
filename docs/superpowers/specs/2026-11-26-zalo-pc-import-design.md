@@ -122,9 +122,10 @@ is the second guard.
   files so the app stays responsive.
 - **Tables.**
   - `zalo_pc_import_jobs (id, root, account_uid, state, created_at, updated_at, error)`.
-  - `zalo_pc_import_items (job_id, source_rel PRIMARY KEY, kind, thread_id, msg_id, size, status, message_id,
-    error)`. `source_rel` is the path relative to `ZaloDownloads` and is unique across jobs, which gives
-    "never twice".
+  - `zalo_pc_import_items (account_uid, source_rel, job_id, kind, thread_id, msg_id, size, status, message_id,
+    error)`, primary key `(account_uid, source_rel)`. `source_rel` is the path relative to `ZaloDownloads`; per
+    account it is unique across jobs, which gives "never twice" while a second Zalo account can still import the
+    same file names. A start that would add nothing (every file already imported) creates no job and says so.
   - Statuses: `pending`, `saved`, `skipped_existing`, `placeholder_saved`, `loose_saved`, `failed`.
 - **Resume.** A job left `running` at shutdown resumes on the next start, from its pending items.
 

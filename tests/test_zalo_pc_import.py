@@ -303,8 +303,12 @@ def test_reimport_never_duplicates(zdb, no_worker):
     zpi.start(str(root), ["t1"], include_documents=False)
     zpi.run_pending(100)
     files_before = sorted(p for p in za.archive_root().rglob("*") if p.is_file() and ".incoming" not in p.parts)
-    zpi.start(str(root), ["t1"], include_documents=False)
+    with pytest.raises(ValueError, match="Không có gì mới"):
+        zpi.start(str(root), ["t1"], include_documents=False)
     assert zpi.run_pending(100) == 0
+    with db.get_connection() as conn:  # no empty "0/0" job left behind
+        assert conn.execute("SELECT COUNT(*) FROM zalo_pc_import_jobs;").fetchone()[0] == 1
+    assert zpi.stats()["state"] == "done"
     files_after = sorted(p for p in za.archive_root().rglob("*") if p.is_file() and ".incoming" not in p.parts)
     assert files_after == files_before
 
@@ -484,3 +488,85 @@ def test_document_checksum_case_insensitive_import(zdb, no_worker):
     zpi.start(str(root), [], include_documents=True)
     zpi.run_pending(100)
     assert za.local_path(f["id"]).read_bytes().startswith(b"%PDF")
+
+
+def test_reimport_retries_failed_items(zdb, no_worker):
+    root, dl, _ = make_zalo_pc(zdb)
+    bad = dl / "picture" / "t1" / "z2222222222222_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jxl"
+    bad.write_bytes(b"\xff\x0abroken")
+    zpi.start(str(root), ["t1"], include_documents=False)
+    zpi.run_pending(100)
+    bad.unlink()
+    (dl / "picture" / "t1" / bad.name).write_bytes(make_jxl())
+    st = zpi.start(str(root), ["t1"], include_documents=False)
+    assert st["total"] == 1
+    zpi.run_pending(100)
+    assert _items()["picture/t1/" + bad.name] == "placeholder_saved"
+
+
+def test_two_accounts_import_the_same_folder(zdb, no_worker):
+    root, _, _ = make_zalo_pc(zdb, uid="u1")
+    make_zalo_pc(zdb, uid="u2")
+    zpi.start(str(root), ["t1"], include_documents=True)
+    zpi.run_pending(100)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE zalo_sessions SET uid = 'u2' WHERE id = 1;")
+    st = zpi.start(str(root), ["t1"], include_documents=True)
+    assert st["total"] == 3
+    zpi.run_pending(100)
+    assert zpi.stats()["state"] == "done"
+    with db.get_connection() as conn:
+        rows = conn.execute("SELECT account_uid, source_rel, status FROM zalo_pc_import_items"
+                            " WHERE source_rel LIKE 'picture/%';").fetchall()
+        assert sorted((u, s) for u, _, s in rows) == [("u1", "placeholder_saved"), ("u2", "placeholder_saved")]
+        mids = [r[0] for r in conn.execute("SELECT id FROM zalo_messages WHERE msg_id = '1111111111111' ORDER BY account_uid;")]
+    assert len(mids) == 2 and all(za.local_path(m) is not None for m in mids)
+
+
+def test_old_items_table_is_rebuilt_with_account(tmp_path, monkeypatch):
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "old.db"))
+    with db.get_connection() as conn:
+        conn.execute("CREATE TABLE zalo_pc_import_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, root TEXT NOT NULL,"
+                     " account_uid TEXT NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL DEFAULT '',"
+                     " created_at TEXT NOT NULL, updated_at TEXT NOT NULL);")
+        conn.execute("CREATE TABLE zalo_pc_import_items (source_rel TEXT PRIMARY KEY, job_id INTEGER NOT NULL,"
+                     " kind TEXT NOT NULL, thread_id TEXT NOT NULL DEFAULT '', thread_type TEXT NOT NULL DEFAULT 'user',"
+                     " msg_id TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL,"
+                     " message_id INTEGER, error TEXT NOT NULL DEFAULT '');")
+        conn.execute("CREATE INDEX ix_zpi_items_job ON zalo_pc_import_items(job_id, status);")
+        conn.execute("INSERT INTO zalo_pc_import_jobs (root, account_uid, state, created_at, updated_at)"
+                     " VALUES ('r', 'u7', 'done', '', '');")
+        conn.execute("INSERT INTO zalo_pc_import_items (source_rel, job_id, kind, status) VALUES ('picture/t/a.jpg', 1, 'photo', 'saved');")
+    db.init_db()
+    db.init_db()  # idempotent
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT account_uid, source_rel, status FROM zalo_pc_import_items;").fetchall() == \
+            [("u7", "picture/t/a.jpg", "saved")]
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'zalo_pc_import_items_old';").fetchone() is None
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'ix_zpi_items_job';").fetchone() is not None
+
+
+def test_photo_whose_msg_id_is_in_another_thread(zdb, no_worker):
+    root, _, _ = make_zalo_pc(zdb)
+    other = zalo_core.record_message(thread_id="elsewhere", direction="in", msg_id="1111111111111",
+                                     msg_type="image", media_url="https://photo.zdn.vn/x.jpg")["message"]
+    zpi.start(str(root), ["t1"], include_documents=False)
+    zpi.run_pending(100)
+    assert _items()["picture/t1/z1111111111111_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg"] == "saved"
+    assert za.local_path(other["id"]) is not None
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM zalo_messages WHERE msg_id = '1111111111111';").fetchone()[0] == 1
+
+
+def test_start_lists_folders_outside_the_write_lock(zdb, no_worker, monkeypatch):
+    root, _, _ = make_zalo_pc(zdb)
+    real = zpi._photos
+    seen = []
+
+    def photos(folder):
+        seen.append(zpi._start_lock.locked())
+        return real(folder)
+
+    monkeypatch.setattr(zpi, "_photos", photos)
+    zpi.start(str(root), ["t1"], include_documents=False)
+    assert seen == [False]

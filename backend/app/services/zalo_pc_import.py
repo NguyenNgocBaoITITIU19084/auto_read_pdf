@@ -66,9 +66,16 @@ def create_import_tables(conn) -> None:
             updated_at TEXT NOT NULL
         );
     """)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(zalo_pc_import_items);")]
+    if cols and "account_uid" not in cols:
+        # Items were keyed by source_rel alone; a second account importing the same file names got nothing.
+        # Rebuild keyed by (account_uid, source_rel), each row taking its job's account.
+        conn.execute("DROP INDEX IF EXISTS ix_zpi_items_job;")
+        conn.execute("ALTER TABLE zalo_pc_import_items RENAME TO zalo_pc_import_items_old;")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS zalo_pc_import_items (
-            source_rel TEXT PRIMARY KEY,
+            account_uid TEXT NOT NULL,
+            source_rel TEXT NOT NULL,
             job_id INTEGER NOT NULL,
             kind TEXT NOT NULL,
             thread_id TEXT NOT NULL DEFAULT '',
@@ -77,9 +84,20 @@ def create_import_tables(conn) -> None:
             size INTEGER NOT NULL DEFAULT 0,
             status TEXT NOT NULL,
             message_id INTEGER,
-            error TEXT NOT NULL DEFAULT ''
+            error TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (account_uid, source_rel)
         );
     """)
+    if cols and "account_uid" not in cols:
+        conn.execute("""
+            INSERT OR IGNORE INTO zalo_pc_import_items
+                (account_uid, source_rel, job_id, kind, thread_id, thread_type, msg_id, size, status, message_id, error)
+            SELECT COALESCE(j.account_uid, ''), o.source_rel, o.job_id, o.kind, o.thread_id, o.thread_type, o.msg_id,
+                   o.size, o.status, o.message_id, o.error
+            FROM zalo_pc_import_items_old o LEFT JOIN zalo_pc_import_jobs j ON j.id = o.job_id
+            ORDER BY o.rowid;
+        """)
+        conn.execute("DROP TABLE zalo_pc_import_items_old;")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_zpi_items_job ON zalo_pc_import_items(job_id, status);")
 
 
@@ -309,29 +327,37 @@ def start(root: str, folders: list[str], include_documents: bool) -> dict:
     dl = find_downloads(root, uid)
     if not folders and not include_documents:
         raise ValueError("Chưa chọn chat hay tài liệu nào để nhập")
+    # List the source folders before opening a write transaction: a slow drive must not hold other writers.
+    rows = []
+    for folder in folders:
+        thread_id, is_group = _thread_of(folder)
+        for name, mid, size in _photos(dl / "picture" / folder):
+            rows.append((f"picture/{folder}/{name}", "photo", thread_id, "group" if is_group else "user", mid, size))
+    if include_documents:
+        for md5, size in _documents(dl):
+            rows.append((f"file/{md5}", "document", "", "user", "", size))
     with _start_lock, db.get_connection() as conn:
         if _job(conn):
             raise ValueError("Đang có một lần nhập chạy — chờ xong hoặc huỷ trước")
+        known = dict(conn.execute("SELECT source_rel, status FROM zalo_pc_import_items WHERE account_uid = ?;", (uid,)))
+        # New files, plus ones a past job left pending or failed; anything already imported stays as it is.
+        fresh = [r for r in rows if r[0] not in known]
+        retry = [r[0] for r in rows if known.get(r[0]) in ("pending", "failed")]
+        if not fresh and not retry:
+            raise ValueError("Không có gì mới để nhập — các file này đã được nhập trước đó")
         now = _now()
         job_id = conn.execute(
             "INSERT INTO zalo_pc_import_jobs (root, account_uid, state, created_at, updated_at) VALUES (?, ?, 'running', ?, ?);",
             (str(dl), uid, now, now),
         ).lastrowid
-        rows = []
-        for folder in folders:
-            thread_id, is_group = _thread_of(folder)
-            for name, mid, size in _photos(dl / "picture" / folder):
-                rows.append((f"picture/{folder}/{name}", job_id, "photo", thread_id, "group" if is_group else "user", mid, size))
-        if include_documents:
-            for md5, size in _documents(dl):
-                rows.append((f"file/{md5}", job_id, "document", "", "user", "", size))
         conn.executemany(
-            "INSERT OR IGNORE INTO zalo_pc_import_items (source_rel, job_id, kind, thread_id, thread_type, msg_id, size, status)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, 'pending');", rows)
-        # Items a past job left pending or failed join this job; anything already imported stays as it is.
+            "INSERT OR IGNORE INTO zalo_pc_import_items"
+            " (account_uid, source_rel, job_id, kind, thread_id, thread_type, msg_id, size, status)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending');", [(uid, r[0], job_id, *r[1:]) for r in fresh])
         conn.executemany(
-            "UPDATE zalo_pc_import_items SET job_id = ?, status = 'pending', error = '' WHERE source_rel = ? AND status IN ('pending', 'failed');",
-            [(job_id, r[0]) for r in rows])
+            "UPDATE zalo_pc_import_items SET job_id = ?, status = 'pending', error = ''"
+            " WHERE account_uid = ? AND source_rel = ? AND status IN ('pending', 'failed');",
+            [(job_id, uid, rel) for rel in retry])
     wake()
     return stats()
 
@@ -344,9 +370,11 @@ def _mtime_vn(path: Path) -> str:
         return _now()
 
 
-def _message_for(conn, uid: str, thread_id: str, msg_id: str) -> Optional[int]:
-    row = conn.execute("SELECT id FROM zalo_messages WHERE account_uid = ? AND thread_id = ? AND msg_id = ?;",
-                       (uid, thread_id, msg_id)).fetchone()
+def _message_for(conn, uid: str, msg_id: str) -> Optional[int]:
+    """The message with this id in the account, whatever chat it is in: (account_uid, msg_id) is unique, so a
+    placeholder for an id already recorded under another thread would collide."""
+    row = conn.execute("SELECT id FROM zalo_messages WHERE account_uid = ? AND msg_id = ?;",
+                       (uid, msg_id)).fetchone()
     return int(row[0]) if row else None
 
 
@@ -366,7 +394,8 @@ def _placeholder(conn, uid: str, thread_id: str, thread_type: str, msg_id: str, 
 
 
 def _import_one(dl: Path, uid: str, item: dict) -> tuple[str, Optional[int]]:
-    """(new status, message id). ValueError = this file is bad (item fails); OSError = archive/disk (job pauses)."""
+    """(new status, message id). ValueError = this file is bad (the item fails). An OSError from the archive is left
+    to run_pending: it pauses the job when the disk is full or the archive is offline, otherwise the item fails."""
     from backend.app.services import zalo_archive
 
     src = dl / item["source_rel"]
@@ -381,7 +410,7 @@ def _import_one(dl: Path, uid: str, item: dict) -> tuple[str, Optional[int]]:
         if src.suffix.lower() == ".jxl":
             data = jxl_to_jpeg(data)
         with db.get_connection() as conn:
-            mid = _message_for(conn, uid, item["thread_id"], item["msg_id"])
+            mid = _message_for(conn, uid, item["msg_id"])
             if mid is not None and _is_saved(conn, mid):
                 return "skipped_existing", mid
             if mid is None:
@@ -443,8 +472,9 @@ def run_pending(limit: int = 50) -> int:
             logger.exception(f"Zalo PC import: {item['source_rel']} failed")
             status, mid, error = "failed", None, f"{type(e).__name__}: {e}"
         with db.get_connection() as conn:
-            conn.execute("UPDATE zalo_pc_import_items SET status = ?, message_id = ?, error = ? WHERE source_rel = ?;",
-                         (status, mid, error[:300], item["source_rel"]))
+            conn.execute("UPDATE zalo_pc_import_items SET status = ?, message_id = ?, error = ?"
+                         " WHERE account_uid = ? AND source_rel = ?;",
+                         (status, mid, error[:300], uid, item["source_rel"]))
         handled += 1
         if PAUSE_SECONDS:
             time.sleep(PAUSE_SECONDS)
