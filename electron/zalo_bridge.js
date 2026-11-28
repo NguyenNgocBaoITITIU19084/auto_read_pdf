@@ -58,6 +58,7 @@ function parseObjectPayload(obj, rawMsgType = '') {
   const title = String(obj.title || params?.fileName || params?.name || obj.fileName || '');
   const desc = String(obj.description || '');
   const mt = String(obj.type || rawMsgType || '').toLowerCase();
+  const checksum = String(params?.checksum || obj.checksum || '');
 
   if (href || thumb) {
     const looksLikeFile =
@@ -68,13 +69,14 @@ function parseObjectPayload(obj, rawMsgType = '') {
         msgType: 'file',
         mediaUrl: href || thumb,
         content: title || desc || 'Tệp đính kèm',
+        checksum,
       };
     }
     if (mt.includes('voice') || mt.includes('audio')) {
-      return { msgType: 'file', mediaUrl: href || thumb, content: title || '[Tin nhắn thoại]' };
+      return { msgType: 'file', mediaUrl: href || thumb, content: title || '[Tin nhắn thoại]', checksum };
     }
     if (mt.includes('video')) {
-      return { msgType: 'file', mediaUrl: href || thumb, content: title || '[Video]' };
+      return { msgType: 'file', mediaUrl: href || thumb, content: title || '[Video]', checksum };
     }
     const preferredImage =
       href && href.toLowerCase().split('?')[0].endsWith('.jxl') && thumb && !thumb.toLowerCase().split('?')[0].endsWith('.jxl')
@@ -84,10 +86,11 @@ function parseObjectPayload(obj, rawMsgType = '') {
       msgType: 'image',
       mediaUrl: preferredImage,
       content: title || desc || '',
+      checksum,
     };
   }
   if (title || desc) {
-    return { msgType: 'text', mediaUrl: '', content: [title, desc].filter(Boolean).join(' — ') };
+    return { msgType: 'text', mediaUrl: '', content: [title, desc].filter(Boolean).join(' — '), checksum: '' };
   }
   return null;
 }
@@ -96,6 +99,7 @@ function parseSyncedMessage(m) {
   let msgType = 'text';
   let content = typeof m.content === 'string' ? m.content : '';
   let mediaUrl = '';
+  let checksum = '';
 
   const attachs = Array.isArray(m.meta?.attachs) ? m.meta.attachs : Array.isArray(m.meta?.attachments) ? m.meta.attachments : [];
   if (attachs.length > 0) {
@@ -103,6 +107,7 @@ function parseSyncedMessage(m) {
     if (parsedAtt) {
       msgType = parsedAtt.msgType;
       mediaUrl = parsedAtt.mediaUrl;
+      checksum = parsedAtt.checksum || '';
       if (!content || safeJsonParse(content)) {
         content = parsedAtt.content;
       }
@@ -115,6 +120,7 @@ function parseSyncedMessage(m) {
     if (parsedObj) {
       msgType = parsedObj.msgType;
       if (!mediaUrl) mediaUrl = parsedObj.mediaUrl;
+      if (!checksum) checksum = parsedObj.checksum || '';
       content = parsedObj.content;
     } else if (jsonContent.msg || jsonContent.text) {
       content = String(jsonContent.msg || jsonContent.text);
@@ -129,7 +135,7 @@ function parseSyncedMessage(m) {
     content = '[Tin nhắn đa phương tiện]';
   }
 
-  return { msgType, content, mediaUrl };
+  return { msgType, content, mediaUrl, checksum };
 }
 
 // A live sticker arrives as { id, catId, type }. Store it in the same "[^catId,id^]" form the phone
@@ -171,6 +177,7 @@ function parseIncomingMessage(msg) {
   let msgType = 'text';
   let content = '';
   let mediaUrl = '';
+  let checksum = '';
 
   if (typeof data.content === 'string') {
     const parsed = safeJsonParse(data.content);
@@ -179,6 +186,7 @@ function parseIncomingMessage(msg) {
       msgType = objRes.msgType;
       content = objRes.content;
       mediaUrl = objRes.mediaUrl;
+      checksum = objRes.checksum || '';
     } else {
       content = data.content;
     }
@@ -191,6 +199,7 @@ function parseIncomingMessage(msg) {
       msgType = objRes.msgType;
       content = objRes.content;
       mediaUrl = objRes.mediaUrl;
+      checksum = objRes.checksum || '';
     } else {
       msgType = 'other';
       content = String(data.content.title || data.content.description || '');
@@ -208,6 +217,7 @@ function parseIncomingMessage(msg) {
     msg_type: msgType,
     content,
     media_url: mediaUrl,
+    media_checksum: checksum,
     created_at: formatTs(data.ts),
   };
 }
@@ -614,6 +624,7 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
             msg_type: parsed.msgType,
             content: parsed.content,
             media_url: parsed.mediaUrl,
+            media_checksum: parsed.checksum,
             created_at: formatTs(m.ts),
           });
         }
@@ -967,4 +978,4 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
   };
 }
 
-module.exports = { createZaloBridge };
+module.exports = { createZaloBridge, _test: { parseObjectPayload, parseSyncedMessage, parseIncomingMessage } };
