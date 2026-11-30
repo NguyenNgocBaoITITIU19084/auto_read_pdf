@@ -88,6 +88,20 @@ describe('MessageMenu', () => {
   });
 });
 
+describe('MessageMenu scan', () => {
+  it('offers booking scan for a photo, even offline', () => {
+    const onAction = vi.fn();
+    render(<MessageMenu m={msg({ msg_type: 'image', media_url: 'u' })} x={0} y={0} connected={false} canScan onAction={onAction} onClose={() => {}} />);
+    fireEvent.click(screen.getByText('Quét booking'));
+    expect(onAction).toHaveBeenCalledWith('scan');
+  });
+
+  it('has no scan item for plain text', () => {
+    render(<MessageMenu m={msg()} x={0} y={0} connected onAction={() => {}} onClose={() => {}} />);
+    expect(screen.queryByText('Quét booking')).toBeNull();
+  });
+});
+
 describe('ForwardDialog', () => {
   it('forwards to the picked chats', () => {
     const convs = [
