@@ -2297,7 +2297,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         <div
                           onContextMenu={(e) => openMessageMenu(e, m)}
                           title={recalled ? zc.recalledHint : undefined}
-                          className={`rounded-xl px-3.5 py-2 text-xs shadow-sm ${
+                          // the app turns text selection off; message text stays selectable (copy, container lookup)
+                          className={`select-text rounded-xl px-3.5 py-2 text-xs shadow-sm ${
                             isOut
                               ? 'bg-blue-600 text-white rounded-br-none'
                               : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-none'
