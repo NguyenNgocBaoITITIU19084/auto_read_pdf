@@ -164,10 +164,10 @@ export function menuState(m: MenuMessage, connected: boolean) {
 
 type SenderMsg = Pick<ZaloMessage, 'direction' | 'sender_id' | 'created_at' | 'msg_type'>;
 
-/** Zalo names the sender once per run in a group: on an incoming message whose previous message is ours,
- *  a call, from someone else, or more than 10 minutes older. */
-export function startsSenderRun(prev: SenderMsg | null | undefined, m: SenderMsg, isGroup: boolean): boolean {
-  if (!isGroup || m.direction !== 'in' || m.msg_type === 'call') return false;
+/** The sender is named once per run (group and 1:1 chats): on an incoming message whose previous message is
+ *  ours, a call, from someone else, or more than 10 minutes older. */
+export function startsSenderRun(prev: SenderMsg | null | undefined, m: SenderMsg): boolean {
+  if (m.direction !== 'in' || m.msg_type === 'call') return false;
   if (!prev || prev.direction !== 'in' || prev.msg_type === 'call') return true;
   if ((prev.sender_id || '') !== (m.sender_id || '')) return true;
   const gap = Date.parse(m.created_at.replace(' ', 'T')) - Date.parse(prev.created_at.replace(' ', 'T'));

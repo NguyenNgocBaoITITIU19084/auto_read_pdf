@@ -1357,13 +1357,17 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   /** Several photos sent together, drawn as one grid like Zalo. Each tile opens the viewer and can be scanned. */
   const isGroupChat = selectedConv?.thread_type === 'group';
   const openGroupMembers = groupMembers && groupMembers.groupId === selectedConv?.thread_id ? groupMembers.list : undefined;
-  const senderNameOf = (m: ZaloMessage) => senderDisplayName(m, openGroupMembers, t.zaloChat.groupMember);
-  /** In a group, incoming messages get the sender's avatar (first of a run) or an empty slot to keep them aligned. */
+  const convTitle = selectedConv ? selectedConv.driver_name || selectedConv.display_name || selectedConv.thread_id : '';
+  // In a 1:1 chat the sender is the person the chat is with.
+  const senderNameOf = (m: ZaloMessage) =>
+    isGroupChat ? senderDisplayName(m, openGroupMembers, t.zaloChat.groupMember) : convTitle || senderDisplayName(m, undefined, '');
+  /** Incoming messages get the sender's avatar (first of a run) or an empty slot to keep them aligned. */
   const renderSenderAvatar = (m: ZaloMessage, named: boolean) => {
-    if (!isGroupChat || m.direction !== 'in') return null;
+    if (m.direction !== 'in') return null;
     if (!named) return <div className="w-7 mr-2 shrink-0" />;
     const name = senderNameOf(m);
-    const avatar = m.sender_avatar || openGroupMembers?.find((x) => x.uid === m.sender_id)?.avatar || '';
+    const avatar =
+      (isGroupChat ? '' : selectedConv?.avatar) || m.sender_avatar || openGroupMembers?.find((x) => x.uid === m.sender_id)?.avatar || '';
     return (
       <div
         className="w-7 h-7 mr-2 mt-4 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center text-[10px] font-bold text-slate-600 dark:text-slate-200"
@@ -1384,7 +1388,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     const first = group[0];
     const last = group[group.length - 1];
     const isOut = first.direction === 'out';
-    const named = startsSenderRun(prev, first, isGroupChat);
+    const named = startsSenderRun(prev, first);
     const n = group.length;
     const cols = n === 2 || n === 4 ? 2 : 3;
     const tile = n === 2 ? 160 : n === 4 ? 140 : 116;
@@ -2174,7 +2178,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     if (group.length > 1) return renderPhotoGroup(group, prevMsg);
                     const m = group[0];
                     const isOut = m.direction === 'out';
-                    const named = startsSenderRun(prevMsg, m, isGroupChat);
+                    const named = startsSenderRun(prevMsg, m);
                     const recalled = !!m.recalled_at;
                     const receiptLine =
                       isOut && receipt?.last_out_id === m.id ? (

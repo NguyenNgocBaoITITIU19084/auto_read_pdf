@@ -130,14 +130,13 @@ describe('sender names', () => {
   const m = (over: Record<string, string> = {}) =>
     ({ direction: 'in', sender_id: 'a', created_at: '2026-01-01 10:00:00', msg_type: 'text', ...over }) as any;
 
-  it('names the first message of each run in a group only', () => {
-    expect(startsSenderRun(null, m(), true)).toBe(true);
-    expect(startsSenderRun(m(), m({ created_at: '2026-01-01 10:05:00' }), true)).toBe(false);
-    expect(startsSenderRun(m(), m({ sender_id: 'b' }), true)).toBe(true);
-    expect(startsSenderRun(m({ direction: 'out' }), m(), true)).toBe(true);
-    expect(startsSenderRun(m(), m({ created_at: '2026-01-01 10:11:00' }), true)).toBe(true);
-    expect(startsSenderRun(null, m(), false)).toBe(false);
-    expect(startsSenderRun(null, m({ direction: 'out' }), true)).toBe(false);
+  it('names the first incoming message of each run', () => {
+    expect(startsSenderRun(null, m())).toBe(true);
+    expect(startsSenderRun(m(), m({ created_at: '2026-01-01 10:05:00' }))).toBe(false);
+    expect(startsSenderRun(m(), m({ sender_id: 'b' }))).toBe(true);
+    expect(startsSenderRun(m({ direction: 'out' }), m())).toBe(true);
+    expect(startsSenderRun(m(), m({ created_at: '2026-01-01 10:11:00' }))).toBe(true);
+    expect(startsSenderRun(null, m({ direction: 'out' }))).toBe(false);
   });
 
   it('falls back to the member list, then a label', () => {
