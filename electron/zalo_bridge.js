@@ -1401,7 +1401,7 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
   async function createGroup({ name = '', memberIds = [] } = {}) {
     if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
     const members = [...new Set(memberIds.map(String).filter(Boolean))];
-    if (members.length < 2) throw new Error('Nhóm cần ít nhất 2 người ngoài bạn.');
+    if (members.length < 1) throw new Error('Chọn ít nhất 1 người để tạo nhóm.');
     const res = await api.createGroup({ name: String(name || '').trim() || undefined, members });
     const groupId = String(res?.groupId || '');
     if (!groupId) throw new Error('Zalo không trả về mã nhóm.');

@@ -41,7 +41,7 @@ Listener `group_event`: xoá cache nhóm; mình bị xoá / tự rời → `left
 - `zaloGroups.ts` (thuần, vitest): `groupPermissions(myRole)`, `canRemoveMember(myRole, target)`, `filterPeople(people, q)`.
 - `ZaloGroupPanel.tsx`: tên + đổi tên, vai của mình, danh sách thành viên (badge Trưởng nhóm / Phó nhóm), menu từng người (Bổ nhiệm phó nhóm / Bỏ phó nhóm / Xoá khỏi nhóm, theo quyền), nút Thêm thành viên (mở `PeoplePicker`), nút Rời nhóm (xác nhận).
 - `PeoplePicker.tsx`: tìm + chọn nhiều, gộp bạn bè Zalo và chat 1-1.
-- `CreateGroupDialog.tsx`: tên nhóm + `PeoplePicker` (ít nhất 2 người, theo Zalo).
+- `CreateGroupDialog.tsx`: tên nhóm + `PeoplePicker` (ít nhất 1 người; zca-js từ chối danh sách rỗng).
 - Nút "Tạo nhóm" ở đầu danh sách hội thoại; nút "Quản lý nhóm" trên đầu hội thoại nhóm.
 - Bản dịch vi/en trong `zaloGroup`.
 

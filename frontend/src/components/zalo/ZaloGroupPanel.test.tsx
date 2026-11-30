@@ -117,12 +117,13 @@ describe('ZaloGroupPanel', () => {
 });
 
 describe('CreateGroupDialog', () => {
-  it('needs two people, then creates the group', async () => {
+  it('needs one person, then creates the group', async () => {
     const onCreated = vi.fn();
     render(<CreateGroupDialog conversations={[]} onClose={() => {}} onCreated={onCreated} />);
     fireEvent.change(screen.getByPlaceholderText(/Đội xe/), { target: { value: 'Nhóm mới' } });
+    expect(screen.getByText('Tạo nhóm (0)')).toBeDisabled();
     fireEvent.click(await screen.findByText('Bạn Một'));
-    expect(screen.getByText('Tạo nhóm (1)')).toBeDisabled();
+    expect(screen.getByText('Tạo nhóm (1)')).not.toBeDisabled();
     fireEvent.click(screen.getByText('Bạn Hai'));
     fireEvent.click(screen.getByText('Tạo nhóm (2)'));
     await waitFor(() => expect(api.zaloCreateGroup).toHaveBeenCalledWith({ name: 'Nhóm mới', memberIds: ['f1', 'f2'] }));

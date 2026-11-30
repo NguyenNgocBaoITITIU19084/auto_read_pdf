@@ -375,7 +375,7 @@ export const ZaloGroupPanel: React.FC<{
   );
 };
 
-/** "New group": a name and at least two people. */
+/** "New group": a name and at least one person (zca-js refuses an empty member list). */
 export const CreateGroupDialog: React.FC<{
   conversations: ZaloConversation[];
   onClose: () => void;
@@ -435,7 +435,7 @@ export const CreateGroupDialog: React.FC<{
           </button>
           <button
             type="button"
-            disabled={picked.length < 2 || busy}
+            disabled={picked.length < 1 || busy}
             onClick={() => void create()}
             className="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
           >
