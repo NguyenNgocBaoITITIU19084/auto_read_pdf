@@ -52,6 +52,7 @@ def jxl_to_jpeg(data: bytes) -> bytes:
 PHOTO_RE = re.compile(r"^z(\d+)_[0-9a-fA-F]+\.(jxl|jpg|jpeg|png|webp)$", re.IGNORECASE)
 MD5_RE = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
 JXL_GROWTH = 1.8
+ROOT_SETTING = "zalo_pc_root"
 
 
 def create_import_tables(conn) -> None:
@@ -241,6 +242,7 @@ def scan(root: str) -> dict[str, Any]:
             })
     docs = _documents(dl)
     chats.sort(key=lambda c: c["bytes"], reverse=True)
+    db.set_system_setting(ROOT_SETTING, str(root))  # remembered for next time: only a folder that scanned fine
     return {
         "downloads": str(dl), "account_uid": uid, "decoder_ok": jxl_decoder_ok(),
         "other_accounts": [a for a in _accounts_in(dl.parent.parent) if a != uid],
@@ -492,14 +494,21 @@ def stats() -> dict:
         cur = conn.execute("SELECT * FROM zalo_pc_import_jobs ORDER BY id DESC LIMIT 1;")
         row = cur.fetchone()
         if not row:
-            return {"state": "idle", "job_id": None, "total": 0, "done": 0, "counts": {}, "current": "", "error": ""}
+            return {"state": "idle", "job_id": None, "total": 0, "done": 0, "counts": {}, "current": "", "error": "",
+                    "saved_root": saved_root()}
         job = dict(zip([d[0] for d in cur.description], row))
         counts = {s: n for s, n in conn.execute(
             "SELECT status, COUNT(*) FROM zalo_pc_import_items WHERE job_id = ? GROUP BY status;", (job["id"],))}
     total = sum(counts.values())
     pending = counts.pop("pending", 0)
     return {"state": job["state"], "job_id": job["id"], "total": total, "done": total - pending, "counts": counts,
-            "current": _current["label"] if job["state"] == "running" else "", "error": job["error"]}
+            "current": _current["label"] if job["state"] == "running" else "", "error": job["error"],
+            "saved_root": saved_root()}
+
+
+def saved_root() -> str:
+    """The Zalo PC folder the last successful scan used ('' before the first one)."""
+    return db.get_system_setting(ROOT_SETTING, "")
 
 
 def cancel() -> dict:

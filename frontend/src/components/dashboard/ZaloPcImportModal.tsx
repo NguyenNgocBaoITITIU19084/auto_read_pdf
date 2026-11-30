@@ -10,23 +10,7 @@ import { sizeText } from './StorageCard';
 
 type Step = 'pick' | 'choose' | 'check' | 'run';
 
-const ROOT_KEY = 'zaloPcRoot';
 const DEFAULT_ROOT = 'D:\\Zalo Data';
-
-const readRoot = (): string => {
-  try {
-    return window.localStorage.getItem(ROOT_KEY) || '';
-  } catch {
-    return '';
-  }
-};
-const writeRoot = (v: string) => {
-  try {
-    window.localStorage.setItem(ROOT_KEY, v);
-  } catch {
-    /* storage unavailable: the folder just is not remembered */
-  }
-};
 
 const errText = (e: any): string => e?.response?.data?.detail || e?.message || '';
 
@@ -54,6 +38,8 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
   const [withDocs, setWithDocs] = useState(false);
   const [dry, setDry] = useState<ZaloPcDryRun | null>(null);
   const [stats, setStats] = useState<ZaloPcImportStats | null>(null);
+  // The backend remembers the folder of the last successful scan
+  const [savedRoot, setSavedRoot] = useState('');
   const alive = useRef(true);
 
   useEffect(() => {
@@ -72,7 +58,9 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
   useEffect(() => {
     if (!open) return;
     getZaloPcImportApi().then((cur) => {
-      if (!alive.current || !cur || (cur.state !== 'running' && cur.state !== 'paused')) return;
+      if (!alive.current || !cur) return;
+      setSavedRoot(cur.saved_root || '');
+      if (cur.state !== 'running' && cur.state !== 'paused') return;
       setStats(cur);
       setStep((prev) => (prev === 'pick' ? 'run' : prev));
     }).catch(() => undefined);
@@ -105,16 +93,13 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
 
   if (!open) return null;
 
-  const pickFolder = async () => {
-    if (!electronAPI?.selectFolder) return;
+  const scanFolder = async (folder: string) => {
     setError('');
-    const picked = await electronAPI.selectFolder(readRoot() || DEFAULT_ROOT).catch(() => null);
-    if (!picked) return;
-    writeRoot(picked);
-    setRoot(picked);
+    setRoot(folder);
     setBusy(true);
     try {
-      const result = await scanZaloPcApi(picked);
+      const result = await scanZaloPcApi(folder);
+      setSavedRoot(folder);
       setScan(result);
       setSelected(new Set());
       setWithDocs(false);
@@ -126,7 +111,14 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
     }
   };
 
-  const toggle = (folder: string) => setSelected((prev) => {
+  const pickFolder = async () => {
+    if (!electronAPI?.selectFolder) return;
+    setError('');
+    const picked = await electronAPI.selectFolder(savedRoot || DEFAULT_ROOT).catch(() => null);
+    if (picked) await scanFolder(picked);
+  };
+
+  const toggle =(folder: string) => setSelected((prev) => {
     const next = new Set(prev);
     if (next.has(folder)) next.delete(folder); else next.add(folder);
     return next;
@@ -198,9 +190,28 @@ export const ZaloPcImportModal: React.FC<Props> = ({ open, onClose, onStarted })
           {electronAPI?.platform !== 'win32' && (
             <p className="text-[11px] text-amber-600 dark:text-amber-400">{s.pcImportWindowsNote}</p>
           )}
-          <button type="button" className={primary} onClick={() => void pickFolder()} disabled={busy || !electronAPI?.selectFolder}>
-            {busy ? <span className="flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" />{s.pcImportScanning}</span> : s.pcImportPick}
-          </button>
+          {busy ? (
+            <span className="flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300">
+              <Loader2 className="w-3 h-3 animate-spin" />{s.pcImportScanning}
+            </span>
+          ) : savedRoot ? (
+            <div className="space-y-2">
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {s.pcImportSavedFolder}{' '}
+                <span className="font-mono font-semibold text-slate-800 dark:text-slate-100 break-all">{savedRoot}</span>
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={primary} onClick={() => void scanFolder(savedRoot)}>{s.pcImportUseSaved}</button>
+                <button type="button" className={secondary} onClick={() => void pickFolder()} disabled={!electronAPI?.selectFolder}>
+                  {s.pcImportPickOther}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button type="button" className={primary} onClick={() => void pickFolder()} disabled={!electronAPI?.selectFolder}>
+              {s.pcImportPick}
+            </button>
+          )}
         </div>
       );
     }

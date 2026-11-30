@@ -596,3 +596,18 @@ def test_messages_route_shows_a_saved_placeholder(zdb):
     rows = TestClient(app).get("/api/v1/zalo/conversations/t1/messages").json()
     row = next(r for r in rows if r["id"] == pid)
     assert (row["status"], row["media_url"], row["archive_status"]) == ("zalo_pc", "", "saved")
+
+
+def test_scan_remembers_the_folder(zdb):
+    root, _, _ = make_zalo_pc(zdb)
+    assert zpi.stats()["saved_root"] == ""
+    zpi.scan(str(root))
+    assert zpi.stats()["saved_root"] == str(root)
+
+
+def test_failed_scan_keeps_the_saved_folder(zdb):
+    root, _, _ = make_zalo_pc(zdb)
+    zpi.scan(str(root))
+    with pytest.raises(ValueError):
+        zpi.scan(str(zdb / "nope"))
+    assert zpi.stats()["saved_root"] == str(root)

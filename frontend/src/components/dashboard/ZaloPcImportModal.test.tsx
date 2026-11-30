@@ -63,6 +63,25 @@ describe('ZaloPcImportModal', () => {
     expect(screen.getByText(/30 ảnh/)).toBeInTheDocument();
   });
 
+  it('offers the remembered folder and scans it without the picker', async () => {
+    getZaloPcImportApi.mockResolvedValue(stats({ state: 'idle', saved_root: 'E:\\Zalo Data' }));
+    render(<ZaloPcImportModal open onClose={vi.fn()} onStarted={vi.fn()} />);
+    expect(await screen.findByText('E:\\Zalo Data')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: s.pcImportUseSaved }));
+    await screen.findByText('Anh Sa');
+    expect(scanZaloPcApi).toHaveBeenCalledWith('E:\\Zalo Data');
+    expect((window as any).electronAPI.selectFolder).not.toHaveBeenCalled();
+  });
+
+  it('can pick another folder, starting the picker at the remembered one', async () => {
+    getZaloPcImportApi.mockResolvedValue(stats({ state: 'idle', saved_root: 'E:\\Zalo Data' }));
+    render(<ZaloPcImportModal open onClose={vi.fn()} onStarted={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: s.pcImportPickOther }));
+    await screen.findByText('Anh Sa');
+    expect((window as any).electronAPI.selectFolder).toHaveBeenCalledWith('E:\\Zalo Data');
+    expect(scanZaloPcApi).toHaveBeenCalledWith('D:\\Zalo Data');
+  });
+
   it('sums the selected chats and treats documents as their own checkbox', async () => {
     await pick();
     tickChat('Anh Sa');

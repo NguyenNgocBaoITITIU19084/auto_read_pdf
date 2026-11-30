@@ -605,6 +605,8 @@ export interface ZaloPcDryRun {
 export interface ZaloPcImportStats {
   state: 'idle' | 'running' | 'paused' | 'done' | 'cancelled' | 'failed';
   job_id: number | null; total: number; done: number; counts: Record<string, number>; current: string; error: string;
+  /** The Zalo PC folder of the last successful scan ('' before the first one) */
+  saved_root?: string;
 }
 
 export interface ZaloArchiveStats {
