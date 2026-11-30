@@ -2835,7 +2835,22 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
         </button>
       )}
       {contCard && (
-        <ContainerLookupCard initialQuery={contCard.query} x={contCard.x} y={contCard.y} onClose={() => setContCard(null)} />
+        <ContainerLookupCard
+          initialQuery={contCard.query}
+          x={contCard.x}
+          y={contCard.y}
+          onInsert={
+            selectedConv && !selectedConv.left_at
+              ? (text) => {
+                  // added after what is already typed, on its own line
+                  setComposerText((prev) => (prev.trim() ? `${prev.replace(/\s+$/, '')}\n${text}` : text));
+                  addToast(t.zaloCont.inserted, 'success');
+                  requestAnimationFrame(() => composerRef.current?.focus());
+                }
+              : undefined
+          }
+          onClose={() => setContCard(null)}
+        />
       )}
       {createGroupOpen && (
         <CreateGroupDialog

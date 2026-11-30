@@ -1,10 +1,16 @@
 // Floating card that looks containers up on ePort from the Zalo chat (text selected in a message).
 // Same search as the Container tab (results are saved to the active collection); SP-ITC asks for its code here.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Container as ContainerIcon, RefreshCw, Search, X } from 'lucide-react';
+import { AlertTriangle, Container as ContainerIcon, CornerDownLeft, RefreshCw, Search, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { getSpItcCaptchaApi, searchContainersApi, type SpItcCaptchaResponse } from '../../services/api';
-import { checkDigitOk, extractContainerNos, latestByContainer, type ContainerEventSummary } from './containerLookup';
+import {
+  checkDigitOk,
+  containerResultText,
+  extractContainerNos,
+  latestByContainer,
+  type ContainerEventSummary,
+} from './containerLookup';
 
 const SITES = ['CTL', 'GNL', 'THP', 'CMS', 'IST', 'TNT', 'ITC'] as const;
 const fill = (tpl: string, vars: Record<string, string | number>) =>
@@ -14,8 +20,10 @@ export const ContainerLookupCard: React.FC<{
   initialQuery: string;
   x: number;
   y: number;
+  /** Puts result lines into the message box (no button when absent). */
+  onInsert?: (text: string) => void;
   onClose: () => void;
-}> = ({ initialQuery, x, y, onClose }) => {
+}> = ({ initialQuery, x, y, onInsert, onClose }) => {
   const { t, activeCollection } = useApp();
   const tc = t.zaloCont;
   const cols = t.container.columns as Record<string, string>;
@@ -95,7 +103,7 @@ export const ContainerLookupCard: React.FC<{
         isItc ? captchaCode.trim() : undefined,
         isItc ? captcha?.session_id : undefined
       );
-      const found = latestByContainer(Array.isArray(res?.items) ? res.items : []);
+      const found = latestByContainer(Array.isArray(res?.items) ? res.items : []).map((r) => ({ ...r, site_id: r.site_id || site }));
       setResults((prev) => {
         const keep = prev.filter((p) => !found.some((f) => f.containerno === p.containerno));
         return [...found, ...keep];
@@ -217,12 +225,35 @@ export const ContainerLookupCard: React.FC<{
       <div className="flex-1 overflow-y-auto p-2 space-y-2">
         {error && <p className="text-[11px] text-rose-600 px-1">{error}</p>}
         {message && <p className="text-[11px] text-slate-500 px-1">{message}</p>}
+        {onInsert && results.length > 1 && (
+          <button
+            type="button"
+            onClick={() => onInsert(results.map((r) => containerResultText(r, cols)).join('\n'))}
+            className="w-full inline-flex items-center justify-center gap-1 rounded-md border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-[11px] font-semibold py-1 cursor-pointer"
+          >
+            <CornerDownLeft className="w-3 h-3" />
+            {fill(tc.insertAll, { n: results.length })}
+          </button>
+        )}
         {results.map((r) => (
           <div key={r.containerno} data-testid="cont-result" className="rounded-lg border border-slate-200 dark:border-slate-700 p-2">
             <div className="flex items-center justify-between mb-1">
               <span className="text-xs font-bold text-slate-800 dark:text-slate-100">{r.containerno}</span>
-              <span className="text-[10px] text-slate-400">
-                {r.site_id || site} · {fill(tc.events, { n: r.events })}
+              <span className="flex items-center gap-2">
+                <span className="text-[10px] text-slate-400">
+                  {r.site_id || site} · {fill(tc.events, { n: r.events })}
+                </span>
+                {onInsert && (
+                  <button
+                    type="button"
+                    onClick={() => onInsert(containerResultText(r, cols))}
+                    title={tc.insert}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40 cursor-pointer"
+                  >
+                    <CornerDownLeft className="w-3 h-3" />
+                    {tc.insert}
+                  </button>
+                )}
               </span>
             </div>
             <div className="grid grid-cols-3 gap-x-2 gap-y-1">

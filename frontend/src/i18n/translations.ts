@@ -1872,6 +1872,7 @@ export const translations = {
       captchaNext: "Còn {n} cont — nhập mã mới để tra tiếp", noCollection: "Chọn một bộ sưu tập ở tab Tra cứu Cont trước",
       events: "{n} tác nghiệp", badCheckDigit: "Số kiểm tra không khớp — kiểm tra lại số cont", close: "Đóng",
       failed: "Tra cứu thất bại: {error}",
+      insert: "Chèn vào tin", insertAll: "Chèn tất cả ({n})", inserted: "Đã chèn vào ô soạn tin",
     },
     zaloGroup: {
       manage: "Quản lý nhóm", create: "Tạo nhóm", close: "Đóng",
@@ -3871,6 +3872,7 @@ export const translations = {
       captchaNext: "{n} containers left — type the new code to continue", noCollection: "Pick a collection in the Container tab first",
       events: "{n} events", badCheckDigit: "Check digit does not match — check the number", close: "Close",
       failed: "Lookup failed: {error}",
+      insert: "Insert in message", insertAll: "Insert all ({n})", inserted: "Inserted in the message box",
     },
     zaloGroup: {
       manage: "Manage group", create: "New group", close: "Close",

@@ -81,3 +81,22 @@ export function latestByContainer(rows: Record<string, unknown>[]): ContainerEve
   }
   return [...byNo.values()];
 }
+
+/** One line per container to send in a chat, e.g.
+ *  "TEMU1234567 (CTL): LOAD · 30/11/2026 09:00 · Vị trí: VSL · F · 22G1 · VGM: 25000". Empty parts are left out. */
+export function containerResultText(r: ContainerEventSummary, labels: Record<string, string>, site = ''): string {
+  const where = r.site_id || site;
+  const head = `${r.containerno}${where ? ` (${where})` : ''}`;
+  const labelled = (key: keyof ContainerEventSummary) => (r[key] ? `${labels[key] || key}: ${r[key]}` : '');
+  const parts = [
+    r.event_type,
+    r.event_time,
+    labelled('location'),
+    r.fel,
+    r.iso,
+    labelled('vgm'),
+    labelled('truck_vessel'),
+    labelled('bill_book'),
+  ].filter((p) => p && String(p).trim());
+  return parts.length ? `${head}: ${parts.join(' · ')}` : head;
+}

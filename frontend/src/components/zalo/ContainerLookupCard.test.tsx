@@ -76,3 +76,29 @@ describe('ContainerLookupCard', () => {
     expect(screen.getByText(/Số kiểm tra không khớp/)).toBeInTheDocument();
   });
 });
+
+describe('ContainerLookupCard insert', () => {
+  it('inserts one result or all of them', async () => {
+    searchContainersApi.mockResolvedValue({
+      count: 2,
+      items: [
+        { containerno: 'CSQU3054383', event_type: 'LOAD', event_time: '30/11 09:00', location: 'VSL' },
+        { containerno: 'TEMU1234567', event_type: 'GATE OUT', event_time: '29/11 10:00' },
+      ],
+    });
+    const onInsert = vi.fn();
+    render(<ContainerLookupCard initialQuery="CSQU3054383 TEMU1234567" x={0} y={0} onInsert={onInsert} onClose={() => {}} />);
+    await screen.findByText('LOAD');
+    fireEvent.click(screen.getAllByText('Chèn vào tin')[0]);
+    expect(onInsert).toHaveBeenLastCalledWith('CSQU3054383 (CTL): LOAD · 30/11 09:00 · Vị trí bãi: VSL');
+    fireEvent.click(screen.getByText('Chèn tất cả (2)'));
+    expect(onInsert).toHaveBeenLastCalledWith('CSQU3054383 (CTL): LOAD · 30/11 09:00 · Vị trí bãi: VSL\nTEMU1234567 (CTL): GATE OUT · 29/11 10:00');
+  });
+
+  it('has no insert button without a chat to insert into', async () => {
+    searchContainersApi.mockResolvedValue({ count: 1, items: [{ containerno: 'CSQU3054383', event_type: 'LOAD' }] });
+    render(<ContainerLookupCard initialQuery="CSQU3054383" x={0} y={0} onClose={() => {}} />);
+    await screen.findByText('LOAD');
+    expect(screen.queryByText('Chèn vào tin')).toBeNull();
+  });
+});

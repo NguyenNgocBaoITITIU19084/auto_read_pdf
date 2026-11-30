@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkDigitOk, extractContainerNos, latestByContainer, lookupQuery } from './containerLookup';
+import { checkDigitOk, containerResultText, extractContainerNos, latestByContainer, lookupQuery } from './containerLookup';
 
 describe('extractContainerNos', () => {
   it('finds container numbers written in the usual ways', () => {
@@ -38,5 +38,20 @@ describe('latestByContainer', () => {
       ['TCLU7654321', 'GATE OUT', 1],
     ]);
     expect(out[0].location).toBe('VSL');
+  });
+});
+
+describe('containerResultText', () => {
+  const labels = { location: 'Vị trí', vgm: 'VGM', truck_vessel: 'Xe/Tàu', bill_book: 'Bill/Booking' };
+  it('writes one readable line, leaving out empty fields', () => {
+    const [r] = latestByContainer([
+      { containerno: 'TEMU1234567', site_id: 'CTL', event_type: 'LOAD', event_time: '30/11/2026 09:00', location: 'VSL', fel: 'F', iso: '22G1', vgm: '25000' },
+    ]);
+    expect(containerResultText(r, labels)).toBe('TEMU1234567 (CTL): LOAD · 30/11/2026 09:00 · Vị trí: VSL · F · 22G1 · VGM: 25000');
+  });
+
+  it('falls back to the searched port and to the bare number', () => {
+    const [r] = latestByContainer([{ containerno: 'TEMU1234567' }]);
+    expect(containerResultText(r, labels, 'ITC')).toBe('TEMU1234567 (ITC)');
   });
 });
