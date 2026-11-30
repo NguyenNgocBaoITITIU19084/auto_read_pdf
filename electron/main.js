@@ -534,6 +534,26 @@ function registerIpc() {
     if (!isFromMainWindow(event)) throw new Error('Forbidden');
     return zaloBridge.fetchGroupHistory(groupId);
   });
+  ipcMain.handle('zalo-react', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.react(payload || {});
+  });
+  ipcMain.handle('zalo-recall', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.recall(payload || {});
+  });
+  ipcMain.handle('zalo-forward', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.forward(payload || {});
+  });
+  ipcMain.handle('zalo-send-seen', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.sendSeen(payload || {});
+  });
+  ipcMain.handle('zalo-group-members', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.getGroupMembers(payload || {});
+  });
 }
 
 // ---------------------------------------------------------------------------

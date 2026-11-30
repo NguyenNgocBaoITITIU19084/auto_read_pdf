@@ -50,6 +50,68 @@ function isImageUrlOrExt(url, name = '') {
   return /\.(png|jpe?g|gif|webp|bmp|heic)(\?|$)/.test(s);
 }
 
+const CALL_TITLES = /^send(Bubble|GroupCall|Call|VideoCall)Message$/i;
+const CALL_NOTICE_RE = /^(cuộc gọi nhóm đã kết thúc|bạn bị nhỡ cuộc gọi|bạn đã nhỡ cuộc gọi)/i;
+
+function toNum(value) {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+function formatCallDurationVi(seconds) {
+  const total = Math.max(0, Math.round(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  if (h > 0) return `${h} giờ ${m} phút`;
+  if (m > 0) return sec ? `${m} phút ${sec} giây` : `${m} phút`;
+  return `${sec} giây`;
+}
+
+// Zalo call logs: "chat.recommended" with a call action (recommened.calltime / recommened.misscall), title
+// "sendBubbleMessage" / "sendGroupCallMessage", description "Cuộc gọi…", details in `params`. Returns
+// { video, missed, group, duration, text } (text is the Vietnamese line used for previews) or null.
+function describeCall(payload, params = {}, rawType = '') {
+  if (!payload || typeof payload !== 'object') return null;
+  const str = (v) => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
+  const title = str(payload.title);
+  const description = str(payload.description).trim();
+  const actionOnly = str(payload.action).toLowerCase();
+  const action = `${actionOnly} ${rawType}`.toLowerCase();
+  const isCall =
+    CALL_TITLES.test(title) ||
+    /call|misscall/.test(actionOnly) ||
+    /^(cuộc gọi|bạn bị nhỡ|bạn đã nhỡ)/i.test(description) ||
+    payload.callType !== undefined ||
+    params.callType !== undefined ||
+    params.calltype !== undefined;
+  if (!isCall) return null;
+  const group = /group/i.test(title) || /group/.test(action) || /nhóm/i.test(description) || Boolean(params.isGroupCall);
+  const flag = (v) => v === true || v === 1 || v === '1';
+  const video =
+    /video/i.test(`${title} ${description} ${action}`) ||
+    flag(params.isVideo) || flag(params.isVideoCall) || flag(params.video) ||
+    toNum(params.calltype) === 1 || toNum(params.callType) === 1 || toNum(payload.callType) === 1;
+  const duration = toNum(params.duration) ?? toNum(params.callDuration) ?? toNum(payload.duration);
+  const missed =
+    /miss/.test(action) || /nhỡ|missed|không trả lời|từ chối/i.test(description) || (duration !== null && duration <= 0);
+  let text;
+  if (description && !/^cuộc gọi( nhóm| video)?$/i.test(description) && !duration) {
+    // Zalo already wrote a full sentence ("Bạn bị nhỡ cuộc gọi nhóm với …")
+    text = description;
+  } else {
+    const label = `${missed ? 'Cuộc gọi nhỡ' : 'Cuộc gọi'}${video ? ' video' : missed ? '' : ' thoại'}${group ? ' nhóm' : ''}`;
+    text = duration && duration > 0 ? `${label} · ${formatCallDurationVi(duration)}` : label;
+  }
+  return { video: !!video, missed: !!missed, group: !!group, duration: duration && duration > 0 ? duration : 0, text };
+}
+
+function callFromNotice(text) {
+  const t = String(text || '').trim();
+  if (!CALL_NOTICE_RE.test(t)) return null;
+  return { video: /video/i.test(t), missed: /nhỡ/i.test(t), group: /nhóm/i.test(t), duration: 0, text: t };
+}
+
 function parseObjectPayload(obj, rawMsgType = '') {
   if (!obj || typeof obj !== 'object') return null;
   const params = safeJsonParse(obj.params) || (typeof obj.params === 'object' ? obj.params : null);
@@ -59,6 +121,9 @@ function parseObjectPayload(obj, rawMsgType = '') {
   const desc = String(obj.description || '');
   const mt = String(obj.type || rawMsgType || '').toLowerCase();
   const checksum = String(params?.checksum || obj.checksum || '');
+
+  const call = describeCall(obj, params || {}, rawMsgType);
+  if (call) return { msgType: 'call', mediaUrl: '', content: call.text, checksum: '', call };
 
   if (href || thumb) {
     const looksLikeFile =
@@ -100,6 +165,7 @@ function parseSyncedMessage(m) {
   let content = typeof m.content === 'string' ? m.content : '';
   let mediaUrl = '';
   let checksum = '';
+  let call = null;
 
   const attachs = Array.isArray(m.meta?.attachs) ? m.meta.attachs : Array.isArray(m.meta?.attachments) ? m.meta.attachments : [];
   if (attachs.length > 0) {
@@ -108,6 +174,7 @@ function parseSyncedMessage(m) {
       msgType = parsedAtt.msgType;
       mediaUrl = parsedAtt.mediaUrl;
       checksum = parsedAtt.checksum || '';
+      call = parsedAtt.call || null;
       if (!content || safeJsonParse(content)) {
         content = parsedAtt.content;
       }
@@ -121,21 +188,25 @@ function parseSyncedMessage(m) {
       msgType = parsedObj.msgType;
       if (!mediaUrl) mediaUrl = parsedObj.mediaUrl;
       if (!checksum) checksum = parsedObj.checksum || '';
+      if (parsedObj.call) call = parsedObj.call;
       content = parsedObj.content;
     } else if (jsonContent.msg || jsonContent.text) {
       content = String(jsonContent.msg || jsonContent.text);
-    } else if (jsonContent.callType !== undefined || jsonContent.duration !== undefined) {
-      content = `[Cuộc gọi${jsonContent.duration ? ` • ${jsonContent.duration}s` : ''}]`;
     } else {
       content = String(jsonContent.title || jsonContent.description || '[Tin nhắn đa phương tiện]');
     }
+  }
+
+  if (!call && msgType === 'text') {
+    call = callFromNotice(content);
+    if (call) msgType = 'call';
   }
 
   if (!content && !mediaUrl) {
     content = '[Tin nhắn đa phương tiện]';
   }
 
-  return { msgType, content, mediaUrl, checksum };
+  return { msgType, content, mediaUrl, checksum, call };
 }
 
 // A live sticker arrives as { id, catId, type }. Store it in the same "[^catId,id^]" form the phone
@@ -166,6 +237,130 @@ function reactionItems(reaction, ownId) {
     .filter((it) => it.msg_id && it.msg_id !== '0' && it.sender_id);
 }
 
+// The fields Zalo needs back to quote a message or report it seen (kept per message as `raw_meta`).
+function zaloMeta(data) {
+  const meta = {
+    uidFrom: String(data.uidFrom ?? ''),
+    idTo: String(data.idTo ?? ''),
+    ts: String(data.ts ?? ''),
+    ttl: Number(data.ttl || 0),
+    st: Number(data.st || 0),
+    at: Number(data.at || 0),
+    cmd: Number(data.cmd || 0),
+    propertyExt: data.propertyExt ?? null,
+  };
+  // A quote of a photo or file sends the original object back.
+  if (data.content && typeof data.content === 'object') meta.content = data.content;
+  return meta;
+}
+
+function cleanId(v) {
+  const s = v === undefined || v === null ? '' : String(v);
+  return s && s !== '0' ? s : '';
+}
+
+// Mention ranges that fit inside `content` (UTF-16 positions, as Zalo counts), sorted, not overlapping.
+function normalizeMentions(raw, content) {
+  if (!Array.isArray(raw) || !content) return [];
+  const out = [];
+  for (const m of raw) {
+    if (!m || typeof m !== 'object') continue;
+    const pos = Number(m.pos);
+    const len = Number(m.len);
+    if (!Number.isInteger(pos) || !Number.isInteger(len) || pos < 0 || len <= 0 || pos + len > content.length) continue;
+    out.push({ uid: String(m.uid ?? ''), pos, len });
+  }
+  out.sort((a, b) => a.pos - b.pos);
+  return out.filter((m, i) => i === 0 || m.pos >= out[i - 1].pos + out[i - 1].len);
+}
+
+// Where each picked "@Name" sits in the final text. Scans left to right so a repeated name or a name that is
+// the start of a longer one ("@Anh" / "@Anh Tuấn") lands on the right occurrence; longer names win at a spot.
+function buildMentions(text, picks) {
+  const msg = String(text || '');
+  const people = (Array.isArray(picks) ? picks : [])
+    .filter((p) => p && p.uid && p.name)
+    .map((p) => ({ uid: String(p.uid), token: `@${p.name}` }))
+    .sort((a, b) => b.token.length - a.token.length);
+  if (people.length === 0) return [];
+  const out = [];
+  let i = 0;
+  while (i < msg.length) {
+    if (msg[i] === '@') {
+      const hit = people.find((p) => msg.startsWith(p.token, i));
+      if (hit) {
+        out.push({ pos: i, uid: hit.uid, len: hit.token.length });
+        i += hit.token.length;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+function quoteFromData(q) {
+  if (!q || typeof q !== 'object') return null;
+  let text = typeof q.msg === 'string' ? q.msg : '';
+  if (!text && q.attach) {
+    const att = safeJsonParse(q.attach);
+    text = att ? String(att.title || att.description || '') : '';
+  }
+  return {
+    msg_id: cleanId(q.globalMsgId),
+    cli_msg_id: cleanId(q.cliMsgId),
+    sender_id: String(q.ownerId || ''),
+    sender_name: String(q.fromD || ''),
+    text: text || (q.attach ? '[Tệp/ảnh]' : ''),
+  };
+}
+
+// A recall arrives as an `undo` event, or as a message of type chat.undo / chat.delete naming what was removed.
+function undoItems(undo) {
+  const c = undo?.data?.content || {};
+  const item = { msg_id: cleanId(c.globalMsgId), cli_msg_id: cleanId(c.cliMsgId) };
+  return item.msg_id || item.cli_msg_id ? [item] : [];
+}
+
+function recallItemsFromContent(msgType, content) {
+  const type = String(msgType || '');
+  if (type !== 'chat.undo' && type !== 'chat.delete') return null;
+  let parsed = content;
+  if (typeof content === 'string') parsed = safeJsonParse(content);
+  const list = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' ? [parsed] : [];
+  return list
+    .map((e) => ({
+      msg_id: cleanId(e?.globalDelMsgId ?? e?.globalMsgId),
+      cli_msg_id: cleanId(e?.clientDelMsgId ?? e?.cliMsgId),
+    }))
+    .filter((it) => it.msg_id || it.cli_msg_id);
+}
+
+// Delivered / seen events → one receipt per reader. In a group zca-js flags the whole event isSelf as soon as we
+// are among the readers, so only our own uid is dropped, never the event.
+function receiptItems(events, kind, ownId, nameOf = () => '') {
+  const out = [];
+  for (const ev of Array.isArray(events) ? events : []) {
+    const data = ev?.data || {};
+    const threadId = String(ev?.threadId || data.groupId || data.idTo || '');
+    const msgIds = [cleanId(data.msgId), cleanId(data.realMsgId)].filter(Boolean);
+    if (!threadId || msgIds.length === 0) continue;
+    const isGroup = ev?.type === ThreadType.Group;
+    if (isGroup) {
+      const seen = (data.seenUids || []).map(String);
+      const delivered = kind === 'seen' ? [] : (data.deliveredUids || []).map(String);
+      for (const uid of new Set([...seen, ...delivered])) {
+        if (!uid || uid === String(ownId)) continue;
+        out.push({ thread_id: threadId, uid, name: nameOf(threadId, uid), kind: seen.includes(uid) ? 'seen' : kind, msg_ids: msgIds });
+      }
+    } else {
+      const seenNow = kind === 'seen' || Number(data.seen || 0) > 0 || (data.seenUids || []).length > 0;
+      out.push({ thread_id: threadId, uid: threadId, name: '', kind: seenNow ? 'seen' : 'delivered', msg_ids: msgIds });
+    }
+  }
+  return out;
+}
+
 function parseIncomingMessage(msg) {
   const data = msg?.data || {};
   const isGroup = msg?.type === ThreadType.Group;
@@ -178,6 +373,7 @@ function parseIncomingMessage(msg) {
   let content = '';
   let mediaUrl = '';
   let checksum = '';
+  let call = null;
 
   if (typeof data.content === 'string') {
     const parsed = safeJsonParse(data.content);
@@ -187,8 +383,11 @@ function parseIncomingMessage(msg) {
       content = objRes.content;
       mediaUrl = objRes.mediaUrl;
       checksum = objRes.checksum || '';
+      call = objRes.call || null;
     } else {
       content = data.content;
+      call = callFromNotice(content);
+      if (call) msgType = 'call';
     }
   } else if (data.content && typeof data.content === 'object' && stickerToken(data.content)) {
     msgType = 'sticker';
@@ -200,6 +399,7 @@ function parseIncomingMessage(msg) {
       content = objRes.content;
       mediaUrl = objRes.mediaUrl;
       checksum = objRes.checksum || '';
+      call = objRes.call || null;
     } else {
       msgType = 'other';
       content = String(data.content.title || data.content.description || '');
@@ -219,6 +419,39 @@ function parseIncomingMessage(msg) {
     media_url: mediaUrl,
     media_checksum: checksum,
     created_at: formatTs(data.ts),
+    cli_msg_id: cleanId(data.cliMsgId),
+    zalo_msg_type: String(data.msgType || ''),
+    raw_meta: JSON.stringify(zaloMeta(data)),
+    mentions_json: (() => {
+      const m = msgType === 'text' ? normalizeMentions(data.mentions, content) : [];
+      return m.length ? JSON.stringify(m) : '';
+    })(),
+    quote_json: (() => {
+      const q = quoteFromData(data.quote);
+      return q ? JSON.stringify(q) : '';
+    })(),
+    call_json: call ? JSON.stringify({ video: call.video, missed: call.missed, group: call.group, duration: call.duration }) : '',
+  };
+}
+
+// The Zalo fields a phone-synced message keeps (enough to reply to or react on it; not to report it seen).
+function syncedMeta(m) {
+  return { cli_msg_id: cleanId(m?.cliMsgId), zalo_msg_type: String(m?.msgType || '') };
+}
+
+// zca-js `quote` for a stored message (from GET /messages/{id}/zalo-ref); null when Zalo could not find it.
+function buildQuote(ref) {
+  if (!ref || !ref.cli_msg_id || !ref.msg_id) return null;
+  const meta = ref.raw_meta && typeof ref.raw_meta === 'object' ? ref.raw_meta : {};
+  return {
+    content: meta.content !== undefined ? meta.content : String(ref.content || ''),
+    msgType: String(ref.zalo_msg_type || 'webchat'),
+    propertyExt: meta.propertyExt ?? undefined,
+    uidFrom: String(meta.uidFrom || ref.sender_id || ''),
+    msgId: String(ref.msg_id),
+    cliMsgId: String(ref.cli_msg_id),
+    ts: String(meta.ts || ''),
+    ttl: Number(meta.ttl || 0),
   };
 }
 
@@ -389,12 +622,72 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
       }
     });
 
+    const applyRecalls = async (items) => {
+      if (!items || items.length === 0) return;
+      const res = await backendRequest('POST', '/api/v1/zalo/messages/recalls', items);
+      for (const threadId of res?.threads || []) {
+        sendToRenderer('zalo-message-received', { recall: true, conversation: { thread_id: threadId } });
+      }
+    };
+
+    listener.on('undo', async (undo) => {
+      if (!isCurrent()) return;
+      try {
+        await applyRecalls(undoItems(undo));
+      } catch (e) {
+        log(`Undo error: ${e.message}`);
+      }
+    });
+
+    // Zalo does not document these events: keep a few raw samples in the log to check the parsing.
+    let receiptSamples = 0;
+    const saveReceipts = async (events, kind) => {
+      if (receiptSamples < 5) {
+        receiptSamples += 1;
+        try {
+          log(`Zalo ${kind} sample: ${JSON.stringify(events).slice(0, 600)}`);
+        } catch {}
+      }
+      const ownId = String(connectedApi.getOwnId?.() || state.uid || '');
+      const items = receiptItems(events, kind, ownId, memberName);
+      if (items.length === 0) return;
+      const res = await backendRequest('POST', '/api/v1/zalo/receipts', items);
+      if (Number(res?.changed || 0) > 0) {
+        for (const threadId of new Set(items.map((it) => it.thread_id))) {
+          sendToRenderer('zalo-message-received', { receipt: true, conversation: { thread_id: threadId } });
+        }
+      }
+    };
+
+    listener.on('seen_messages', async (events) => {
+      if (!isCurrent()) return;
+      try {
+        await saveReceipts(events, 'seen');
+      } catch (e) {
+        log(`Seen error: ${e.message}`);
+      }
+    });
+
+    listener.on('delivered_messages', async (events) => {
+      if (!isCurrent()) return;
+      try {
+        await saveReceipts(events, 'delivered');
+      } catch (e) {
+        log(`Delivered error: ${e.message}`);
+      }
+    });
+
     listener.on('old_messages', async (messages) => {
       if (!isCurrent()) return;
       if (!Array.isArray(messages) || messages.length === 0) return;
       let anyNew = false;
       for (const msg of messages) {
         try {
+          const recalls = recallItemsFromContent(msg?.data?.msgType, msg?.data?.content);
+          if (recalls) {
+            await applyRecalls(recalls);
+            continue;
+          }
           const parsed = parseIncomingMessage(msg);
           if (!parsed.thread_id) continue;
           parsed.is_history = true;
@@ -413,6 +706,11 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     listener.on('message', async (msg) => {
       if (!isCurrent()) return;
       try {
+        const recalls = recallItemsFromContent(msg?.data?.msgType, msg?.data?.content);
+        if (recalls) {
+          await applyRecalls(recalls);
+          return;
+        }
         const parsed = parseIncomingMessage(msg);
         if (!parsed.thread_id) return;
         const endpoint = msg.isSelf ? '/api/v1/zalo/messages/outgoing' : '/api/v1/zalo/messages/incoming';
@@ -603,6 +901,7 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
       });
 
       const batch = [];
+      const recalls = [];
       const userThreadsToResolve = new Set();
       for (const conv of res?.conversations || []) {
         const tid = String(conv?.threadId || '');
@@ -613,8 +912,17 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
           const msgId = m.msgId && m.msgId !== '0' ? String(m.msgId) : String(m.cliMsgId || '');
           const uidFrom = String(m.uidFrom || '');
           const isSelf = !!ownId && uidFrom === ownId;
+          const recalled = recallItemsFromContent(m.msgType, m.content);
+          if (recalled) {
+            recalls.push(...recalled);
+            continue;
+          }
           const parsed = parseSyncedMessage(m);
           batch.push({
+            ...syncedMeta(m),
+            call_json: parsed.call
+              ? JSON.stringify({ video: parsed.call.video, missed: parsed.call.missed, group: parsed.call.group, duration: parsed.call.duration })
+              : '',
             thread_id: tid,
             msg_id: msgId || undefined,
             thread_type: tType,
@@ -635,6 +943,10 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
         const chunk = batch.slice(i, i + 250);
         const r = await backendRequest('POST', '/api/v1/zalo/messages/batch', chunk);
         inserted += Number(r?.inserted || 0);
+      }
+      // Recalls only after every original message from this sync has a row.
+      if (recalls.length > 0) {
+        await backendRequest('POST', '/api/v1/zalo/messages/recalls', recalls).catch((e) => log(`Sync recalls: ${e.message}`));
       }
 
       // Resolve display names & avatars for non-friend user threads
@@ -699,7 +1011,19 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
           content = String(data.content.title || data.content.description || '');
         }
       }
+      if (recallItemsFromContent(data.msgType, data.content)) continue;
+      const live = parseIncomingMessage({ type: ThreadType.Group, threadId: String(groupId), data });
+      if (live.msg_type === 'call') {
+        msgType = 'call';
+        content = live.content;
+      }
       batch.push({
+        cli_msg_id: live.cli_msg_id,
+        zalo_msg_type: live.zalo_msg_type,
+        raw_meta: live.raw_meta,
+        mentions_json: live.mentions_json,
+        quote_json: live.quote_json,
+        call_json: live.call_json,
         thread_id: String(groupId),
         msg_id: msgId || undefined,
         thread_type: 'group',
@@ -826,13 +1150,28 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     return getState();
   }
 
-  async function sendMessage({ threadId, threadType = 'user', text, bookingNo = '', displayName = '', phone = '' }) {
+  async function sendMessage({
+    threadId, threadType = 'user', text, bookingNo = '', displayName = '', phone = '', quoteMessageId = null, mentions = [],
+  }) {
     if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
     const cleanText = String(text || '').trim();
     if (!cleanText) throw new Error('Nội dung tin nhắn trống');
 
     const zType = threadType === 'group' ? ThreadType.Group : ThreadType.User;
-    const res = await api.sendMessage(cleanText, String(threadId), zType);
+    let quote = null;
+    let quoteRecord = null;
+    if (quoteMessageId) {
+      const ref = await messageRef(quoteMessageId);
+      quote = buildQuote(ref);
+      if (!quote) throw new Error('Không trả lời được tin này trên Zalo (thiếu mã tin). Hãy đồng bộ lại rồi thử lại.');
+      quoteRecord = { msg_id: ref.msg_id, cli_msg_id: ref.cli_msg_id, sender_id: ref.sender_id, sender_name: ref.sender_name, text: ref.content };
+    }
+    // Positions are taken on the final (trimmed) text; Zalo only accepts mentions in groups.
+    const ranges = threadType === 'group' ? buildMentions(cleanText, mentions) : [];
+    const payload = quote || ranges.length
+      ? { msg: cleanText, ...(quote ? { quote } : {}), ...(ranges.length ? { mentions: ranges } : {}) }
+      : cleanText;
+    const res = await api.sendMessage(payload, String(threadId), zType);
     const msgId = res?.message?.msgId ? String(res.message.msgId) : `local_${Date.now()}`;
 
     const recorded = await backendRequest('POST', '/api/v1/zalo/messages/outgoing', {
@@ -845,9 +1184,136 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
       content: cleanText,
       booking_no: bookingNo || '',
       status: 'sent',
+      quote_json: quoteRecord ? JSON.stringify(quoteRecord) : '',
+      mentions_json: ranges.length ? JSON.stringify(ranges.map(({ uid, pos, len }) => ({ uid, pos, len }))) : '',
     });
     sendToRenderer('zalo-message-received', recorded);
     return recorded;
+  }
+
+  async function messageRef(messageId) {
+    const ref = await backendRequest('GET', `/api/v1/zalo/messages/${Number(messageId)}/zalo-ref`);
+    if (!ref || !ref.msg_id) throw new Error('Không tìm thấy tin nhắn');
+    return ref;
+  }
+
+  const zType = (t) => (t === 'group' ? ThreadType.Group : ThreadType.User);
+
+  // Our own reaction; an empty icon takes it back. Saved right away; the listener's echo repeats it harmlessly.
+  async function react({ messageId, icon = '' }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const ref = await messageRef(messageId);
+    if (!ref.cli_msg_id) throw new Error('Tin này không thả cảm xúc được trên Zalo (thiếu mã tin).');
+    await api.addReaction(String(icon || ''), {
+      data: { msgId: String(ref.msg_id), cliMsgId: String(ref.cli_msg_id) },
+      threadId: String(ref.thread_id),
+      type: zType(ref.thread_type),
+    });
+    const ownId = String(api.getOwnId?.() || state.uid || '');
+    await backendRequest('POST', '/api/v1/zalo/reactions', [
+      { msg_id: String(ref.msg_id), thread_id: String(ref.thread_id), sender_id: ownId, icon: String(icon || ''), created_at: formatTs(Date.now()) },
+    ]);
+    sendToRenderer('zalo-message-received', { reaction: true, conversation: { thread_id: ref.thread_id } });
+    return { ok: true };
+  }
+
+  async function recall({ messageId }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const ref = await messageRef(messageId);
+    if (ref.direction !== 'out') throw new Error('Chỉ thu hồi được tin do mình gửi.');
+    if (!ref.cli_msg_id) throw new Error('Tin này không thu hồi được trên Zalo (thiếu mã tin).');
+    await api.undo({ msgId: String(ref.msg_id), cliMsgId: String(ref.cli_msg_id) }, String(ref.thread_id), zType(ref.thread_type));
+    await backendRequest('POST', `/api/v1/zalo/messages/${Number(messageId)}/recalled`);
+    sendToRenderer('zalo-message-received', { recall: true, conversation: { thread_id: ref.thread_id } });
+    return { ok: true };
+  }
+
+  // Text only (zca-js forwardMessage); one call per thread type. Each delivered copy is recorded as our message.
+  async function forward({ messageId, targets = [] }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const ref = await messageRef(messageId);
+    if (ref.msg_type !== 'text' || !String(ref.content || '').trim()) throw new Error('Chỉ chuyển tiếp được tin văn bản.');
+    const results = [];
+    for (const type of ['user', 'group']) {
+      const group = targets.filter((t) => (t.threadType === 'group' ? 'group' : 'user') === type);
+      if (group.length === 0) continue;
+      const ids = group.map((t) => String(t.threadId));
+      let res;
+      try {
+        res = await api.forwardMessage({ message: String(ref.content) }, ids, zType(type));
+      } catch (e) {
+        for (const id of ids) results.push({ threadId: id, ok: false, error: e.message });
+        continue;
+      }
+      for (const ok of res?.success || []) {
+        const target = group.find((t) => String(t.threadId) === String(ok.clientId)) || {};
+        await backendRequest('POST', '/api/v1/zalo/messages/outgoing', {
+          thread_id: String(ok.clientId), msg_id: String(ok.msgId), thread_type: type, display_name: target.displayName || '',
+          msg_type: 'text', content: String(ref.content), status: 'sent',
+        }).catch(() => {});
+        results.push({ threadId: String(ok.clientId), ok: true });
+        sendToRenderer('zalo-message-received', { conversation: { thread_id: String(ok.clientId) } });
+      }
+      for (const bad of res?.fail || []) results.push({ threadId: String(bad.clientId), ok: false, error: String(bad.error_code || '') });
+    }
+    return results;
+  }
+
+  // Tell Zalo we read a chat up to its newest incoming message (what Zalo Web does when a chat is opened).
+  async function sendSeen({ threadId }) {
+    if (!api || !threadId) return { sent: false };
+    const target = await backendRequest('GET', `/api/v1/zalo/conversations/${encodeURIComponent(String(threadId))}/seen-target`);
+    if (!target || !target.msg_id) return { sent: false };
+    const m = target.raw_meta || {};
+    await api.sendSeenEvent(
+      {
+        msgId: String(target.msg_id),
+        cliMsgId: String(target.cli_msg_id),
+        uidFrom: String(m.uidFrom || ''),
+        idTo: String(m.idTo || threadId),
+        msgType: String(target.zalo_msg_type || 'webchat'),
+        st: Number(m.st || 0),
+        at: Number(m.at || 0),
+        cmd: Number(m.cmd || 0),
+        ts: String(m.ts || ''),
+      },
+      zType(target.thread_type)
+    );
+    return { sent: true, msgId: String(target.msg_id) };
+  }
+
+  // Members of a group (for @mentions and the "seen by" names), cached for 10 minutes.
+  const memberCache = new Map();
+  function memberName(threadId, uid) {
+    const hit = memberCache.get(String(threadId));
+    const m = hit?.members.find((x) => x.uid === String(uid));
+    return m ? m.name : '';
+  }
+  async function getGroupMembers({ groupId, refresh = false } = {}) {
+    if (!api || !groupId) return [];
+    const key = String(groupId);
+    const hit = memberCache.get(key);
+    if (hit && !refresh && Date.now() - hit.at < 10 * 60 * 1000) return hit.members;
+    const info = await api.getGroupInfo(key);
+    const g = info?.gridInfoMap?.[key] || {};
+    let members = (g.currentMems || []).map((m) => ({ uid: String(m.id), name: String(m.dName || m.zaloName || ''), avatar: String(m.avatar || '') }));
+    const known = new Set(members.map((m) => m.uid));
+    const missing = [...(g.memVerList || []).map((v) => String(v).replace(/_\d+$/, '')), ...(g.memberIds || []).map(String)]
+      .filter((uid, i, all) => uid && !known.has(uid) && all.indexOf(uid) === i);
+    for (let i = 0; i < missing.length; i += 50) {
+      try {
+        const res = await api.getGroupMembersInfo(missing.slice(i, i + 50));
+        for (const [uid, p] of Object.entries(res?.profiles || {})) {
+          members.push({ uid: String(uid).replace(/_\d+$/, ''), name: String(p?.displayName || p?.zaloName || ''), avatar: String(p?.avatar || '') });
+        }
+      } catch (e) {
+        log(`getGroupMembersInfo warning: ${e.message}`);
+      }
+    }
+    const ownId = String(api.getOwnId?.() || state.uid || '');
+    members = members.filter((m) => m.uid && m.name && m.uid !== ownId).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+    memberCache.set(key, { at: Date.now(), members });
+    return members;
   }
 
   const IMAGE_EXT = /\.(jpe?g|png|webp)$/i;
@@ -974,8 +1440,19 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     syncContacts,
     syncMessagesFromPhone,
     fetchGroupHistory,
+    react,
+    recall,
+    forward,
+    sendSeen,
+    getGroupMembers,
     stop: stopListener,
   };
 }
 
-module.exports = { createZaloBridge, _test: { parseObjectPayload, parseSyncedMessage, parseIncomingMessage } };
+module.exports = {
+  createZaloBridge,
+  _test: {
+    parseObjectPayload, parseSyncedMessage, parseIncomingMessage, describeCall, normalizeMentions, buildMentions,
+    quoteFromData, undoItems, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta,
+  },
+};

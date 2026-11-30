@@ -104,6 +104,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   zaloSyncContacts: () => ipcRenderer.invoke('zalo-sync-contacts'),
   zaloSyncMessages: (opts) => ipcRenderer.invoke('zalo-sync-messages', opts),
   zaloFetchGroupHistory: (groupId) => ipcRenderer.invoke('zalo-fetch-group-history', groupId),
+  zaloReact: (payload) => ipcRenderer.invoke('zalo-react', payload),
+  zaloRecall: (payload) => ipcRenderer.invoke('zalo-recall', payload),
+  zaloForward: (payload) => ipcRenderer.invoke('zalo-forward', payload),
+  zaloSendSeen: (payload) => ipcRenderer.invoke('zalo-send-seen', payload),
+  zaloGroupMembers: (payload) => ipcRenderer.invoke('zalo-group-members', payload),
   onZaloSyncProgress: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, data) => callback(data);

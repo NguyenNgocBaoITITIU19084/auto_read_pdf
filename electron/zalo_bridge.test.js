@@ -25,3 +25,111 @@ test('synced and incoming messages pass the checksum on', () => {
   const incoming = _test.parseIncomingMessage({ threadId: 't1', data: { msgId: '1', msgType: 'share.file', content: fileObj, ts: '1700000000000' } });
   assert.equal(incoming.media_checksum, '018acc46d329d68ea78909ec8c3ae2c6');
 });
+
+// --- calls --------------------------------------------------------------------------------------------------
+
+test('call log with duration becomes a call message', () => {
+  const r = _test.parseObjectPayload(
+    { title: 'sendBubbleMessage', description: 'Cuộc gọi thoại', action: 'recommened.calltime', params: JSON.stringify({ duration: 125, calltype: 0 }) },
+    'chat.recommended'
+  );
+  assert.equal(r.msgType, 'call');
+  assert.deepEqual({ ...r.call, text: undefined }, { video: false, missed: false, group: false, duration: 125, text: undefined });
+  assert.equal(r.content, 'Cuộc gọi thoại · 2 phút 5 giây');
+});
+
+test('missed video call', () => {
+  const c = _test.describeCall({ action: 'recommened.misscall', title: 'sendVideoCallMessage' }, {}, 'chat.recommended');
+  assert.equal(c.missed, true);
+  assert.equal(c.video, true);
+  assert.equal(c.text, 'Cuộc gọi nhỡ video');
+});
+
+test('a call with a thumbnail is still a call, not a photo', () => {
+  const r = _test.parseObjectPayload({ title: 'sendGroupCallMessage', thumb: 'https://x/a.jpg', params: { duration: 30 } }, 'chat.recommended');
+  assert.equal(r.msgType, 'call');
+  assert.equal(r.call.group, true);
+});
+
+test('a photo is not a call', () => {
+  assert.equal(_test.describeCall({ href: 'https://p/a.jpg', title: 'x.jpg' }, {}, 'chat.photo'), null);
+});
+
+test('synced call log and group call notice', () => {
+  const synced = _test.parseSyncedMessage({ msgType: 'chat.recommended', content: JSON.stringify({ action: 'recommened.calltime', params: JSON.stringify({ duration: 60 }) }) });
+  assert.equal(synced.msgType, 'call');
+  assert.equal(synced.content, 'Cuộc gọi thoại · 1 phút');
+  const notice = _test.parseSyncedMessage({ msgType: 'webchat', content: 'Bạn bị nhỡ cuộc gọi nhóm với An' });
+  assert.equal(notice.msgType, 'call');
+  assert.equal(notice.call.missed, true);
+  assert.equal(notice.call.group, true);
+});
+
+test('live call message carries call_json', () => {
+  const r = _test.parseIncomingMessage({ threadId: 't', data: { msgId: '9', msgType: 'chat.recommended', content: { action: 'recommened.misscall', title: 'sendBubbleMessage' } } });
+  assert.equal(r.msg_type, 'call');
+  assert.equal(JSON.parse(r.call_json).missed, true);
+});
+
+// --- refs, mentions, quotes ---------------------------------------------------------------------------------
+
+test('incoming message keeps Zalo ids, mentions and quote', () => {
+  const r = _test.parseIncomingMessage({
+    threadId: 'g1', type: 1,
+    data: {
+      msgId: '100', cliMsgId: '200', msgType: 'webchat', uidFrom: 'u1', idTo: 'g1', ts: '1700000000000', cmd: 521, st: 3, at: 0, ttl: 0,
+      content: '@An ơi xem', mentions: [{ uid: 'u2', pos: 0, len: 3, type: 0 }, { uid: 'bad', pos: 50, len: 3 }],
+      quote: { ownerId: 'u3', cliMsgId: 11, globalMsgId: 22, msg: 'booking?', fromD: 'Bình', attach: '' },
+    },
+  });
+  assert.equal(r.cli_msg_id, '200');
+  assert.equal(r.zalo_msg_type, 'webchat');
+  assert.equal(JSON.parse(r.raw_meta).cmd, 521);
+  assert.deepEqual(JSON.parse(r.mentions_json), [{ uid: 'u2', pos: 0, len: 3 }]);
+  assert.deepEqual(JSON.parse(r.quote_json), { msg_id: '22', cli_msg_id: '11', sender_id: 'u3', sender_name: 'Bình', text: 'booking?' });
+  assert.equal(r.call_json, '');
+});
+
+test('buildMentions handles repeats and prefixes', () => {
+  const text = '@Anh Tuấn và @Anh, @Anh nhé @Tất cả';
+  const m = _test.buildMentions(text, [
+    { uid: 'a', name: 'Anh' }, { uid: 'at', name: 'Anh Tuấn' }, { uid: '-1', name: 'Tất cả' },
+  ]);
+  assert.deepEqual(m.map((x) => [x.uid, text.slice(x.pos, x.pos + x.len)]), [
+    ['at', '@Anh Tuấn'], ['a', '@Anh'], ['a', '@Anh'], ['-1', '@Tất cả'],
+  ]);
+});
+
+test('buildMentions counts UTF-16 units after emoji', () => {
+  const text = '😀 @An';
+  const [m] = _test.buildMentions(text, [{ uid: 'x', name: 'An' }]);
+  assert.equal(text.slice(m.pos, m.pos + m.len), '@An');
+});
+
+test('buildQuote from a stored message', () => {
+  const q = _test.buildQuote({ msg_id: '1', cli_msg_id: '2', zalo_msg_type: 'webchat', content: 'hi', sender_id: 's', raw_meta: { uidFrom: 'u', ts: '9', ttl: 0 } });
+  assert.deepEqual(q, { content: 'hi', msgType: 'webchat', propertyExt: undefined, uidFrom: 'u', msgId: '1', cliMsgId: '2', ts: '9', ttl: 0 });
+  assert.equal(_test.buildQuote({ msg_id: '1', cli_msg_id: '' }), null);
+});
+
+// --- recalls and receipts -----------------------------------------------------------------------------------
+
+test('undo event and chat.delete give recall items', () => {
+  assert.deepEqual(_test.undoItems({ data: { content: { globalMsgId: 5, cliMsgId: 6 } } }), [{ msg_id: '5', cli_msg_id: '6' }]);
+  assert.deepEqual(_test.undoItems({ data: { content: { globalMsgId: 0, cliMsgId: 0 } } }), []);
+  assert.deepEqual(
+    _test.recallItemsFromContent('chat.delete', JSON.stringify([{ globalDelMsgId: '7', clientDelMsgId: '8' }])),
+    [{ msg_id: '7', cli_msg_id: '8' }]
+  );
+  assert.equal(_test.recallItemsFromContent('webchat', 'x'), null);
+});
+
+test('receipt items for user and group events', () => {
+  const user = _test.receiptItems([{ type: 0, threadId: 'd1', data: { msgId: '5', realMsgId: '0' } }], 'seen', 'me');
+  assert.deepEqual(user, [{ thread_id: 'd1', uid: 'd1', name: '', kind: 'seen', msg_ids: ['5'] }]);
+  const group = _test.receiptItems(
+    [{ type: 1, threadId: 'g', isSelf: true, data: { msgId: '5', groupId: 'g', seenUids: ['me', 'a'], deliveredUids: ['b'] } }],
+    'delivered', 'me', (_t, uid) => (uid === 'a' ? 'An' : '')
+  );
+  assert.deepEqual(group.map((r) => [r.uid, r.kind, r.name]), [['a', 'seen', 'An'], ['b', 'delivered', '']]);
+});
