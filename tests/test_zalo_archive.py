@@ -789,12 +789,25 @@ def test_start_move_validates_target(tmp_path):
 
 def test_open_and_retry_routes(monkeypatch):
     opened = []
-    monkeypatch.setattr(za.subprocess, "Popen", lambda cmd: opened.append(cmd))
+    monkeypatch.setattr(za, "_open_path", lambda path: opened.append(path))
     assert client.post("/api/v1/zalo/archive/open").json()["root"] == str(za.archive_root())
     assert opened
     gone = add_msg(msg_id="g")
     za._set(gone["id"], status="failed", attempts=2)
     assert client.post("/api/v1/zalo/archive/retry").json() == {"queued": 1}
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
+def test_open_path_uses_the_platform_opener(monkeypatch, platform):
+    started, spawned = [], []
+    monkeypatch.setattr(za.sys, "platform", platform)
+    monkeypatch.setattr(za.os, "startfile", lambda p: started.append(p), raising=False)
+    monkeypatch.setattr(za.subprocess, "Popen", lambda cmd: spawned.append(cmd))
+    za._open_path(Path("/kho"))
+    if platform == "win32":
+        assert started == [str(Path("/kho"))] and spawned == []
+    else:
+        assert started == [] and spawned == [["open" if platform == "darwin" else "xdg-open", str(Path("/kho"))]]
 
 
 # ---- Task 5: move correctness and hardening ----------------------------------------------------
@@ -1234,7 +1247,7 @@ def test_open_root_does_not_recreate_an_offline_root(monkeypatch):
     root = za.archive_root()
     os.rename(root, root.with_name("gone"))
     opened = []
-    monkeypatch.setattr(za.subprocess, "Popen", lambda cmd: opened.append(cmd))
+    monkeypatch.setattr(za, "_open_path", lambda path: opened.append(path))
     res = client.post("/api/v1/zalo/archive/open")
     assert res.status_code == 500 and res.json()["detail"]
     assert opened == [] and not root.exists()
