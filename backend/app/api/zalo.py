@@ -65,6 +65,12 @@ class MessageIn(BaseModel):
     created_at: Optional[str] = None
     is_history: bool = False
     media_checksum: str = ""
+    cli_msg_id: str = ""
+    zalo_msg_type: str = ""
+    raw_meta: str = ""
+    quote_json: str = ""
+    mentions_json: str = ""
+    call_json: str = ""
 
 
 class OutgoingMessageIn(BaseModel):
@@ -80,6 +86,12 @@ class OutgoingMessageIn(BaseModel):
     status: str = "sent"
     is_history: bool = False
     media_checksum: str = ""
+    cli_msg_id: str = ""
+    zalo_msg_type: str = ""
+    raw_meta: str = ""
+    quote_json: str = ""
+    mentions_json: str = ""
+    call_json: str = ""
 
 
 class TemplateIn(BaseModel):
@@ -213,6 +225,12 @@ class BatchMessageItemIn(BaseModel):
     media_url: str = ""
     created_at: Optional[str] = None
     media_checksum: str = ""
+    cli_msg_id: str = ""
+    zalo_msg_type: str = ""
+    raw_meta: str = ""
+    quote_json: str = ""
+    mentions_json: str = ""
+    call_json: str = ""
 
 
 @router.post("/messages/batch")
@@ -238,6 +256,56 @@ class ReactionIn(BaseModel):
 @router.post("/reactions")
 def record_reactions(items: list[ReactionIn]):
     return {"changed": zalo_core.record_reactions([i.model_dump() for i in items])}
+
+
+class RecallIn(BaseModel):
+    msg_id: str = ""
+    cli_msg_id: str = ""
+
+
+@router.post("/messages/recalls")
+def record_recalls(items: list[RecallIn]):
+    return {"threads": sorted(zalo_core.mark_recalled([i.model_dump() for i in items]))}
+
+
+@router.post("/messages/{message_id}/recalled")
+def mark_message_recalled(message_id: int):
+    ref = zalo_core.message_ref(message_id)
+    if not ref:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tin nhắn")
+    zalo_core.mark_recalled([{"msg_id": ref["msg_id"], "cli_msg_id": ref["cli_msg_id"]}])
+    return {"ok": True, "thread_id": ref["thread_id"]}
+
+
+@router.get("/messages/{message_id}/zalo-ref")
+def get_message_ref(message_id: int):
+    ref = zalo_core.message_ref(message_id)
+    if not ref:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tin nhắn")
+    return ref
+
+
+class ReceiptIn(BaseModel):
+    thread_id: str
+    uid: str
+    name: str = ""
+    kind: str
+    msg_ids: list[str] = []
+
+
+@router.post("/receipts")
+def record_receipts(items: list[ReceiptIn]):
+    return {"changed": zalo_core.record_receipts([i.model_dump() for i in items])}
+
+
+@router.get("/conversations/{thread_id}/receipts")
+def get_receipts(thread_id: str):
+    return zalo_core.receipt_summary(thread_id)
+
+
+@router.get("/conversations/{thread_id}/seen-target")
+def get_seen_target(thread_id: str):
+    return zalo_core.seen_target(thread_id)
 
 
 @router.get("/drivers/link-candidates")

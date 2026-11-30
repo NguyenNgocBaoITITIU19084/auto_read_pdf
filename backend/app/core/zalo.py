@@ -2,6 +2,7 @@
 import logging
 import os
 import re
+import json
 import sqlite3
 from datetime import datetime
 from typing import Any, Optional
@@ -115,6 +116,9 @@ _REACTIONS_SQL = """
     );
 """
 
+# Columns a repeat of a message may fill when empty (see _fill_meta).
+_META_COLS = ("cli_msg_id", "zalo_msg_type", "raw_meta", "quote_json", "mentions_json", "call_json")
+
 _CONV_COLS = ("thread_id, thread_type, display_name, avatar, phone, driver_id, unread_count, needs_attention, "
               "last_message_preview, last_message_at, last_direction, updated_at, hidden, watch_booking")
 _MSG_COLS = ("id, msg_id, thread_id, direction, sender_id, sender_name, msg_type, content, media_url, booking_no, "
@@ -162,6 +166,25 @@ def create_zalo_tables(conn: sqlite3.Connection) -> None:
     if "media_checksum" not in _columns(conn, "zalo_messages"):
         # MD5 Zalo sends with a file message (params.checksum): matches Zalo PC's file\<md5> copies
         conn.execute("ALTER TABLE zalo_messages ADD COLUMN media_checksum TEXT NOT NULL DEFAULT '';")
+    # What Zalo needs back to reply, react, recall or mark seen, and what a message carries besides its text
+    # (mentions, the message it quotes, a call log). Filled once; a repeat of the message never overwrites them.
+    msg_cols = _columns(conn, "zalo_messages")
+    for col in _META_COLS + ("recalled_at",):
+        if col not in msg_cols:
+            conn.execute(f"ALTER TABLE zalo_messages ADD COLUMN {col} TEXT NOT NULL DEFAULT '';")
+    # Who has received / seen how far in each chat (the latest message each person reached).
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS zalo_receipts (
+            account_uid TEXT NOT NULL DEFAULT '',
+            thread_id TEXT NOT NULL,
+            uid TEXT NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            delivered_id INTEGER,
+            seen_id INTEGER,
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (account_uid, thread_id, uid)
+        );
+    """)
 
     # One row per message with a file: the booking read from it and where it stands (services/zalo_booking.py).
     conn.execute("""
@@ -717,14 +740,41 @@ def _upgrade_duplicate(conn: sqlite3.Connection, msg_id: str, item: dict[str, An
     ).rowcount > 0
 
 
+def _fill_meta(conn: sqlite3.Connection, msg_id: str, item: dict[str, Any]) -> bool:
+    """Empty Zalo fields take the ones the message arrives with again: a message sent from the app is stored
+    with only its msgId, and its echo from the listener brings cliMsgId, mentions and the quote. True when it did."""
+    sets, params = [], []
+    for col in _META_COLS:
+        value = str(item.get(col) or "")
+        if value:
+            sets.append(f"{col} = CASE WHEN {col} = '' THEN ? ELSE {col} END")
+            params.append(value)
+    if not msg_id or not sets:
+        return False
+    where = " OR ".join(f"{c} = ''" for c in _META_COLS if str(item.get(c) or ""))
+    return conn.execute(
+        f"UPDATE zalo_messages SET {', '.join(sets)} WHERE account_uid = ? AND msg_id = ? AND ({where});",
+        (*params, _active_uid(conn), msg_id),
+    ).rowcount > 0
+
+
 def _merge_duplicate(conn: sqlite3.Connection, msg_id: str, item: dict[str, Any]) -> bool:
     """Everything a repeat of a known message can add: a placeholder upgrade, a missing media link, a missing
-    checksum. True when the chat should redraw (placeholder upgraded or media filled); a checksum alone is silent."""
+    checksum or Zalo fields. True when the chat should redraw (placeholder upgraded or media filled); a checksum or
+    Zalo fields alone are silent."""
     upgraded = _upgrade_duplicate(conn, msg_id, item)
     filled = _fill_missing_media(conn, msg_id, str(item.get("msg_type") or ""), str(item.get("content") or ""),
                                  str(item.get("media_url") or ""))
     _fill_checksum(conn, msg_id, str(item.get("media_checksum") or ""))
+    _fill_meta(conn, msg_id, item)
     return upgraded or filled
+
+
+def _preview(msg_type: str, content: str) -> str:
+    text = (content or "").strip()
+    if text:
+        return text[:140]
+    return {"image": "[Hình ảnh]", "call": "[Cuộc gọi]"}.get(msg_type, "[Tệp đính kèm]")
 
 
 def record_message(
@@ -746,8 +796,16 @@ def record_message(
     created_at: Optional[str] = None,
     is_history: bool = False,
     media_checksum: str = "",
+    cli_msg_id: str = "",
+    zalo_msg_type: str = "",
+    raw_meta: str = "",
+    quote_json: str = "",
+    mentions_json: str = "",
+    call_json: str = "",
 ) -> dict[str, Any]:
     now = created_at or _now()
+    meta = {"cli_msg_id": cli_msg_id, "zalo_msg_type": zalo_msg_type, "raw_meta": raw_meta, "quote_json": quote_json,
+            "mentions_json": mentions_json, "call_json": call_json}
     with _conn() as conn:
         uid = _active_uid(conn)
         if msg_id:
@@ -756,7 +814,7 @@ def record_message(
                 if _merge_duplicate(conn, msg_id, {
                     "direction": direction, "sender_id": sender_id, "sender_name": sender_name, "msg_type": msg_type,
                     "content": content, "media_url": media_url, "created_at": created_at or "",
-                    "media_checksum": media_checksum, "status": status,
+                    "media_checksum": media_checksum, "status": status, **meta,
                 }):
                     dup = _rows(conn, "SELECT * FROM zalo_messages WHERE account_uid = ? AND msg_id = ?;", (uid, msg_id))
                     # Not a new message, but the open chat should redraw it (placeholder upgraded / image now visible).
@@ -769,10 +827,7 @@ def record_message(
         if driver_id is None and phone:
             driver_id = _match_driver_id(conn, phone)
 
-        preview = (content or "").strip()
-        if not preview:
-            preview = "[Hình ảnh]" if msg_type == "image" else "[Tệp đính kèm]"
-        preview = preview[:140]
+        preview = _preview(msg_type, content)
 
         mark_unread = (direction == "in") and (not is_history)
         # An outgoing message names its sender (us), not the chat: never rename an existing chat from it.
@@ -841,11 +896,12 @@ def record_message(
                 """
                 INSERT INTO zalo_messages
                     (account_uid, msg_id, thread_id, direction, sender_id, sender_name, msg_type, content, media_url,
-                     booking_no, status, created_at, media_checksum)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                     booking_no, status, created_at, media_checksum, cli_msg_id, zalo_msg_type, raw_meta, quote_json,
+                     mentions_json, call_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (uid, msg_id, thread_id, direction, sender_id, sender_name, msg_type, content, media_url, booking_no,
-                 status, now, media_checksum),
+                 status, now, media_checksum, *(meta[c] for c in _META_COLS)),
             )
             msg_row = _rows(conn, "SELECT * FROM zalo_messages WHERE id = ?;", (cur.lastrowid,))[0]
         except sqlite3.IntegrityError:
@@ -903,8 +959,9 @@ def record_messages_batch(items: list[dict[str, Any]]) -> int:
                 """
                 INSERT INTO zalo_messages
                     (account_uid, msg_id, thread_id, direction, sender_id, sender_name, msg_type, content, media_url,
-                     booking_no, status, created_at, media_checksum)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?);
+                     booking_no, status, created_at, media_checksum, cli_msg_id, zalo_msg_type, raw_meta, quote_json,
+                     mentions_json, call_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     uid,
@@ -919,11 +976,12 @@ def record_messages_batch(items: list[dict[str, Any]]) -> int:
                     "sent" if direction == "out" else "received",
                     created_at,
                     str(item.get("media_checksum") or ""),
+                    *(str(item.get(c) or "") for c in _META_COLS),
                 ),
             )
             inserted += 1
 
-            preview = content.strip() or ("[Hình ảnh]" if msg_type == "image" else "[Tin nhắn]")
+            preview = content.strip() or {"image": "[Hình ảnh]", "call": "[Cuộc gọi]"}.get(msg_type, "[Tin nhắn]")
             prev_rec = latest_by_thread.get(thread_id)
             if not prev_rec or created_at >= prev_rec[0]:
                 latest_by_thread[thread_id] = (created_at, preview[:140], direction, display_name, thread_type)
@@ -1047,6 +1105,185 @@ def list_messages(thread_id: str, limit: int = 50, before_id: Optional[int] = No
         rows.reverse()
         _attach_reactions(conn, rows)
         return rows
+
+
+def _ids_of(item: dict[str, Any], *keys: str) -> list[str]:
+    """Usable Zalo ids from an event item ('' and '0' mean none)."""
+    out = []
+    for k in keys:
+        v = item.get(k)
+        vals = v if isinstance(v, list) else [v]
+        for x in vals:
+            x = str(x or "").strip()
+            if x and x != "0" and x not in out:
+                out.append(x)
+    return out
+
+
+def mark_recalled(items: list[dict[str, Any]]) -> set[str]:
+    """Messages taken back on Zalo (by anyone). They keep their content and only get `recalled_at`; a recall seen
+    again changes nothing. Returns the threads that changed."""
+    now = _now()
+    threads: set[str] = set()
+    with _conn() as conn:
+        uid = _active_uid(conn)
+        for item in items:
+            msg_ids = _ids_of(item, "msg_id")
+            cli_ids = _ids_of(item, "cli_msg_id")
+            if not msg_ids and not cli_ids:
+                continue
+            conds, params = [], []
+            if msg_ids:
+                conds.append(f"msg_id IN ({','.join('?' * len(msg_ids))})")
+                params += msg_ids
+            if cli_ids:
+                conds.append(f"cli_msg_id IN ({','.join('?' * len(cli_ids))})")
+                params += cli_ids
+            where = f"account_uid = ? AND recalled_at = '' AND ({' OR '.join(conds)})"
+            for (tid,) in conn.execute(f"SELECT thread_id FROM zalo_messages WHERE {where};", (uid, *params)).fetchall():
+                threads.add(tid)
+            conn.execute(f"UPDATE zalo_messages SET recalled_at = ? WHERE {where};", (now, uid, *params))
+    return threads
+
+
+def _find_message(conn: sqlite3.Connection, uid: str, thread_id: str, ids: list[str]) -> Optional[tuple]:
+    """(id, created_at) of the message an event names by its msgId or cliMsgId."""
+    if not ids:
+        return None
+    marks = ",".join("?" * len(ids))
+    return conn.execute(
+        f"SELECT id, created_at FROM zalo_messages WHERE account_uid = ? AND thread_id = ? "
+        f"AND (msg_id IN ({marks}) OR cli_msg_id IN ({marks})) ORDER BY created_at DESC, id DESC LIMIT 1;",
+        (uid, thread_id, *ids, *ids),
+    ).fetchone()
+
+
+def _position(conn: sqlite3.Connection, row_id: Optional[int]) -> Optional[tuple]:
+    if not row_id:
+        return None
+    r = conn.execute("SELECT created_at, id FROM zalo_messages WHERE id = ?;", (row_id,)).fetchone()
+    return (r[0], r[1]) if r else None
+
+
+def record_receipts(items: list[dict[str, Any]]) -> int:
+    """Delivered / seen reports: each person's receipt only moves forward to a later message. Our own account is
+    never a reader. Returns how many receipts moved."""
+    now = _now()
+    changed = 0
+    with _conn() as conn:
+        uid = _active_uid(conn)
+        for item in items:
+            thread_id = str(item.get("thread_id") or "")
+            reader = str(item.get("uid") or "")
+            kind = str(item.get("kind") or "")
+            if not thread_id or not reader or reader == uid or kind not in ("delivered", "seen"):
+                continue
+            found = _find_message(conn, uid, thread_id, _ids_of(item, "msg_ids"))
+            if not found:
+                continue
+            target = (found[1], found[0])
+            cols = ["delivered_id", "seen_id"] if kind == "seen" else ["delivered_id"]
+            existing = conn.execute(
+                "SELECT delivered_id, seen_id FROM zalo_receipts WHERE account_uid = ? AND thread_id = ? AND uid = ?;",
+                (uid, thread_id, reader),
+            ).fetchone()
+            if not existing:
+                conn.execute("INSERT INTO zalo_receipts (account_uid, thread_id, uid, name, updated_at) VALUES (?, ?, ?, ?, ?);",
+                             (uid, thread_id, reader, str(item.get("name") or ""), now))
+                existing = (None, None)
+            moved = False
+            for col in cols:
+                current = _position(conn, existing[0] if col == "delivered_id" else existing[1])
+                if current is None or target > current:
+                    conn.execute(f"UPDATE zalo_receipts SET {col} = ?, updated_at = ? "
+                                 f"WHERE account_uid = ? AND thread_id = ? AND uid = ?;",
+                                 (found[0], now, uid, thread_id, reader))
+                    moved = True
+            if item.get("name"):
+                conn.execute("UPDATE zalo_receipts SET name = ? WHERE account_uid = ? AND thread_id = ? AND uid = ?;",
+                             (str(item["name"]), uid, thread_id, reader))
+            changed += 1 if moved else 0
+    return changed
+
+
+def receipt_summary(thread_id: str) -> dict[str, Any]:
+    """Where the last message we sent in a chat stands: 'sent', 'delivered' or 'seen' ('' when we sent none),
+    with the names of the people who saw it (groups)."""
+    with _conn() as conn:
+        uid = _active_uid(conn)
+        last = conn.execute(
+            "SELECT id, created_at FROM zalo_messages WHERE account_uid = ? AND thread_id = ? AND direction = 'out' "
+            "ORDER BY created_at DESC, id DESC LIMIT 1;",
+            (uid, thread_id),
+        ).fetchone()
+        if not last:
+            return {"last_out_id": None, "status": "", "seen_by": []}
+        mark = (last[1], last[0])
+        delivered = False
+        seen_by: list[str] = []
+        for reader, name, d_id, s_id in conn.execute(
+            "SELECT uid, name, delivered_id, seen_id FROM zalo_receipts WHERE account_uid = ? AND thread_id = ?;",
+            (uid, thread_id),
+        ).fetchall():
+            if reader == uid:
+                continue
+            s_pos = _position(conn, s_id)
+            if s_pos and s_pos >= mark:
+                seen_by.append(name or reader)
+                continue
+            d_pos = _position(conn, d_id)
+            if d_pos and d_pos >= mark:
+                delivered = True
+        status = "seen" if seen_by else "delivered" if delivered else "sent"
+        return {"last_out_id": last[0], "status": status, "seen_by": seen_by}
+
+
+def _json_or_empty(raw: str) -> Any:
+    try:
+        return json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def seen_target(thread_id: str) -> Optional[dict[str, Any]]:
+    """The newest incoming message Zalo can be told we saw (it needs the fields the listener kept)."""
+    with _conn() as conn:
+        rows = _rows(
+            conn,
+            "SELECT msg_id, cli_msg_id, zalo_msg_type, raw_meta, thread_id FROM zalo_messages "
+            "WHERE account_uid = ? AND thread_id = ? AND direction = 'in' AND raw_meta != '' AND cli_msg_id != '' "
+            "ORDER BY created_at DESC, id DESC LIMIT 1;",
+            (_active_uid(conn), thread_id),
+        )
+    if not rows:
+        return None
+    r = rows[0]
+    r["raw_meta"] = _json_or_empty(r["raw_meta"])
+    with _conn() as conn:
+        conv = conn.execute("SELECT thread_type FROM zalo_conversations WHERE account_uid = ? AND thread_id = ?;",
+                            (_active_uid(conn), thread_id)).fetchone()
+    r["thread_type"] = conv[0] if conv else "user"
+    return r
+
+
+def message_ref(message_id: int) -> Optional[dict[str, Any]]:
+    """What the bridge needs to act on a message on Zalo (reply, react, recall, forward)."""
+    with _conn() as conn:
+        rows = _rows(
+            conn,
+            "SELECT m.id, m.msg_id, m.cli_msg_id, m.zalo_msg_type, m.raw_meta, m.thread_id, m.direction, m.msg_type, "
+            "m.content, m.sender_id, m.sender_name, m.created_at, m.recalled_at, "
+            "COALESCE(c.thread_type, 'user') AS thread_type "
+            "FROM zalo_messages m LEFT JOIN zalo_conversations c "
+            "ON c.account_uid = m.account_uid AND c.thread_id = m.thread_id "
+            "WHERE m.id = ? AND m.account_uid = ?;",
+            (message_id, _active_uid(conn)),
+        )
+    if not rows:
+        return None
+    r = rows[0]
+    r["raw_meta"] = _json_or_empty(r["raw_meta"])
+    return r
 
 
 def list_link_candidates() -> list[dict[str, Any]]:
