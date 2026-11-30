@@ -1865,6 +1865,14 @@ export const translations = {
         repaired: "Xe {plate} đã chạy lại", repairedReturned: "Xe {plate} đã chạy lại — {name} đã về lại xe của mình", homeAway: "{name} đang lái tạm xe {plate} — bấm \"Trả về xe gốc\" khi sẵn sàng",
       },
     },
+    zaloCont: {
+      lookup: "Tra cứu cont", title: "Tra cứu container", port: "Cảng", placeholder: "Số container, cách nhau bằng dấu phẩy",
+      search: "Tra cứu", searching: "Đang tra cứu ePort...", notFound: "Không tìm thấy thông tin trên ePort",
+      captcha: "Mã xác nhận SP-ITC", captchaPlaceholder: "Nhập mã trong ảnh", newCaptcha: "Đổi mã",
+      captchaNext: "Còn {n} cont — nhập mã mới để tra tiếp", noCollection: "Chọn một bộ sưu tập ở tab Tra cứu Cont trước",
+      events: "{n} tác nghiệp", badCheckDigit: "Số kiểm tra không khớp — kiểm tra lại số cont", close: "Đóng",
+      failed: "Tra cứu thất bại: {error}",
+    },
     zaloGroup: {
       manage: "Quản lý nhóm", create: "Tạo nhóm", close: "Đóng",
       roles: { owner: "Trưởng nhóm", deputy: "Phó nhóm", member: "Thành viên" },
@@ -3855,6 +3863,14 @@ export const translations = {
         returned: "{name} is back on truck {plate}",
         repaired: "Truck {plate} is running again", repairedReturned: "Truck {plate} is running again — {name} is back on it", homeAway: "{name} is on temporary truck {plate} — use \"Back to own truck\" when ready",
       },
+    },
+    zaloCont: {
+      lookup: "Look up container", title: "Container lookup", port: "Port", placeholder: "Container numbers, comma separated",
+      search: "Look up", searching: "Querying ePort...", notFound: "Nothing found on ePort",
+      captcha: "SP-ITC code", captchaPlaceholder: "Type the code in the image", newCaptcha: "New code",
+      captchaNext: "{n} containers left — type the new code to continue", noCollection: "Pick a collection in the Container tab first",
+      events: "{n} events", badCheckDigit: "Check digit does not match — check the number", close: "Close",
+      failed: "Lookup failed: {error}",
     },
     zaloGroup: {
       manage: "Manage group", create: "New group", close: "Close",

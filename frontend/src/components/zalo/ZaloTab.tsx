@@ -38,6 +38,8 @@ import { BookingFillSearch } from './BookingFillSearch';
 import { ZaloMediaPanel } from './ZaloMediaPanel';
 import { ChatImagePending } from './ChatImagePending';
 import { CreateGroupDialog, ZaloGroupPanel } from './ZaloGroupPanel';
+import { ContainerLookupCard } from './ContainerLookupCard';
+import { lookupQuery } from './containerLookup';
 import {
   CallBubble,
   ForwardDialog,
@@ -380,6 +382,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   // Bumped when Zalo reports a change in the open group, so its panel reloads.
   const [groupRefreshKey, setGroupRefreshKey] = useState(0);
+  // Text selected in a message → a "look up container" button above it, which opens the lookup card.
+  const [selLookup, setSelLookup] = useState<{ x: number; y: number; text: string } | null>(null);
+  const [contCard, setContCard] = useState<{ x: number; y: number; query: string } | null>(null);
   const [linkTarget, setLinkTarget] = useState<ZaloConversation | null>(null);
   const [bookingSummary, setBookingSummary] = useState({ pending_review: 0, in_progress: 0 });
   // The Booking tab's "Đọc & Kiểm Tra Booking" window, opened here on bookings read from Zalo
@@ -2162,7 +2167,26 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
               </div>
 
               {/* Messages */}
-              <div ref={messagesBoxRef} onScroll={handleMessagesScroll} className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              <div
+                ref={messagesBoxRef}
+                onScroll={(e) => {
+                  setSelLookup(null);
+                  handleMessagesScroll(e);
+                }}
+                onMouseDown={() => setSelLookup(null)}
+                onMouseUp={() => {
+                  // after the browser has updated the selection
+                  setTimeout(() => {
+                    const sel = window.getSelection();
+                    const text = sel?.toString().trim() || '';
+                    const box = messagesBoxRef.current;
+                    if (!sel || !text || sel.rangeCount === 0 || !box || !box.contains(sel.anchorNode)) return;
+                    const rect = sel.getRangeAt(0).getBoundingClientRect();
+                    setSelLookup({ x: rect.left + rect.width / 2, y: rect.top, text });
+                  }, 0);
+                }}
+                className="flex-1 overflow-y-auto p-4 space-y-2.5"
+              >
                 {!loadingMessages && messages.length > 0 && (
                   <div className="flex items-center justify-center gap-2 text-[11px] text-slate-400 min-h-[24px]">
                     {loadingOlder ? (
@@ -2790,6 +2814,27 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           onAction={(action) => void handleMessageAction(msgMenu.m, action)}
           onClose={() => setMsgMenu(null)}
         />
+      )}
+      {selLookup && !contCard && (
+        <button
+          type="button"
+          data-testid="cont-lookup-button"
+          // keep the selection while clicking
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            const query = lookupQuery(selLookup.text) || selLookup.text.slice(0, 40);
+            setContCard({ x: selLookup.x - 190, y: selLookup.y + 24, query });
+            setSelLookup(null);
+          }}
+          style={{ left: Math.max(8, selLookup.x - 60), top: Math.max(8, selLookup.y - 34) }}
+          className="fixed z-50 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900 text-white text-[11px] font-semibold shadow-lg hover:bg-blue-600 cursor-pointer"
+        >
+          <Search className="w-3 h-3" />
+          {t.zaloCont.lookup}
+        </button>
+      )}
+      {contCard && (
+        <ContainerLookupCard initialQuery={contCard.query} x={contCard.x} y={contCard.y} onClose={() => setContCard(null)} />
       )}
       {createGroupOpen && (
         <CreateGroupDialog
