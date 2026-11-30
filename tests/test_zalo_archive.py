@@ -1482,8 +1482,9 @@ def test_move_refuses_when_a_loose_file_is_missing(tmp_path):
     rel = za.store_loose(LOOSE_DIR, "a.pdf", LOOSE_PDF)
     old_root = za.archive_root()
     (old_root / rel).unlink()
-    with pytest.raises(OSError, match="thiếu 1 tệp"):
+    with pytest.raises(OSError, match="thiếu 1 tệp") as err:
         za.move_files(old_root, tmp_path / "KhoLoose3")
+    assert rel in str(err.value) and "…" not in str(err.value)
     assert za.archive_root() == old_root
     assert za.local_path(m["id"]).read_bytes() == JPEG
 
@@ -1506,3 +1507,15 @@ def test_has_saved_with_only_a_loose_file():
 def test_longest_path_counts_loose_files(tmp_path):
     rel = za.store_loose(LOOSE_DIR, "a" * 100 + ".pdf", LOOSE_PDF)
     assert za._longest_path_under(tmp_path) == len(str(tmp_path / rel))
+
+
+def test_move_refusal_names_at_most_three_missing_files(tmp_path):
+    rels = [za.store_loose(LOOSE_DIR, f"{i}.pdf", LOOSE_PDF + bytes([i])) for i in range(4)]
+    old_root = za.archive_root()
+    for rel in rels:
+        (old_root / rel).unlink()
+    with pytest.raises(OSError, match="thiếu 4 tệp") as err:
+        za.move_files(old_root, tmp_path / "KhoLoose4")
+    msg = str(err.value)
+    assert sum(rel in msg for rel in rels) == 3 and "…" in msg
+    assert za.archive_root() == old_root

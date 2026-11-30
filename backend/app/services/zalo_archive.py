@@ -1107,7 +1107,8 @@ def move_files(old_root: Path, new_root: Path) -> None:
             raise OSError(f"Kho cũ đang thiếu {len(rows)} tệp — kiểm tra ổ đĩa trước khi chuyển")
         missing = [rel for rel, _ in rows if not (old_root / rel).is_file()]
         if missing:
-            raise OSError(f"Kho cũ đang thiếu {len(missing)} tệp — kiểm tra ổ đĩa trước khi chuyển")
+            names = ", ".join(missing[:3]) + (", …" if len(missing) > 3 else "")
+            raise OSError(f"Kho cũ đang thiếu {len(missing)} tệp ({names}) — kiểm tra ổ đĩa trước khi chuyển")
         move = _state["move"] or {}
         move.update({"done": 0, "total": len(rows)})
         # copies go through a short temp name on the new root's volume: "<long name>.<32hex>.part" next to the
