@@ -1902,6 +1902,7 @@ export const translations = {
       receipt: { sent: "Đã gửi", delivered: "Đã nhận", seen: "Đã xem", seenBy: "Đã xem: {names}" },
       recalled: "Đã thu hồi",
       recalledHint: "Tin này đã bị thu hồi trên Zalo — nội dung gốc vẫn được giữ lại ở đây.",
+      recalledNoText: "Tin nhắn đã được thu hồi trước khi app nhận được, nên không còn nội dung gốc.",
       menu: {
         reply: "Trả lời", copy: "Sao chép", forward: "Chuyển tiếp", recall: "Thu hồi", react: "Thả cảm xúc", scan: "Quét booking",
         noZaloRef: "Tin đồng bộ từ điện thoại/Zalo PC, không thao tác được trên Zalo",
@@ -3903,6 +3904,7 @@ export const translations = {
       receipt: { sent: "Sent", delivered: "Delivered", seen: "Seen", seenBy: "Seen by: {names}" },
       recalled: "Recalled",
       recalledHint: "This message was recalled on Zalo — the original text is kept here.",
+      recalledNoText: "This message was recalled before the app received it, so its text is gone.",
       menu: {
         reply: "Reply", copy: "Copy", forward: "Forward", recall: "Recall", react: "React", scan: "Scan booking",
         noZaloRef: "Synced from the phone/Zalo PC: cannot act on it in Zalo",

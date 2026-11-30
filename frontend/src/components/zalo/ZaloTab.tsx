@@ -2365,6 +2365,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                               Link Zalo
                             </a>
                           )}
+                          {recalled && !m.content && !m.media_url && (
+                            <div className={`italic ${isOut ? 'text-blue-100' : 'text-slate-400'}`}>{zc.recalledNoText}</div>
+                          )}
                           {m.content &&
                             !(m.msg_type === 'file' && m.media_url) &&
                             !(m.msg_type === 'image' && m.media_url && isPhotoPlaceholder(m.content)) && (

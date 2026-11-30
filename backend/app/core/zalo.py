@@ -116,6 +116,9 @@ _REACTIONS_SQL = """
     );
 """
 
+# What the phone sync puts in place of a recalled message's text.
+SYNCED_RECALL_TEXT = "Tin nhắn đã được thu hồi"
+
 # Columns a repeat of a message may fill when empty (see _fill_meta).
 _META_COLS = ("cli_msg_id", "zalo_msg_type", "raw_meta", "quote_json", "mentions_json", "call_json")
 
@@ -175,6 +178,14 @@ def create_zalo_tables(conn: sqlite3.Connection) -> None:
     for col in _META_COLS + ("recalled_at",):
         if col not in msg_cols:
             conn.execute(f"ALTER TABLE zalo_messages ADD COLUMN {col} TEXT NOT NULL DEFAULT '';")
+    # The phone sync gives a recalled message (type 36) as the sentence "Tin nhắn đã được thu hồi" without its
+    # text. Rows stored that way before recalls were tracked become recalled messages with no content; a live
+    # message ('webchat' etc.) that says the sentence is left alone.
+    conn.execute(
+        "UPDATE zalo_messages SET recalled_at = created_at, content = '' "
+        "WHERE recalled_at = '' AND content = ? AND zalo_msg_type IN ('36', '');",
+        (SYNCED_RECALL_TEXT,),
+    )
     # Who has received / seen how far in each chat (the latest message each person reached).
     conn.execute("""
         CREATE TABLE IF NOT EXISTS zalo_receipts (

@@ -201,3 +201,10 @@ test('phone-synced replies keep the quoted message and mentions', () => {
   assert.deepEqual(JSON.parse(meta.mentions_json), [{ uid: 'a', pos: 0, len: 3 }]);
   assert.deepEqual(_test.syncedMeta({ cliMsgId: '1', msgType: 1 }), { cli_msg_id: '1', zalo_msg_type: '1', quote_json: '', mentions_json: '' });
 });
+
+test('recalled messages in a phone sync are recognised', () => {
+  assert.equal(_test.isSyncedRecall({ msgType: 36, content: 'Tin nhắn đã được thu hồi' }), true);
+  assert.equal(_test.isSyncedRecall({ msgType: '36', content: '' }), true);
+  assert.equal(_test.isSyncedRecall({ msgType: 1, content: 'Tin nhắn đã được thu hồi' }), true);
+  assert.equal(_test.isSyncedRecall({ msgType: 1, content: 'xin chào' }), false);
+});

@@ -275,3 +275,31 @@ def test_reply_points_at_the_quoted_message(zdb):
     assert rows["rep2"]["quote"]["ref_id"] is None
     assert rows["rep2"]["quote"]["mine"] is False
     assert rows["orig1"]["quote"] is None
+
+
+# --- recalls the phone sync reports as "Tin nhắn đã được thu hồi" -------------------------------------------------
+
+RECALLED = "Tin nhắn đã được thu hồi"
+
+
+def test_old_synced_recall_placeholders_are_marked_on_startup(zdb):
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO zalo_conversations (account_uid, thread_id, display_name, updated_at) VALUES ('me','t1','x','');")
+        for mid, zt, content in (("s1", "36", RECALLED), ("s2", "", RECALLED), ("s3", "webchat", RECALLED), ("s4", "36", "khác")):
+            conn.execute("INSERT INTO zalo_messages (account_uid, msg_id, thread_id, content, zalo_msg_type, created_at)"
+                         " VALUES ('me', ?, 't1', ?, ?, '2026-01-01 10:00:00');", (mid, content, zt))
+    db.init_db()  # runs create_zalo_tables again
+    db.init_db()  # and once more: nothing changes the second time
+    assert _row("s1")["recalled_at"] == "2026-01-01 10:00:00" and _row("s1")["content"] == ""
+    assert _row("s2")["recalled_at"] and _row("s2")["content"] == ""
+    # someone really typing the sentence in a live chat, or another type-36 text, is left alone
+    assert _row("s3")["recalled_at"] == "" and _row("s3")["content"] == RECALLED
+    assert _row("s4")["recalled_at"] == ""
+
+
+def test_synced_recall_keeps_the_content_received_before(zdb):
+    zalo_core.record_message(thread_id="t1", direction="in", msg_id="r9", cli_msg_id="c9", content="nội dung thật")
+    zalo_core.record_messages_batch([{"thread_id": "t1", "msg_id": "r9", "cli_msg_id": "c9", "content": ""}])
+    zalo_core.mark_recalled([{"msg_id": "r9", "cli_msg_id": "c9"}])
+    assert _row("r9")["content"] == "nội dung thật"
+    assert _row("r9")["recalled_at"]

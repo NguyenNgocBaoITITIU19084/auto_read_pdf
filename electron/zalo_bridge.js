@@ -434,6 +434,12 @@ function parseIncomingMessage(msg) {
   };
 }
 
+// The phone sync gives a recalled message as type 36 with the sentence below instead of its text.
+const SYNCED_RECALL_TEXT = 'Tin nhắn đã được thu hồi';
+function isSyncedRecall(m) {
+  return Number(m?.msgType) === 36 || String(m?.content || '').trim() === SYNCED_RECALL_TEXT;
+}
+
 // The Zalo fields a phone-synced message keeps (enough to reply to or react on it; not to report it seen),
 // with the message it replies to and its mentions (`meta.quote` / `meta.mentions` in the sync data).
 function syncedMeta(m, content = '') {
@@ -1011,6 +1017,23 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
           const recalled = recallItemsFromContent(m.msgType, m.content);
           if (recalled) {
             recalls.push(...recalled);
+            continue;
+          }
+          if (isSyncedRecall(m)) {
+            // Stored without text (the phone no longer has it); a copy received earlier keeps its content.
+            recalls.push({ msg_id: msgId, cli_msg_id: cleanId(m.cliMsgId) });
+            batch.push({
+              ...syncedMeta(m),
+              thread_id: tid,
+              msg_id: msgId || undefined,
+              thread_type: tType,
+              direction: isSelf ? 'out' : 'in',
+              sender_id: uidFrom,
+              sender_name: '',
+              msg_type: 'text',
+              content: '',
+              created_at: formatTs(m.ts),
+            });
             continue;
           }
           const parsed = parseSyncedMessage(m);
@@ -1623,6 +1646,6 @@ module.exports = {
   createZaloBridge,
   _test: {
     parseObjectPayload, parseSyncedMessage, parseIncomingMessage, describeCall, normalizeMentions, buildMentions,
-    quoteFromData, undoItems, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect,
+    quoteFromData, undoItems, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect, isSyncedRecall,
   },
 };
