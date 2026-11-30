@@ -1001,7 +1001,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
         messageId: forwardFor.id,
         targets: targets.map((c) => ({ threadId: c.thread_id, threadType: c.thread_type, displayName: c.display_name })),
       });
-      const ok = res.filter((r) => r.ok).length;
+      const ok = res.sent;
       addToast(fillT(zc.forward.done, { ok, total: targets.length }), ok === targets.length ? 'success' : 'error');
       setForwardFor(null);
       loadConversations();
@@ -1350,7 +1350,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             style={{ gridTemplateColumns: `repeat(${cols}, ${tile}px)` }}
           >
             {group.map((m) => (
-              <div key={m.id} className="group/tile relative bg-slate-200 dark:bg-slate-800" style={{ height: tile }}>
+              <div
+                key={m.id}
+                onContextMenu={(e) => openMessageMenu(e, m)}
+                title={m.recalled_at ? zc.recalledHint : undefined}
+                className={`group/tile relative bg-slate-200 dark:bg-slate-800 ${m.recalled_at ? 'opacity-40' : ''}`}
+                style={{ height: tile }}
+              >
                 <button
                   type="button"
                   onClick={() => setLightboxId(m.id)}
@@ -1385,6 +1391,10 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           <span className="text-[10px] text-slate-400 mt-0.5">
             {n} ảnh • {formatZaloDateTime(last.created_at)}
           </span>
+          {group.some((m) => m.recalled_at) && <RecalledTag isOut={false} />}
+          {isOut && receipt && group.some((m) => m.id === receipt.last_out_id) && (
+            <ReceiptLine receipt={receipt} isGroup={selectedConv?.thread_type === 'group'} />
+          )}
         </div>
       </div>
     );

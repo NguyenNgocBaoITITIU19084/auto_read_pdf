@@ -547,7 +547,7 @@ export interface ElectronAPI {
   zaloForward?: (payload: {
     messageId: number;
     targets: { threadId: string; threadType: 'user' | 'group'; displayName?: string }[];
-  }) => Promise<{ threadId: string; ok: boolean; error?: string }[]>;
+  }) => Promise<{ sent: number; failed: number }>;
   zaloSendSeen?: (payload: { threadId: string }) => Promise<{ sent: boolean; msgId?: string }>;
   zaloGroupMembers?: (payload: { groupId: string; refresh?: boolean }) => Promise<ZaloGroupMember[]>;
   zaloSendFiles?: (payload: {

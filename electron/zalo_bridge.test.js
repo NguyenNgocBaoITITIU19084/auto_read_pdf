@@ -133,3 +133,19 @@ test('receipt items for user and group events', () => {
   );
   assert.deepEqual(group.map((r) => [r.uid, r.kind, r.name]), [['a', 'seen', 'An'], ['b', 'delivered', '']]);
 });
+
+test('forwardText splits users and groups and counts what Zalo accepted', async () => {
+  const calls = [];
+  const zapi = {
+    forwardMessage: async (payload, ids, type) => {
+      calls.push([payload.message, ids, type]);
+      if (type === 1) throw new Error('boom');
+      return { success: ids.map((id) => ({ clientId: '1700000000000', msgId: `m${id}` })), fail: [] };
+    },
+  };
+  const r = await _test.forwardText(zapi, 'hi', [
+    { threadId: 'u1', threadType: 'user' }, { threadId: 'g1', threadType: 'group' }, { threadId: 'u2' },
+  ]);
+  assert.deepEqual(r, { sent: 2, failed: 1 });
+  assert.deepEqual(calls.map((c) => c[1]), [['u1', 'u2'], ['g1']]);
+});

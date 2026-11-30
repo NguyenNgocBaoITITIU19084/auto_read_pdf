@@ -455,6 +455,27 @@ function buildQuote(ref) {
   };
 }
 
+// Forward a text to several chats, one zca-js call per thread type. Returns how many copies Zalo accepted.
+async function forwardText(zapi, text, targets) {
+  let sent = 0;
+  let failed = 0;
+  for (const type of ['user', 'group']) {
+    const ids = targets
+      .filter((t) => (t?.threadType === 'group' ? 'group' : 'user') === type)
+      .map((t) => String(t.threadId))
+      .filter(Boolean);
+    if (ids.length === 0) continue;
+    try {
+      const res = await zapi.forwardMessage({ message: text }, ids, type === 'group' ? ThreadType.Group : ThreadType.User);
+      sent += (res?.success || []).length;
+      failed += (res?.fail || []).length;
+    } catch {
+      failed += ids.length;
+    }
+  }
+  return { sent, failed };
+}
+
 function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMainWindow, isAppFocused, Notification, log }) {
   const sessionFile = path.join(userDataDir, 'zalo-session.json');
   let api = null;
@@ -1228,35 +1249,14 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     return { ok: true };
   }
 
-  // Text only (zca-js forwardMessage); one call per thread type. Each delivered copy is recorded as our message.
+  // Text only (zca-js forwardMessage); one call per thread type. Zalo answers with a client id per copy (a
+  // timestamp, not the target), so the copies are not recorded here: the listener's selfListen echo of each one
+  // records it in its real chat.
   async function forward({ messageId, targets = [] }) {
     if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
     const ref = await messageRef(messageId);
     if (ref.msg_type !== 'text' || !String(ref.content || '').trim()) throw new Error('Chỉ chuyển tiếp được tin văn bản.');
-    const results = [];
-    for (const type of ['user', 'group']) {
-      const group = targets.filter((t) => (t.threadType === 'group' ? 'group' : 'user') === type);
-      if (group.length === 0) continue;
-      const ids = group.map((t) => String(t.threadId));
-      let res;
-      try {
-        res = await api.forwardMessage({ message: String(ref.content) }, ids, zType(type));
-      } catch (e) {
-        for (const id of ids) results.push({ threadId: id, ok: false, error: e.message });
-        continue;
-      }
-      for (const ok of res?.success || []) {
-        const target = group.find((t) => String(t.threadId) === String(ok.clientId)) || {};
-        await backendRequest('POST', '/api/v1/zalo/messages/outgoing', {
-          thread_id: String(ok.clientId), msg_id: String(ok.msgId), thread_type: type, display_name: target.displayName || '',
-          msg_type: 'text', content: String(ref.content), status: 'sent',
-        }).catch(() => {});
-        results.push({ threadId: String(ok.clientId), ok: true });
-        sendToRenderer('zalo-message-received', { conversation: { thread_id: String(ok.clientId) } });
-      }
-      for (const bad of res?.fail || []) results.push({ threadId: String(bad.clientId), ok: false, error: String(bad.error_code || '') });
-    }
-    return results;
+    return forwardText(api, String(ref.content), targets);
   }
 
   // Tell Zalo we read a chat up to its newest incoming message (what Zalo Web does when a chat is opened).
@@ -1453,6 +1453,6 @@ module.exports = {
   createZaloBridge,
   _test: {
     parseObjectPayload, parseSyncedMessage, parseIncomingMessage, describeCall, normalizeMentions, buildMentions,
-    quoteFromData, undoItems, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta,
+    quoteFromData, undoItems, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText,
   },
 };
