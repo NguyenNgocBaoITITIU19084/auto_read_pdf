@@ -554,6 +554,38 @@ function registerIpc() {
     if (!isFromMainWindow(event)) throw new Error('Forbidden');
     return zaloBridge.getGroupMembers(payload || {});
   });
+  ipcMain.handle('zalo-group-info', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.groupInfo(payload || {});
+  });
+  ipcMain.handle('zalo-create-group', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.createGroup(payload || {});
+  });
+  ipcMain.handle('zalo-rename-group', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.renameGroup(payload || {});
+  });
+  ipcMain.handle('zalo-add-group-members', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.addGroupMembers(payload || {});
+  });
+  ipcMain.handle('zalo-remove-group-members', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.removeGroupMembers(payload || {});
+  });
+  ipcMain.handle('zalo-set-group-deputy', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.setGroupDeputy(payload || {});
+  });
+  ipcMain.handle('zalo-leave-group', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.leaveGroup(payload || {});
+  });
+  ipcMain.handle('zalo-list-friends', async (event, payload) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.listFriends(payload || {});
+  });
 }
 
 // ---------------------------------------------------------------------------

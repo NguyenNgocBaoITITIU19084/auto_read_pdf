@@ -476,6 +476,57 @@ async function forwardText(zapi, text, targets) {
   return { sent, failed };
 }
 
+// A group as the panel shows it, from getGroupInfo (+ getGroupMembersInfo profiles for members not in
+// currentMems). Roles: owner = creatorId, deputy = adminIds. `missing` = uids that still need a profile.
+function groupInfoFromResponse(res, groupId, ownId, profiles = {}) {
+  const g = res?.gridInfoMap?.[String(groupId)] || {};
+  const ownerId = String(g.creatorId || '');
+  const deputyIds = (g.adminIds || []).map(String);
+  const byUid = new Map();
+  for (const m of g.currentMems || []) {
+    const uid = String(m?.id || '');
+    if (uid) byUid.set(uid, { uid, name: String(m.dName || m.zaloName || ''), avatar: String(m.avatar || '') });
+  }
+  const ids = [...(g.memVerList || []).map((v) => String(v).replace(/_\d+$/, '')), ...(g.memberIds || []).map(String), ...byUid.keys()];
+  for (const [key, p] of Object.entries(profiles || {})) {
+    const uid = String(key).replace(/_\d+$/, '');
+    if (!byUid.has(uid) || !byUid.get(uid).name) {
+      byUid.set(uid, { uid, name: String(p?.displayName || p?.zaloName || ''), avatar: String(p?.avatar || '') });
+    }
+  }
+  const all = [...new Set(ids)].filter(Boolean);
+  const roleOf = (uid) => (uid === ownerId ? 'owner' : deputyIds.includes(uid) ? 'deputy' : 'member');
+  const rank = { owner: 0, deputy: 1, member: 2 };
+  const members = all
+    .filter((uid) => byUid.get(uid)?.name)
+    .map((uid) => ({ ...byUid.get(uid), role: roleOf(uid) }))
+    .sort((a, b) => rank[a.role] - rank[b.role] || a.name.localeCompare(b.name, 'vi'));
+  return {
+    groupId: String(groupId),
+    name: String(g.name || ''),
+    avatar: String(g.fullAvt || g.avt || ''),
+    ownerId,
+    deputyIds,
+    myRole: ownId ? roleOf(String(ownId)) : 'member',
+    members,
+    missing: all.filter((uid) => !byUid.get(uid)?.name),
+  };
+}
+
+// What a group event means for the app: we were removed / left (left: true), added back (left: false),
+// or the group was renamed (name). Null when it is not a group event.
+function groupEventEffect(event, ownId) {
+  const threadId = String(event?.threadId || event?.data?.groupId || '');
+  if (!threadId || !event?.type) return null;
+  const ids = (event.data?.updateMembers || []).map((m) => String(typeof m === 'object' ? m?.id : m));
+  const mine = !!ownId && ids.includes(String(ownId));
+  let left = null;
+  if ((event.type === 'remove_member' || event.type === 'leave' || event.type === 'block_member') && mine) left = true;
+  if (event.type === 'join' && mine) left = false;
+  const name = event.type === 'update' ? String(event.data?.groupName || '') : '';
+  return { threadId, left, name };
+}
+
 function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMainWindow, isAppFocused, Notification, log }) {
   const sessionFile = path.join(userDataDir, 'zalo-session.json');
   let api = null;
@@ -650,6 +701,22 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
         sendToRenderer('zalo-message-received', { recall: true, conversation: { thread_id: threadId } });
       }
     };
+
+    listener.on('group_event', async (event) => {
+      if (!isCurrent()) return;
+      try {
+        const ownId = String(connectedApi.getOwnId?.() || state.uid || '');
+        const effect = groupEventEffect(event, ownId);
+        if (!effect) return;
+        dropGroup(effect.threadId);
+        const path = `/api/v1/zalo/conversations/${encodeURIComponent(effect.threadId)}`;
+        if (effect.left !== null) await backendRequest('POST', `${path}/left`, { left: effect.left }).catch(() => {});
+        if (effect.name) await backendRequest('PATCH', path, { display_name: effect.name }).catch(() => {});
+        sendToRenderer('zalo-message-received', { group: true, conversation: { thread_id: effect.threadId } });
+      } catch (e) {
+        log(`Group event error: ${e.message}`);
+      }
+    });
 
     listener.on('undo', async (undo) => {
       if (!isCurrent()) return;
@@ -1282,38 +1349,125 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     return { sent: true, msgId: String(target.msg_id) };
   }
 
-  // Members of a group (for @mentions and the "seen by" names), cached for 10 minutes.
+  // Groups as Zalo reports them (members with roles), cached 10 minutes; shared by the group panel, @mentions
+  // and the "seen by" names. Any change made here or reported by a group event drops the cache entry.
   const memberCache = new Map();
   function memberName(threadId, uid) {
     const hit = memberCache.get(String(threadId));
-    const m = hit?.members.find((x) => x.uid === String(uid));
+    const m = hit?.info.members.find((x) => x.uid === String(uid));
     return m ? m.name : '';
   }
-  async function getGroupMembers({ groupId, refresh = false } = {}) {
-    if (!api || !groupId) return [];
+  async function loadGroup(groupId, refresh = false) {
+    if (!api || !groupId) throw new Error('Chưa kết nối tài khoản Zalo');
     const key = String(groupId);
     const hit = memberCache.get(key);
-    if (hit && !refresh && Date.now() - hit.at < 10 * 60 * 1000) return hit.members;
-    const info = await api.getGroupInfo(key);
-    const g = info?.gridInfoMap?.[key] || {};
-    let members = (g.currentMems || []).map((m) => ({ uid: String(m.id), name: String(m.dName || m.zaloName || ''), avatar: String(m.avatar || '') }));
-    const known = new Set(members.map((m) => m.uid));
-    const missing = [...(g.memVerList || []).map((v) => String(v).replace(/_\d+$/, '')), ...(g.memberIds || []).map(String)]
-      .filter((uid, i, all) => uid && !known.has(uid) && all.indexOf(uid) === i);
-    for (let i = 0; i < missing.length; i += 50) {
+    if (hit && !refresh && Date.now() - hit.at < 10 * 60 * 1000) return hit.info;
+    const ownId = String(api.getOwnId?.() || state.uid || '');
+    const res = await api.getGroupInfo(key);
+    let info = groupInfoFromResponse(res, key, ownId, {});
+    const profiles = {};
+    for (let i = 0; i < info.missing.length; i += 50) {
       try {
-        const res = await api.getGroupMembersInfo(missing.slice(i, i + 50));
-        for (const [uid, p] of Object.entries(res?.profiles || {})) {
-          members.push({ uid: String(uid).replace(/_\d+$/, ''), name: String(p?.displayName || p?.zaloName || ''), avatar: String(p?.avatar || '') });
-        }
+        const r = await api.getGroupMembersInfo(info.missing.slice(i, i + 50));
+        Object.assign(profiles, r?.profiles || {});
       } catch (e) {
         log(`getGroupMembersInfo warning: ${e.message}`);
       }
     }
+    if (info.missing.length) info = groupInfoFromResponse(res, key, ownId, profiles);
+    memberCache.set(key, { at: Date.now(), info });
+    return info;
+  }
+  function dropGroup(groupId) {
+    memberCache.delete(String(groupId));
+  }
+  // Members to @mention (everyone but us).
+  async function getGroupMembers({ groupId, refresh = false } = {}) {
+    if (!api || !groupId) return [];
     const ownId = String(api.getOwnId?.() || state.uid || '');
-    members = members.filter((m) => m.uid && m.name && m.uid !== ownId).sort((a, b) => a.name.localeCompare(b.name, 'vi'));
-    memberCache.set(key, { at: Date.now(), members });
-    return members;
+    const info = await loadGroup(groupId, refresh);
+    return info.members.filter((m) => m.uid !== ownId).map(({ uid, name, avatar }) => ({ uid, name, avatar }));
+  }
+
+  async function groupInfo({ groupId, refresh = false } = {}) {
+    return loadGroup(groupId, refresh);
+  }
+
+  const groupChanged = (groupId) => {
+    dropGroup(groupId);
+    sendToRenderer('zalo-message-received', { group: true, conversation: { thread_id: String(groupId) } });
+  };
+
+  async function createGroup({ name = '', memberIds = [] } = {}) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const members = [...new Set(memberIds.map(String).filter(Boolean))];
+    if (members.length < 2) throw new Error('Nhóm cần ít nhất 2 người ngoài bạn.');
+    const res = await api.createGroup({ name: String(name || '').trim() || undefined, members });
+    const groupId = String(res?.groupId || '');
+    if (!groupId) throw new Error('Zalo không trả về mã nhóm.');
+    await backendRequest('POST', '/api/v1/zalo/conversations', {
+      thread_id: groupId, thread_type: 'group', display_name: String(name || '').trim() || 'Nhóm mới',
+    });
+    groupChanged(groupId);
+    return { groupId, errorMembers: (res?.errorMembers || []).map(String) };
+  }
+
+  async function renameGroup({ groupId, name } = {}) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const clean = String(name || '').trim();
+    if (!clean) throw new Error('Tên nhóm trống');
+    await api.changeGroupName(clean, String(groupId));
+    await backendRequest('PATCH', `/api/v1/zalo/conversations/${encodeURIComponent(String(groupId))}`, { display_name: clean });
+    groupChanged(groupId);
+    return { ok: true };
+  }
+
+  async function addGroupMembers({ groupId, memberIds = [] } = {}) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const res = await api.addUserToGroup(memberIds.map(String), String(groupId));
+    groupChanged(groupId);
+    return { errorMembers: (res?.errorMembers || []).map(String) };
+  }
+
+  async function removeGroupMembers({ groupId, memberIds = [] } = {}) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const res = await api.removeUserFromGroup(memberIds.map(String), String(groupId));
+    groupChanged(groupId);
+    return { errorMembers: (res?.errorMembers || []).map(String) };
+  }
+
+  async function setGroupDeputy({ groupId, memberId, on = true } = {}) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    if (on) await api.addGroupDeputy(String(memberId), String(groupId));
+    else await api.removeGroupDeputy(String(memberId), String(groupId));
+    groupChanged(groupId);
+    return { ok: true };
+  }
+
+  async function leaveGroup({ groupId } = {}) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    await api.leaveGroup(String(groupId));
+    await backendRequest('POST', `/api/v1/zalo/conversations/${encodeURIComponent(String(groupId))}/left`, { left: true });
+    groupChanged(groupId);
+    return { ok: true };
+  }
+
+  // Zalo friends to pick from (create group / add members), cached 10 minutes.
+  let friendsCache = null;
+  async function listFriends({ refresh = false } = {}) {
+    if (!api) return [];
+    if (friendsCache && !refresh && Date.now() - friendsCache.at < 10 * 60 * 1000) return friendsCache.list;
+    const res = await api.getAllFriends();
+    const list = (Array.isArray(res) ? res : [])
+      .map((u) => ({
+        uid: String(u?.userId || ''),
+        name: String(u?.displayName || u?.zaloName || ''),
+        avatar: String(u?.avatar || ''),
+        phone: String(u?.phoneNumber || ''),
+      }))
+      .filter((u) => u.uid && u.name);
+    friendsCache = { at: Date.now(), list };
+    return list;
   }
 
   const IMAGE_EXT = /\.(jpe?g|png|webp)$/i;
@@ -1445,6 +1599,14 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     forward,
     sendSeen,
     getGroupMembers,
+    groupInfo,
+    createGroup,
+    renameGroup,
+    addGroupMembers,
+    removeGroupMembers,
+    setGroupDeputy,
+    leaveGroup,
+    listFriends,
     stop: stopListener,
   };
 }
@@ -1453,6 +1615,6 @@ module.exports = {
   createZaloBridge,
   _test: {
     parseObjectPayload, parseSyncedMessage, parseIncomingMessage, describeCall, normalizeMentions, buildMentions,
-    quoteFromData, undoItems, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText,
+    quoteFromData, undoItems, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect,
   },
 };

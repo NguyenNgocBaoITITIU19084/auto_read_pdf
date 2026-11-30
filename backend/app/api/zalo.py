@@ -258,6 +258,18 @@ def record_reactions(items: list[ReactionIn]):
     return {"changed": zalo_core.record_reactions([i.model_dump() for i in items])}
 
 
+class GroupLeftIn(BaseModel):
+    left: bool = True
+
+
+@router.post("/conversations/{thread_id}/left")
+def set_group_left(thread_id: str, body: GroupLeftIn):
+    conv = zalo_core.set_group_left(thread_id, body.left)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hội thoại")
+    return conv
+
+
 class RecallIn(BaseModel):
     msg_id: str = ""
     cli_msg_id: str = ""

@@ -168,6 +168,9 @@ def create_zalo_tables(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE zalo_messages ADD COLUMN media_checksum TEXT NOT NULL DEFAULT '';")
     # What Zalo needs back to reply, react, recall or mark seen, and what a message carries besides its text
     # (mentions, the message it quotes, a call log). Filled once; a repeat of the message never overwrites them.
+    if "left_at" not in _columns(conn, "zalo_conversations"):
+        # When we left (or were removed from) a group: its history stays, sending is closed.
+        conn.execute("ALTER TABLE zalo_conversations ADD COLUMN left_at TEXT NOT NULL DEFAULT '';")
     msg_cols = _columns(conn, "zalo_messages")
     for col in _META_COLS + ("recalled_at",):
         if col not in msg_cols:
@@ -626,6 +629,18 @@ def upsert_conversations_batch(items: list[dict[str, Any]]) -> int:
                 )
             count += 1
     return count
+
+
+def set_group_left(thread_id: str, left: bool) -> Optional[dict[str, Any]]:
+    """Mark a group we left / were removed from (history kept), or one we are back in. None when unknown."""
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE zalo_conversations SET left_at = ?, updated_at = ? WHERE account_uid = ? AND thread_id = ?;",
+            (_now() if left else "", _now(), _active_uid(conn), thread_id),
+        )
+        if cur.rowcount == 0:
+            return None
+    return get_conversation(thread_id)
 
 
 def mark_conversation_read(thread_id: str) -> Optional[dict[str, Any]]:

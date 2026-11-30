@@ -149,3 +149,40 @@ test('forwardText splits users and groups and counts what Zalo accepted', async 
   assert.deepEqual(r, { sent: 2, failed: 1 });
   assert.deepEqual(calls.map((c) => c[1]), [['u1', 'u2'], ['g1']]);
 });
+
+// --- groups -------------------------------------------------------------------------------------------------
+
+test('groupInfoFromResponse names roles and fills members from profiles', () => {
+  const res = {
+    gridInfoMap: {
+      g1: {
+        name: 'Nhóm xe', avt: 'https://a/g.jpg', creatorId: 'boss', adminIds: ['dep'],
+        currentMems: [{ id: 'boss', dName: 'Sếp', avatar: '' }, { id: 'me', dName: 'Tôi', avatar: '' }],
+        memVerList: ['boss_0', 'me_0', 'dep_1', 'x_2'],
+      },
+    },
+  };
+  const info = _test.groupInfoFromResponse(res, 'g1', 'me', { dep_1: { displayName: 'Phó', avatar: 'p.jpg' }, x: { zaloName: 'Xuân' } });
+  assert.equal(info.name, 'Nhóm xe');
+  assert.equal(info.myRole, 'member');
+  assert.deepEqual(info.members.map((m) => [m.uid, m.name, m.role]), [
+    ['boss', 'Sếp', 'owner'], ['dep', 'Phó', 'deputy'], ['me', 'Tôi', 'member'], ['x', 'Xuân', 'member'],
+  ]);
+  assert.deepEqual(info.missing, []);
+});
+
+test('groupInfoFromResponse lists uids still needing a profile', () => {
+  const info = _test.groupInfoFromResponse({ gridInfoMap: { g: { creatorId: 'me', memVerList: ['me_0', 'a_0'] } } }, 'g', 'me', {});
+  assert.equal(info.myRole, 'owner');
+  assert.deepEqual(info.missing, ['me', 'a']);
+});
+
+test('groupEventEffect: removed, left, re-added, renamed', () => {
+  const ev = (type, members, extra = {}) => ({ type, threadId: 'g', data: { groupId: 'g', updateMembers: members, ...extra } });
+  assert.deepEqual(_test.groupEventEffect(ev('remove_member', [{ id: 'me' }]), 'me'), { threadId: 'g', left: true, name: '' });
+  assert.deepEqual(_test.groupEventEffect(ev('leave', [{ id: 'me' }]), 'me'), { threadId: 'g', left: true, name: '' });
+  assert.deepEqual(_test.groupEventEffect(ev('remove_member', [{ id: 'a' }]), 'me'), { threadId: 'g', left: null, name: '' });
+  assert.deepEqual(_test.groupEventEffect(ev('join', [{ id: 'me' }]), 'me'), { threadId: 'g', left: false, name: '' });
+  assert.deepEqual(_test.groupEventEffect(ev('update', [], { groupName: 'Tên mới' }), 'me'), { threadId: 'g', left: null, name: 'Tên mới' });
+  assert.equal(_test.groupEventEffect({}, 'me'), null);
+});

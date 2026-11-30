@@ -109,6 +109,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   zaloForward: (payload) => ipcRenderer.invoke('zalo-forward', payload),
   zaloSendSeen: (payload) => ipcRenderer.invoke('zalo-send-seen', payload),
   zaloGroupMembers: (payload) => ipcRenderer.invoke('zalo-group-members', payload),
+  zaloGroupInfo: (payload) => ipcRenderer.invoke('zalo-group-info', payload),
+  zaloCreateGroup: (payload) => ipcRenderer.invoke('zalo-create-group', payload),
+  zaloRenameGroup: (payload) => ipcRenderer.invoke('zalo-rename-group', payload),
+  zaloAddGroupMembers: (payload) => ipcRenderer.invoke('zalo-add-group-members', payload),
+  zaloRemoveGroupMembers: (payload) => ipcRenderer.invoke('zalo-remove-group-members', payload),
+  zaloSetGroupDeputy: (payload) => ipcRenderer.invoke('zalo-set-group-deputy', payload),
+  zaloLeaveGroup: (payload) => ipcRenderer.invoke('zalo-leave-group', payload),
+  zaloListFriends: (payload) => ipcRenderer.invoke('zalo-list-friends', payload),
   onZaloSyncProgress: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, data) => callback(data);
