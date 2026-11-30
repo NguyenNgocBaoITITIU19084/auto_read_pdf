@@ -50,7 +50,14 @@ import {
   mentionOptions,
   type MessageAction,
 } from './ZaloChatParts';
-import { activeMentionQuery, insertMention, pruneMentions, type MentionPick } from './zaloChat';
+import {
+  activeMentionQuery,
+  insertMention,
+  pruneMentions,
+  senderDisplayName,
+  startsSenderRun,
+  type MentionPick,
+} from './zaloChat';
 import {
   BOOKING_FIELD_KEYS,
   categoryOf,
@@ -405,6 +412,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const [mentionQuery, setMentionQuery] = useState<{ start: number; query: string } | null>(null);
   const [mentionActive, setMentionActive] = useState(0);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const membersTriedRef = useRef<Record<string, number>>({});
   // The incoming message we last told Zalo we saw, per chat (so a refresh does not repeat it).
   const seenSentRef = useRef<Record<string, string>>({});
   const [linkCandidates, setLinkCandidates] = useState<ZaloLinkCandidate[]>([]);
@@ -1016,6 +1024,10 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const ensureGroupMembers = useCallback(
     async (groupId: string) => {
       if (!electronAPI?.zaloGroupMembers || groupMembers?.groupId === groupId || membersLoading) return;
+      // one try per group per minute, so a failing lookup is not repeated on every refresh
+      const last = membersTriedRef.current[groupId] || 0;
+      if (Date.now() - last < 60_000) return;
+      membersTriedRef.current[groupId] = Date.now();
       setMembersLoading(true);
       try {
         const list = await electronAPI.zaloGroupMembers({ groupId });
@@ -1028,6 +1040,14 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     },
     [electronAPI, groupMembers, membersLoading]
   );
+
+  // Senders without a name in the open group: the member list from Zalo names them.
+  useEffect(() => {
+    if (selectedConv?.thread_type !== 'group' || bridgeState.status !== 'connected') return;
+    if (messages.some((m) => m.direction === 'in' && !m.sender_name && m.sender_id)) {
+      void ensureGroupMembers(selectedConv.thread_id);
+    }
+  }, [messages, selectedConv, bridgeState.status, ensureGroupMembers]);
 
   const mentionList = useMemo(
     () =>
@@ -1335,16 +1355,44 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   };
 
   /** Several photos sent together, drawn as one grid like Zalo. Each tile opens the viewer and can be scanned. */
-  const renderPhotoGroup = (group: ZaloMessage[]) => {
+  const isGroupChat = selectedConv?.thread_type === 'group';
+  const openGroupMembers = groupMembers && groupMembers.groupId === selectedConv?.thread_id ? groupMembers.list : undefined;
+  const senderNameOf = (m: ZaloMessage) => senderDisplayName(m, openGroupMembers, t.zaloChat.groupMember);
+  /** In a group, incoming messages get the sender's avatar (first of a run) or an empty slot to keep them aligned. */
+  const renderSenderAvatar = (m: ZaloMessage, named: boolean) => {
+    if (!isGroupChat || m.direction !== 'in') return null;
+    if (!named) return <div className="w-7 mr-2 shrink-0" />;
+    const name = senderNameOf(m);
+    const avatar = m.sender_avatar || openGroupMembers?.find((x) => x.uid === m.sender_id)?.avatar || '';
+    return (
+      <div
+        className="w-7 h-7 mr-2 mt-4 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center text-[10px] font-bold text-slate-600 dark:text-slate-200"
+        title={name}
+      >
+        {avatar ? <img src={avatar} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" /> : name.slice(0, 2).toUpperCase()}
+      </div>
+    );
+  };
+  const renderSenderName = (m: ZaloMessage, named: boolean) =>
+    named ? (
+      <span data-testid="sender-name" className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 px-1">
+        {senderNameOf(m)}
+      </span>
+    ) : null;
+
+  const renderPhotoGroup = (group: ZaloMessage[], prev: ZaloMessage | null) => {
     const first = group[0];
     const last = group[group.length - 1];
     const isOut = first.direction === 'out';
+    const named = startsSenderRun(prev, first, isGroupChat);
     const n = group.length;
     const cols = n === 2 || n === 4 ? 2 : 3;
     const tile = n === 2 ? 160 : n === 4 ? 140 : 116;
     return (
       <div key={`g${first.id}`} className={`group flex ${isOut ? 'justify-end' : 'justify-start'}`}>
+        {renderSenderAvatar(first, named)}
         <div className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}>
+          {renderSenderName(first, named)}
           <div
             className="grid gap-0.5 rounded-xl overflow-hidden"
             style={{ gridTemplateColumns: `repeat(${cols}, ${tile}px)` }}
@@ -2121,10 +2169,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 ) : messages.length === 0 ? (
                   <div className="text-center text-xs text-slate-400 py-8">Chưa có tin nhắn nào trong hội thoại này.</div>
                 ) : (
-                  groupPhotos(messages).map((group) => {
-                    if (group.length > 1) return renderPhotoGroup(group);
+                  groupPhotos(messages).map((group, gi, all) => {
+                    const prevMsg = gi > 0 ? all[gi - 1][all[gi - 1].length - 1] : null;
+                    if (group.length > 1) return renderPhotoGroup(group, prevMsg);
                     const m = group[0];
                     const isOut = m.direction === 'out';
+                    const named = startsSenderRun(prevMsg, m, isGroupChat);
                     const recalled = !!m.recalled_at;
                     const receiptLine =
                       isOut && receipt?.last_out_id === m.id ? (
@@ -2143,10 +2193,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       // Stickers stand on their own like in Zalo: no bubble, time underneath.
                       return (
                         <div key={m.id} className={`group flex ${isOut ? 'justify-end' : 'justify-start'}`}>
+                          {renderSenderAvatar(m, named)}
                           <div
                             className={`flex flex-col ${isOut ? 'items-end' : 'items-start'} ${recalled ? 'opacity-50' : ''}`}
                             onContextMenu={(e) => openMessageMenu(e, m)}
                           >
+                            {renderSenderName(m, named)}
                             <img
                               src={sticker}
                               alt="Sticker"
@@ -2172,7 +2224,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     }
                     return (
                       <div key={m.id} className={`group flex ${isOut ? 'justify-end' : 'justify-start'}`}>
+                        {renderSenderAvatar(m, named)}
                         <div className={`flex flex-col max-w-[72%] ${isOut ? 'items-end' : 'items-start'}`}>
+                        {renderSenderName(m, named)}
                         <div
                           onContextMenu={(e) => openMessageMenu(e, m)}
                           title={recalled ? zc.recalledHint : undefined}

@@ -10,6 +10,8 @@ import {
   parseCall,
   parseQuote,
   pruneMentions,
+  senderDisplayName,
+  startsSenderRun,
   ZALO_REACTIONS,
 } from './zaloChat';
 
@@ -121,5 +123,26 @@ describe('message menu', () => {
 
   it('offers the six Zalo quick reactions', () => {
     expect(ZALO_REACTIONS.map((r) => r.emoji)).toEqual(['👍', '❤️', '😆', '😮', '😭', '😡']);
+  });
+});
+
+describe('sender names', () => {
+  const m = (over: Record<string, string> = {}) =>
+    ({ direction: 'in', sender_id: 'a', created_at: '2026-01-01 10:00:00', msg_type: 'text', ...over }) as any;
+
+  it('names the first message of each run in a group only', () => {
+    expect(startsSenderRun(null, m(), true)).toBe(true);
+    expect(startsSenderRun(m(), m({ created_at: '2026-01-01 10:05:00' }), true)).toBe(false);
+    expect(startsSenderRun(m(), m({ sender_id: 'b' }), true)).toBe(true);
+    expect(startsSenderRun(m({ direction: 'out' }), m(), true)).toBe(true);
+    expect(startsSenderRun(m(), m({ created_at: '2026-01-01 10:11:00' }), true)).toBe(true);
+    expect(startsSenderRun(null, m(), false)).toBe(false);
+    expect(startsSenderRun(null, m({ direction: 'out' }), true)).toBe(false);
+  });
+
+  it('falls back to the member list, then a label', () => {
+    expect(senderDisplayName({ sender_id: 'a', sender_name: 'An' }, [], 'X')).toBe('An');
+    expect(senderDisplayName({ sender_id: 'a', sender_name: '' }, [{ uid: 'a', name: 'Anh' }], 'X')).toBe('Anh');
+    expect(senderDisplayName({ sender_id: 'z', sender_name: '' }, undefined, 'Thành viên')).toBe('Thành viên');
   });
 });

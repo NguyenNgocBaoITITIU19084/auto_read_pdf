@@ -219,3 +219,38 @@ def test_api_round_trip(client):
     out_id = client.get("/api/v1/zalo/conversations/t1/messages").json()[-1]["id"]
     assert client.post(f"/api/v1/zalo/messages/{out_id}/recalled").json()["ok"] is True
     assert client.get("/api/v1/zalo/messages/999999/zalo-ref").status_code == 404
+
+
+# --- sender names ---------------------------------------------------------------------------------------------
+
+def _group(thread="g1"):
+    zalo_core.upsert_conversation(thread_id=thread, thread_type="group", display_name="Nhóm xe")
+
+
+def test_list_messages_fills_missing_sender_names(zdb):
+    _group()
+    # a contact chat names the person; another message of theirs carries the name Zalo sent
+    zalo_core.upsert_conversation(thread_id="u1", thread_type="user", display_name="Anh Tuấn", avatar="https://a/u1.jpg")
+    zalo_core.record_message(thread_id="g1", direction="in", msg_id="n0", sender_id="u2", sender_name="Bình Nguyễn",
+                             content="x", created_at="2026-01-01 08:00:00")
+    zalo_core.record_messages_batch([
+        {"thread_id": "g1", "msg_id": "n1", "sender_id": "u1", "content": "a", "created_at": "2026-01-01 09:00:00"},
+        {"thread_id": "g1", "msg_id": "n2", "sender_id": "u2", "content": "b", "created_at": "2026-01-01 09:01:00"},
+        {"thread_id": "g1", "msg_id": "n3", "sender_id": "u9", "content": "c", "created_at": "2026-01-01 09:02:00"},
+    ])
+    rows = {r["msg_id"]: r for r in zalo_core.list_messages("g1")}
+    assert rows["n1"]["sender_name"] == "Anh Tuấn"
+    assert rows["n1"]["sender_avatar"] == "https://a/u1.jpg"
+    assert rows["n2"]["sender_name"] == "Bình Nguyễn"
+    assert rows["n3"]["sender_name"] == ""
+    assert rows["n0"]["sender_name"] == "Bình Nguyễn"
+
+
+def test_sender_name_from_group_member_receipt(zdb):
+    _group()
+    zalo_core.record_message(thread_id="g1", direction="out", msg_id="o9", content="x", created_at="2026-01-01 09:00:00")
+    zalo_core.record_receipts([{"thread_id": "g1", "uid": "u7", "name": "Cường", "kind": "seen", "msg_ids": ["o9"]}])
+    zalo_core.record_messages_batch([{"thread_id": "g1", "msg_id": "n7", "sender_id": "u7", "content": "a",
+                                      "created_at": "2026-01-01 09:05:00"}])
+    rows = {r["msg_id"]: r for r in zalo_core.list_messages("g1")}
+    assert rows["n7"]["sender_name"] == "Cường"

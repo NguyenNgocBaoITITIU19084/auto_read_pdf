@@ -708,6 +708,8 @@ export interface ZaloMessage {
   call_json?: string;
   /** When the message was recalled on Zalo ('' when not); its content is kept. */
   recalled_at?: string;
+  /** Avatar of the sender (incoming), when their 1:1 chat has one. */
+  sender_avatar?: string;
 }
 
 export interface ZaloReceiptSummary {

@@ -161,3 +161,26 @@ export function menuState(m: MenuMessage, connected: boolean) {
     recall: { ...zalo(true), hidden: m.direction !== 'out' || recalled },
   };
 }
+
+type SenderMsg = Pick<ZaloMessage, 'direction' | 'sender_id' | 'created_at' | 'msg_type'>;
+
+/** Zalo names the sender once per run in a group: on an incoming message whose previous message is ours,
+ *  a call, from someone else, or more than 10 minutes older. */
+export function startsSenderRun(prev: SenderMsg | null | undefined, m: SenderMsg, isGroup: boolean): boolean {
+  if (!isGroup || m.direction !== 'in' || m.msg_type === 'call') return false;
+  if (!prev || prev.direction !== 'in' || prev.msg_type === 'call') return true;
+  if ((prev.sender_id || '') !== (m.sender_id || '')) return true;
+  const gap = Date.parse(m.created_at.replace(' ', 'T')) - Date.parse(prev.created_at.replace(' ', 'T'));
+  return !Number.isFinite(gap) || gap > 10 * 60 * 1000;
+}
+
+/** The sender's name: what the message carries, else the group member list, else a generic label. */
+export function senderDisplayName(
+  m: Pick<ZaloMessage, 'sender_id' | 'sender_name'>,
+  members: { uid: string; name: string }[] | undefined,
+  fallback: string
+): string {
+  if (m.sender_name) return m.sender_name;
+  const hit = members?.find((x) => x.uid === m.sender_id);
+  return hit?.name || fallback;
+}

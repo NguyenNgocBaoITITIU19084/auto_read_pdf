@@ -1881,7 +1881,7 @@ export const translations = {
         recallConfirm: "Thu hồi tin này? Người nhận sẽ thấy tin đã bị thu hồi.",
         copied: "Đã sao chép", recalledOk: "Đã thu hồi tin nhắn", failed: "Thao tác thất bại: {error}",
       },
-      replyingTo: "Đang trả lời {name}", cancelReply: "Bỏ trả lời", you: "Bạn",
+      replyingTo: "Đang trả lời {name}", cancelReply: "Bỏ trả lời", you: "Bạn", groupMember: "Thành viên nhóm",
       forward: {
         title: "Chuyển tiếp tin nhắn", search: "Tìm hội thoại...", send: "Chuyển tiếp ({n})", cancel: "Huỷ",
         done: "Đã chuyển tiếp tới {ok}/{total} hội thoại", group: "Nhóm",
@@ -3852,7 +3852,7 @@ export const translations = {
         recallConfirm: "Recall this message? The recipient will see it was recalled.",
         copied: "Copied", recalledOk: "Message recalled", failed: "Action failed: {error}",
       },
-      replyingTo: "Replying to {name}", cancelReply: "Cancel reply", you: "You",
+      replyingTo: "Replying to {name}", cancelReply: "Cancel reply", you: "You", groupMember: "Group member",
       forward: {
         title: "Forward message", search: "Search chats...", send: "Forward ({n})", cancel: "Cancel",
         done: "Forwarded to {ok}/{total} chats", group: "Group",

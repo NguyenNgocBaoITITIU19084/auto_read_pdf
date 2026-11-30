@@ -1071,6 +1071,48 @@ def _attach_reactions(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> N
             r["reactions"] = sorted(by_icon.values(), key=lambda e: -e["count"])
 
 
+def _attach_senders(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
+    """Give each incoming message `sender_name` / `sender_avatar`. Messages synced from the phone arrive without a
+    name, so it is looked up: the name Zalo sent with another message of that person, else their 1:1 chat (the
+    linked driver's name first), else the name a group read receipt gave them."""
+    for r in rows:
+        r["sender_avatar"] = ""
+    ids = sorted({r["sender_id"] for r in rows if r.get("direction") == "in" and r.get("sender_id")})
+    if not ids:
+        return
+    uid = _active_uid(conn)
+    marks = ",".join("?" * len(ids))
+    names: dict[str, str] = {}
+    avatars: dict[str, str] = {}
+    for sid, name in conn.execute(
+        f"SELECT sender_id, sender_name FROM zalo_messages WHERE account_uid = ? AND sender_id IN ({marks}) "
+        f"AND sender_name != '' ORDER BY created_at, id;",
+        (uid, *ids),
+    ):
+        names[sid] = name  # the latest wins
+    for tid, name, avatar in conn.execute(
+        f"SELECT c.thread_id, COALESCE(NULLIF(d.name, ''), c.display_name), c.avatar FROM zalo_conversations c "
+        f"LEFT JOIN fleet_drivers d ON d.id = c.driver_id AND d.deleted_at IS NULL "
+        f"WHERE c.account_uid = ? AND c.thread_type = 'user' AND c.thread_id IN ({marks});",
+        (uid, *ids),
+    ):
+        if name and name != tid:
+            names.setdefault(tid, name)
+        if avatar:
+            avatars[tid] = avatar
+    for rid, name in conn.execute(
+        f"SELECT uid, name FROM zalo_receipts WHERE account_uid = ? AND name != '' AND uid IN ({marks});", (uid, *ids)
+    ):
+        names.setdefault(rid, name)
+    for r in rows:
+        sid = r.get("sender_id") or ""
+        if r.get("direction") != "in" or not sid:
+            continue
+        if not r.get("sender_name"):
+            r["sender_name"] = names.get(sid, "")
+        r["sender_avatar"] = avatars.get(sid, "")
+
+
 def list_messages(thread_id: str, limit: int = 50, before_id: Optional[int] = None) -> list[dict[str, Any]]:
     with _conn() as conn:
         uid = _active_uid(conn)
@@ -1104,6 +1146,7 @@ def list_messages(thread_id: str, limit: int = 50, before_id: Optional[int] = No
             )
         rows.reverse()
         _attach_reactions(conn, rows)
+        _attach_senders(conn, rows)
         return rows
 
 
