@@ -1434,3 +1434,75 @@ def test_worker_failure_never_overwrites_a_saved_row(monkeypatch):
         rows = conn.execute("SELECT status, error FROM zalo_media_archive WHERE message_id IN (?, ?);",
                             (gone["id"], flaky["id"])).fetchall()
     assert rows == [("saved", ""), ("saved", "")]
+
+
+# ---- Loose files (unmatched Zalo PC documents) -------------------------------------------------
+LOOSE_DIR = "Zalo PC - chưa rõ chat/2026-01"
+LOOSE_PDF = b"%PDF-1.3 loose doc"
+
+
+def _loose_rows():
+    with db.get_connection() as conn:
+        return conn.execute("SELECT rel_path, sha256, size FROM zalo_archive_loose;").fetchall()
+
+
+def test_store_loose_records_one_row_per_file():
+    rel = za.store_loose(LOOSE_DIR, "a.pdf", LOOSE_PDF)
+    assert za.store_loose(LOOSE_DIR, "a.pdf", LOOSE_PDF) == rel  # same bytes reuse the file
+    assert [tuple(r) for r in _loose_rows()] == [(rel, hashlib.sha256(LOOSE_PDF).hexdigest(), len(LOOSE_PDF))]
+
+
+def test_move_carries_loose_files_and_removes_the_old_copy(tmp_path):
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    rel = za.store_loose(LOOSE_DIR, "a.pdf", LOOSE_PDF)
+    old_root = za.archive_root()
+    new_root = tmp_path / "KhoLoose"
+    za.move_files(old_root, new_root)
+    assert za.archive_root() == new_root
+    assert (new_root / rel).read_bytes() == LOOSE_PDF
+    assert not (old_root / rel).exists()
+
+
+def test_move_refuses_a_different_file_at_a_loose_path(tmp_path):
+    rel = za.store_loose(LOOSE_DIR, "a.pdf", LOOSE_PDF)
+    old_root = za.archive_root()
+    new_root = tmp_path / "KhoLoose2"
+    (new_root / rel).parent.mkdir(parents=True)
+    (new_root / rel).write_bytes(b"someone else's pdf")
+    with pytest.raises(OSError):
+        za.move_files(old_root, new_root)
+    assert za.archive_root() == old_root
+    assert (old_root / rel).read_bytes() == LOOSE_PDF
+
+
+def test_move_refuses_when_a_loose_file_is_missing(tmp_path):
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    rel = za.store_loose(LOOSE_DIR, "a.pdf", LOOSE_PDF)
+    old_root = za.archive_root()
+    (old_root / rel).unlink()
+    with pytest.raises(OSError, match="thiếu 1 tệp"):
+        za.move_files(old_root, tmp_path / "KhoLoose3")
+    assert za.archive_root() == old_root
+    assert za.local_path(m["id"]).read_bytes() == JPEG
+
+
+def test_stats_include_loose_bytes():
+    m = add_msg()
+    za.store_bytes(m["id"], JPEG)
+    za.store_loose(LOOSE_DIR, "a.pdf", LOOSE_PDF)
+    s = za.stats()
+    assert s["saved_bytes"] == len(JPEG) + len(LOOSE_PDF)
+    assert s["counts"]["saved"] == 1 and s["loose_files"] == 1
+
+
+def test_has_saved_with_only_a_loose_file():
+    assert za._has_saved() is False
+    za.store_loose(LOOSE_DIR, "a.pdf", LOOSE_PDF)
+    assert za._has_saved() is True
+
+
+def test_longest_path_counts_loose_files(tmp_path):
+    rel = za.store_loose(LOOSE_DIR, "a" * 100 + ".pdf", LOOSE_PDF)
+    assert za._longest_path_under(tmp_path) == len(str(tmp_path / rel))

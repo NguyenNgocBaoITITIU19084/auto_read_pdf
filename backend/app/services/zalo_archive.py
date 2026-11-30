@@ -72,6 +72,15 @@ def create_archive_tables(conn) -> None:
             PRIMARY KEY (account_uid, thread_id)
         );
     """)
+    # Files that belong to no message (unmatched Zalo PC documents): moves, stats and the offline check count them.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS zalo_archive_loose (
+            rel_path TEXT PRIMARY KEY,
+            sha256 TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        );
+    """)
 
 
 # ---------------------------------------------------------------------------
@@ -256,9 +265,22 @@ def _sha_of(path: Path) -> str:
 
 
 def _has_saved() -> bool:
-    """True once any file was ever placed in the archive: a row of any status still recording where it lives."""
+    """True once any file was ever placed in the archive: a row of any status still recording where it lives,
+    or a loose file."""
     with db.get_connection() as conn:
-        return conn.execute("SELECT 1 FROM zalo_media_archive WHERE rel_path != '' LIMIT 1;").fetchone() is not None
+        if conn.execute("SELECT 1 FROM zalo_media_archive WHERE rel_path != '' LIMIT 1;").fetchone() is not None:
+            return True
+        return conn.execute("SELECT 1 FROM zalo_archive_loose LIMIT 1;").fetchone() is not None
+
+
+def _archived_files() -> list[tuple[str, str]]:
+    """Every file the archive holds, as (rel_path, sha256): saved message files plus loose files, each rel once."""
+    with db.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT rel_path, sha256 FROM zalo_media_archive WHERE status = ? "
+            "UNION SELECT rel_path, sha256 FROM zalo_archive_loose;", (SAVED,)
+        ).fetchall()
+    return list(dict((str(rel), str(sha)) for rel, sha in rows).items())
 
 
 def _incoming_dir(root: Path, create: bool = False) -> Path:
@@ -367,12 +389,19 @@ def store_loose(rel_dir: str, name: str, data: bytes) -> str:
     key = "loose-" + hashlib.sha256(f"{rel_dir}/{clean}".encode("utf-8")).hexdigest()[:16]
     with _io_lock:
         root = archive_root()
-        part, sha, _size, _head = _write_part(root, key, [data])  # type: ignore[arg-type]  # only used in the .part name
+        part, sha, size, _head = _write_part(root, key, [data])  # type: ignore[arg-type]  # only used in the .part name
         try:
-            return _place(part, root, f"{rel_dir}/{clean}", sha)
+            rel = _place(part, root, f"{rel_dir}/{clean}", sha)
         except BaseException:
             part.unlink(missing_ok=True)
             raise
+        # same bytes reuse the same rel, so one row per file
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO zalo_archive_loose (rel_path, sha256, size, created_at) VALUES (?, ?, ?, ?);",
+                (rel, sha, size, now_vn_str()),
+            )
+        return rel
 
 
 def _msg_to_store(message_id: int, data: bytes, file_name: str) -> Optional[dict]:
@@ -947,6 +976,10 @@ def stats() -> dict:
             counts[status] = int(count)
             if status == SAVED:
                 saved_bytes = int(size)
+        loose_files, loose_bytes = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM zalo_archive_loose;"
+        ).fetchone()
+    saved_bytes += int(loose_bytes)
     probe = root if root.exists() else root.parent
     try:
         free: Optional[int] = shutil.disk_usage(probe).free
@@ -957,6 +990,7 @@ def stats() -> dict:
         "default_root": str(default_root()),
         "counts": counts,
         "saved_bytes": saved_bytes,
+        "loose_files": int(loose_files),  # files that belong to no message (unmatched Zalo PC documents)
         "free_bytes": free,
         "paused": _state["paused"],
         "warning": _state.get("warning", ""),
@@ -1051,7 +1085,7 @@ def _carry_spools(old_root: Path, new_root: Path) -> None:
 
 
 def move_files(old_root: Path, new_root: Path) -> None:
-    """Copy every saved file to the same place under new_root and verify each by sha256; only then switch the
+    """Copy every saved and loose file to the same place under new_root and verify each by sha256; only then switch the
     setting and delete the old copies. Any failure raises OSError with the old setting and old files untouched.
     Pending spools are finished first (never deleted); the old .incoming leftovers are not copied.
     Nothing is ever deleted unless the new copy is a different file with the recorded content."""
@@ -1068,10 +1102,7 @@ def move_files(old_root: Path, new_root: Path) -> None:
         left = [p.name for p in _spool_files(old_root)]
         if left:
             raise OSError("Còn tệp chưa lưu xong trong kho cũ, chưa chuyển được: " + ", ".join(left))
-        with db.get_connection() as conn:
-            rows = conn.execute(
-                "SELECT rel_path, sha256 FROM zalo_media_archive WHERE status = ?;", (SAVED,)
-            ).fetchall()
+        rows = _archived_files()
         if rows and not (old_root / INCOMING).is_dir():
             raise OSError(f"Kho cũ đang thiếu {len(rows)} tệp — kiểm tra ổ đĩa trước khi chuyển")
         missing = [rel for rel, _ in rows if not (old_root / rel).is_file()]
@@ -1115,9 +1146,9 @@ _move_claim = threading.Lock()
 
 
 def _longest_path_under(new_root: Path) -> int:
-    """Length of the longest path the move would create under new_root: every saved file and the copy's temp name."""
-    with db.get_connection() as conn:
-        rels = [r[0] for r in conn.execute("SELECT rel_path FROM zalo_media_archive WHERE status = ?;", (SAVED,))]
+    """Length of the longest path the move would create under new_root: every archived file and the copy's temp
+    name."""
+    rels = [rel for rel, _ in _archived_files()]
     temp = len(str(new_root / INCOMING / f"{'0' * 32}.part"))
     return max([temp, *(len(str(new_root / rel)) for rel in rels)])
 

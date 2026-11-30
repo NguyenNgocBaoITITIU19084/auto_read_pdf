@@ -611,7 +611,10 @@ export interface ZaloArchiveStats {
   root: string;
   default_root: string;
   counts: Record<ZaloArchiveStatus, number>;
+  /** Includes loose files */
   saved_bytes: number;
+  /** Files that belong to no message (unmatched Zalo PC documents); missing on older backends */
+  loose_files?: number;
   free_bytes: number | null;
   /** Why saving is paused (disk full, folder unavailable); '' while it runs */
   paused: string;

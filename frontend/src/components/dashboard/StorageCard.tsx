@@ -201,7 +201,7 @@ export const StorageCard: React.FC = () => {
     if (!picked) return;
     const ok = await confirm({
       title: s.archiveMoveConfirmTitle,
-      message: tf(s.archiveMoveConfirm, { n: archive.counts.saved, target: picked }),
+      message: tf(s.archiveMoveConfirm, { n: archive.counts.saved + (archive.loose_files ?? 0), target: picked }),
       confirmText: s.archiveMoveConfirmButton,
     });
     if (!ok) return;
@@ -267,7 +267,7 @@ export const StorageCard: React.FC = () => {
                 <span title={archive.root}>
                   {archive.move?.state === 'running'
                     ? tf(s.archiveMoving, { done: archive.move.done, total: archive.move.total })
-                    : tf(s.archiveCounts, archive.counts)}
+                    : tf(s.archiveCounts, { ...archive.counts, saved: archive.counts.saved + (archive.loose_files ?? 0) })}
                 </span>,
                 <div className="flex items-center gap-1">
                   {iconButton(s.archiveOpen, <FolderOpen className="w-3 h-3" />, () => void openArchive())}

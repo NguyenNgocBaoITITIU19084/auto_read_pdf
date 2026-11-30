@@ -135,7 +135,7 @@ def test_batch_echo_fills_link_and_checksum(zdb):
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 50 + b"\xff\xd9"
 
 
-def test_store_loose_writes_without_a_row(zdb):
+def test_store_loose_writes_the_file(zdb):
     rel = za.store_loose("Zalo PC - chưa rõ chat/2026-01", "2026-01-02 03-04-05 018acc46.pdf", b"%PDF-1.3 doc")
     assert rel == "Zalo PC - chưa rõ chat/2026-01/2026-01-02 03-04-05 018acc46.pdf"
     assert (za.archive_root() / rel).read_bytes() == b"%PDF-1.3 doc"
