@@ -1499,6 +1499,16 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       );
     }
     const no = scan.booking_no ? ` · ${scan.booking_no}` : '';
+    // Read the file again even after it was set aside (dismissed, duplicate, not a booking)
+    const rescan = (
+      <button
+        onClick={() => handleScanMessage(m)}
+        className="ml-1 underline text-blue-600 dark:text-blue-400 hover:text-blue-700 cursor-pointer"
+        title="Đọc lại tệp này"
+      >
+        Quét lại
+      </button>
+    );
     let body: React.ReactNode;
     switch (scan.status) {
       case 'downloading':
@@ -1551,6 +1561,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
         body = (
           <span className={`${chip} bg-slate-100 dark:bg-slate-800 text-slate-500`} title={scan.message}>
             ⚠️ Trùng{no} — {scan.message}
+            {rescan}
           </span>
         );
         break;
@@ -1574,10 +1585,20 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
         );
         break;
       case 'not_booking':
-        body = <span className={`${chip} text-slate-400`}>Không phải booking</span>;
+        body = (
+          <span className={`${chip} text-slate-400`}>
+            Không phải booking
+            {rescan}
+          </span>
+        );
         break;
       case 'dismissed':
-        body = <span className={`${chip} text-slate-400`}>Đã bỏ qua{no}</span>;
+        body = (
+          <span className={`${chip} text-slate-400`}>
+            Đã bỏ qua{no}
+            {rescan}
+          </span>
+        );
         break;
       default:
         return null;

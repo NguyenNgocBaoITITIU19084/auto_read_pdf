@@ -57,8 +57,9 @@ ERROR = "error"
 DISMISSED = "dismissed"
 STATUSES = (DOWNLOADING, SCANNING, MANUAL, PENDING_REVIEW, SAVED, DUPLICATE, NO_DATA, NOT_BOOKING, EXPIRED, ERROR,
             DISMISSED)
-# A file in one of these can be read again by a click
-RESCANNABLE = (MANUAL, NO_DATA, ERROR, EXPIRED, NOT_BOOKING)
+# A file in one of these can be read again by a click (a dismissed or "already read elsewhere" file too: the click
+# is the user asking for it; saved, waiting-for-review and running scans are left as they are)
+RESCANNABLE = (MANUAL, NO_DATA, ERROR, EXPIRED, NOT_BOOKING, DISMISSED, DUPLICATE)
 
 MSG_EXPIRED = "Link Zalo đã hết hạn, nhờ người gửi gửi lại tệp"
 MSG_TOO_LARGE = "Tệp lớn hơn 30 MB, bỏ qua"
