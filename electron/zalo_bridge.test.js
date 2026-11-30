@@ -186,3 +186,18 @@ test('groupEventEffect: removed, left, re-added, renamed', () => {
   assert.deepEqual(_test.groupEventEffect(ev('update', [], { groupName: 'Tên mới' }), 'me'), { threadId: 'g', left: null, name: 'Tên mới' });
   assert.equal(_test.groupEventEffect({}, 'me'), null);
 });
+
+test('phone-synced replies keep the quoted message and mentions', () => {
+  const m = {
+    msgId: '5', cliMsgId: '6', msgType: 1, content: '@An rồi nhé',
+    meta: {
+      attachs: [], mentions: [{ uid: 'a', pos: 0, len: 3, type: 0 }],
+      quote: { attach: '', ownerId: 'me', ts: 1, fromD: '', cliMsgId: '11', globalMsgId: '22', msg: 'Lấy cont chưa?', cliMsgType: 1 },
+    },
+  };
+  const meta = _test.syncedMeta(m, m.content);
+  assert.equal(meta.cli_msg_id, '6');
+  assert.deepEqual(JSON.parse(meta.quote_json), { msg_id: '22', cli_msg_id: '11', sender_id: 'me', sender_name: '', text: 'Lấy cont chưa?' });
+  assert.deepEqual(JSON.parse(meta.mentions_json), [{ uid: 'a', pos: 0, len: 3 }]);
+  assert.deepEqual(_test.syncedMeta({ cliMsgId: '1', msgType: 1 }), { cli_msg_id: '1', zalo_msg_type: '1', quote_json: '', mentions_json: '' });
+});

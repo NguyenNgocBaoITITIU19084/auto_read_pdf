@@ -1911,6 +1911,7 @@ export const translations = {
         copied: "Đã sao chép", recalledOk: "Đã thu hồi tin nhắn", failed: "Thao tác thất bại: {error}",
       },
       replyingTo: "Đang trả lời {name}", cancelReply: "Bỏ trả lời", you: "Bạn", groupMember: "Thành viên nhóm",
+      quotedMessage: "Tin nhắn", jumpToQuoted: "Bấm để xem tin được trả lời", quotedNotLoaded: "Tin được trả lời cũ hơn phần đang hiển thị — bấm \"Xem tin cũ hơn\" để tải thêm",
       forward: {
         title: "Chuyển tiếp tin nhắn", search: "Tìm hội thoại...", send: "Chuyển tiếp ({n})", cancel: "Huỷ",
         done: "Đã chuyển tiếp tới {ok}/{total} hội thoại", group: "Nhóm",
@@ -3911,6 +3912,7 @@ export const translations = {
         copied: "Copied", recalledOk: "Message recalled", failed: "Action failed: {error}",
       },
       replyingTo: "Replying to {name}", cancelReply: "Cancel reply", you: "You", groupMember: "Group member",
+      quotedMessage: "Message", jumpToQuoted: "Click to see the message replied to", quotedNotLoaded: "The message replied to is older than what is shown — click \"Load older\" to load more",
       forward: {
         title: "Forward message", search: "Search chats...", send: "Forward ({n})", cancel: "Cancel",
         done: "Forwarded to {ok}/{total} chats", group: "Group",

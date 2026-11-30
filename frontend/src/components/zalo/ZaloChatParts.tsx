@@ -41,17 +41,34 @@ export const CallBubble: React.FC<{ m: Pick<ZaloMessage, 'call_json' | 'content'
 };
 
 /** The message this one replies to, shown above its text. */
-export const QuoteBlock: React.FC<{ raw?: string; isOut: boolean }> = ({ raw, isOut }) => {
-  const q = parseQuote(raw);
+/** The message a reply quotes, above its text: who wrote it ("Bạn" for ours) and its text. Clicking it jumps to
+ *  the quoted message when the backend found it (`quote.ref_id`). */
+export const QuoteBlock: React.FC<{
+  raw?: string;
+  quote?: ZaloMessage['quote'];
+  isOut: boolean;
+  /** Name for a sender id Zalo sent without a name (group members). */
+  nameOf?: (uid: string) => string;
+  onJump?: (messageId: number) => void;
+}> = ({ raw, quote, isOut, nameOf, onJump }) => {
+  const { t } = useApp();
+  const q = quote ?? parseQuote(raw);
   if (!q || (!q.text && !q.sender_name)) return null;
+  const mine = !!quote?.mine;
+  const name = mine ? t.zaloChat.you : q.sender_name || (q.sender_id && nameOf ? nameOf(q.sender_id) : '');
+  const refId = quote?.ref_id ?? null;
+  const jumpable = refId !== null && !!onJump;
   return (
     <div
       data-testid="quote-block"
+      role={jumpable ? 'button' : undefined}
+      title={jumpable ? t.zaloChat.jumpToQuoted : undefined}
+      onClick={jumpable ? () => onJump!(refId!) : undefined}
       className={`mb-1.5 border-l-2 pl-2 py-0.5 text-[11px] rounded-r ${
         isOut ? 'border-blue-200 bg-blue-700/40 text-blue-50' : 'border-blue-500 bg-slate-100 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300'
-      }`}
+      } ${jumpable ? 'cursor-pointer hover:brightness-110' : ''}`}
     >
-      {q.sender_name && <div className="font-semibold">{q.sender_name}</div>}
+      <div className="font-semibold">{name || t.zaloChat.quotedMessage}</div>
       <div className="line-clamp-2 whitespace-pre-wrap break-words">{q.text}</div>
     </div>
   );

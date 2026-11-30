@@ -1390,6 +1390,20 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       </div>
     );
   };
+  // A quoted sender Zalo sent without a name: the group's member list, else a message of theirs we have.
+  const quotedNameOf = (uid: string) =>
+    openGroupMembers?.find((x) => x.uid === uid)?.name || messages.find((x) => x.sender_id === uid && x.sender_name)?.sender_name || '';
+  /** Scroll to a message on screen and flash it; say so when it is not loaded. */
+  const jumpToMessage = (id: number) => {
+    const el = document.getElementById(`zmsg-${id}`);
+    if (!el) {
+      addToast(t.zaloChat.quotedNotLoaded, 'info');
+      return;
+    }
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.add('ring-2', 'ring-amber-400', 'ring-offset-2');
+    setTimeout(() => el.classList.remove('ring-2', 'ring-amber-400', 'ring-offset-2'), 1600);
+  };
   const renderSenderName = (m: ZaloMessage, named: boolean) =>
     named ? (
       <span data-testid="sender-name" className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 px-1">
@@ -1417,6 +1431,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             {group.map((m) => (
               <div
                 key={m.id}
+                id={`zmsg-${m.id}`}
                 onContextMenu={(e) => openMessageMenu(e, m)}
                 title={m.recalled_at ? zc.recalledHint : undefined}
                 className={`group/tile relative bg-slate-200 dark:bg-slate-800 ${m.recalled_at ? 'opacity-40' : ''}`}
@@ -2249,7 +2264,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       ) : null;
                     if (m.msg_type === 'call') {
                       return (
-                        <div key={m.id} className="flex flex-col items-center" onContextMenu={(e) => openMessageMenu(e, m)}>
+                        <div key={m.id} id={`zmsg-${m.id}`} className="flex flex-col items-center" onContextMenu={(e) => openMessageMenu(e, m)}>
                           <CallBubble m={m} time={formatZaloDateTime(m.created_at)} />
                           {receiptLine}
                         </div>
@@ -2262,6 +2277,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         <div key={m.id} className={`group flex ${isOut ? 'justify-end' : 'justify-start'}`}>
                           {renderSenderAvatar(m, named)}
                           <div
+                            id={`zmsg-${m.id}`}
                             className={`flex flex-col ${isOut ? 'items-end' : 'items-start'} ${recalled ? 'opacity-50' : ''}`}
                             onContextMenu={(e) => openMessageMenu(e, m)}
                           >
@@ -2295,6 +2311,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         <div className={`flex flex-col max-w-[72%] ${isOut ? 'items-end' : 'items-start'}`}>
                         {renderSenderName(m, named)}
                         <div
+                          id={`zmsg-${m.id}`}
                           onContextMenu={(e) => openMessageMenu(e, m)}
                           title={recalled ? zc.recalledHint : undefined}
                           // the app turns text selection off; message text stays selectable (copy, container lookup)
@@ -2304,7 +2321,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                               : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-none'
                           } ${recalled ? 'opacity-60 border-dashed' : ''}`}
                         >
-                          <QuoteBlock raw={m.quote_json} isOut={isOut} />
+                          <QuoteBlock raw={m.quote_json} quote={m.quote} isOut={isOut} nameOf={quotedNameOf} onJump={jumpToMessage} />
                           {m.msg_type === 'image' && !messageHasImage(m) && <ChatImagePending m={m} isOut={isOut} />}
                           {messageHasImage(m) && (
                             <button

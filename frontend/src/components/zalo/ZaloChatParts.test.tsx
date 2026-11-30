@@ -39,6 +39,35 @@ describe('quote, mentions, recalled, receipt', () => {
     expect(screen.getByText('Booking?')).toBeInTheDocument();
   });
 
+  it('names our own quoted message and jumps to it', () => {
+    const onJump = vi.fn();
+    render(
+      <QuoteBlock
+        quote={{ ref_id: 42, mine: true, sender_id: 'me', sender_name: '', text: 'Lấy cont chưa?' }}
+        isOut={false}
+        onJump={onJump}
+      />
+    );
+    expect(screen.getByText('Bạn')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('quote-block'));
+    expect(onJump).toHaveBeenCalledWith(42);
+  });
+
+  it('names a quoted member from the lookup, and does not jump to a message we do not have', () => {
+    const onJump = vi.fn();
+    render(
+      <QuoteBlock
+        quote={{ ref_id: null, mine: false, sender_id: 'u7', sender_name: '', text: 'cũ' }}
+        isOut={false}
+        nameOf={(uid) => (uid === 'u7' ? 'Cường' : '')}
+        onJump={onJump}
+      />
+    );
+    expect(screen.getByText('Cường')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('quote-block'));
+    expect(onJump).not.toHaveBeenCalled();
+  });
+
   it('highlights mentions', () => {
     const { container } = render(<MentionText content="Chào @An nhé" mentionsJson='[{"uid":"a","pos":5,"len":3}]' isOut={false} />);
     const span = container.querySelector('[data-mention="a"]');

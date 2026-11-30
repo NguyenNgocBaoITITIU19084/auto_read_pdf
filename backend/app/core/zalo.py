@@ -1128,6 +1128,35 @@ def _attach_senders(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> Non
         r["sender_avatar"] = avatars.get(sid, "")
 
 
+def _attach_quotes(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
+    """Give each reply `quote`: {ref_id, mine, sender_id, sender_name, text} — the quoted message found in the
+    database (by msgId or cliMsgId) gives the row to jump to, whether it is ours, and a name / text Zalo left out.
+    None when the message quotes nothing."""
+    uid = _active_uid(conn)
+    for r in rows:
+        q = _json_or_empty(r.get("quote_json") or "")
+        if not isinstance(q, dict) or not q:
+            r["quote"] = None
+            continue
+        ids = _ids_of(q, "msg_id", "cli_msg_id")
+        ref = None
+        if ids:
+            marks = ",".join("?" * len(ids))
+            ref = conn.execute(
+                f"SELECT id, direction, sender_id, sender_name, content FROM zalo_messages "
+                f"WHERE account_uid = ? AND thread_id = ? AND (msg_id IN ({marks}) OR cli_msg_id IN ({marks})) LIMIT 1;",
+                (uid, r["thread_id"], *ids, *ids),
+            ).fetchone()
+        sender_id = str(q.get("sender_id") or (ref[2] if ref else "") or "")
+        r["quote"] = {
+            "ref_id": ref[0] if ref else None,
+            "mine": bool((ref and ref[1] == "out") or (uid and sender_id == uid)),
+            "sender_id": sender_id,
+            "sender_name": str(q.get("sender_name") or (ref[3] if ref else "") or ""),
+            "text": str(q.get("text") or (ref[4] if ref else "") or ""),
+        }
+
+
 def list_messages(thread_id: str, limit: int = 50, before_id: Optional[int] = None) -> list[dict[str, Any]]:
     with _conn() as conn:
         uid = _active_uid(conn)
@@ -1162,6 +1191,7 @@ def list_messages(thread_id: str, limit: int = 50, before_id: Optional[int] = No
         rows.reverse()
         _attach_reactions(conn, rows)
         _attach_senders(conn, rows)
+        _attach_quotes(conn, rows)
         return rows
 
 

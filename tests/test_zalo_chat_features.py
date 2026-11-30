@@ -254,3 +254,24 @@ def test_sender_name_from_group_member_receipt(zdb):
                                       "created_at": "2026-01-01 09:05:00"}])
     rows = {r["msg_id"]: r for r in zalo_core.list_messages("g1")}
     assert rows["n7"]["sender_name"] == "Cường"
+
+
+# --- quotes resolved against the quoted message ---------------------------------------------------------------
+
+def test_reply_points_at_the_quoted_message(zdb):
+    zalo_core.record_message(thread_id="t1", direction="out", msg_id="orig1", cli_msg_id="corig1", content="Lấy cont chưa?",
+                             created_at="2026-01-01 09:00:00")
+    zalo_core.record_message(thread_id="t1", direction="in", msg_id="rep1", sender_id="d1", sender_name="An", content="Rồi anh",
+                             created_at="2026-01-01 09:05:00",
+                             quote_json='{"msg_id":"","cli_msg_id":"corig1","sender_id":"me","sender_name":"","text":"Lấy cont chưa?"}')
+    zalo_core.record_message(thread_id="t1", direction="in", msg_id="rep2", sender_id="d1", content="?",
+                             created_at="2026-01-01 09:06:00",
+                             quote_json='{"msg_id":"gone","sender_id":"d9","sender_name":"","text":"cũ"}')
+    rows = {r["msg_id"]: r for r in zalo_core.list_messages("t1")}
+    q = rows["rep1"]["quote"]
+    assert q["ref_id"] == rows["orig1"]["id"]
+    assert q["mine"] is True
+    assert q["text"] == "Lấy cont chưa?"
+    assert rows["rep2"]["quote"]["ref_id"] is None
+    assert rows["rep2"]["quote"]["mine"] is False
+    assert rows["orig1"]["quote"] is None

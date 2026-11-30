@@ -720,6 +720,8 @@ export interface ZaloMessage {
   recalled_at?: string;
   /** Avatar of the sender (incoming), when their 1:1 chat has one. */
   sender_avatar?: string;
+  /** The message this one replies to, resolved by the backend (ref_id: its row here, null when not stored). */
+  quote?: { ref_id: number | null; mine: boolean; sender_id: string; sender_name: string; text: string } | null;
 }
 
 export interface ZaloReceiptSummary {

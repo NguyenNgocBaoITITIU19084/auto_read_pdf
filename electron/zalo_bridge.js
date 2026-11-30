@@ -434,9 +434,17 @@ function parseIncomingMessage(msg) {
   };
 }
 
-// The Zalo fields a phone-synced message keeps (enough to reply to or react on it; not to report it seen).
-function syncedMeta(m) {
-  return { cli_msg_id: cleanId(m?.cliMsgId), zalo_msg_type: String(m?.msgType || '') };
+// The Zalo fields a phone-synced message keeps (enough to reply to or react on it; not to report it seen),
+// with the message it replies to and its mentions (`meta.quote` / `meta.mentions` in the sync data).
+function syncedMeta(m, content = '') {
+  const quote = quoteFromData(m?.meta?.quote);
+  const mentions = normalizeMentions(m?.meta?.mentions, content);
+  return {
+    cli_msg_id: cleanId(m?.cliMsgId),
+    zalo_msg_type: String(m?.msgType || ''),
+    quote_json: quote && (quote.msg_id || quote.cli_msg_id || quote.text) ? JSON.stringify(quote) : '',
+    mentions_json: mentions.length ? JSON.stringify(mentions) : '',
+  };
 }
 
 // zca-js `quote` for a stored message (from GET /messages/{id}/zalo-ref); null when Zalo could not find it.
@@ -1007,7 +1015,7 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
           }
           const parsed = parseSyncedMessage(m);
           batch.push({
-            ...syncedMeta(m),
+            ...syncedMeta(m, parsed.msgType === 'text' ? parsed.content : ''),
             call_json: parsed.call
               ? JSON.stringify({ video: parsed.call.video, missed: parsed.call.missed, group: parsed.call.group, duration: parsed.call.duration })
               : '',
