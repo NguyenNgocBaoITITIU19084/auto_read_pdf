@@ -1,0 +1,114 @@
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { translations } from '../../i18n/translations';
+
+let lang: 'vi' | 'en' = 'vi';
+vi.mock('../../context/AppContext', () => ({ useApp: () => ({ t: translations[lang] }) }));
+
+import { CallBubble, ForwardDialog, MentionText, MessageMenu, QuoteBlock, ReceiptLine, RecalledTag, mentionOptions } from './ZaloChatParts';
+import type { ZaloConversation, ZaloMessage } from '../../types';
+
+const msg = (over: Partial<ZaloMessage> = {}): ZaloMessage => ({
+  id: 1, msg_id: 'm1', thread_id: 't1', direction: 'out', sender_id: '', sender_name: '', msg_type: 'text',
+  content: 'xin chào', media_url: '', booking_no: '', status: 'sent', created_at: '2026-01-01 10:00:00',
+  cli_msg_id: 'c1', recalled_at: '', reactions: [], ...over,
+});
+
+describe('CallBubble', () => {
+  it('shows a readable call line in Vietnamese and English', () => {
+    const m = { direction: 'in' as const, content: 'x', call_json: '{"video":false,"missed":false,"duration":65}' };
+    const { unmount } = render(<CallBubble m={m} />);
+    expect(screen.getByText('Cuộc gọi thoại · 1 phút 5 giây')).toBeInTheDocument();
+    unmount();
+    lang = 'en';
+    render(<CallBubble m={{ ...m, call_json: '{"missed":true,"video":true}' }} />);
+    expect(screen.getByText('Missed video call')).toBeInTheDocument();
+    lang = 'vi';
+  });
+
+  it('falls back to the stored sentence', () => {
+    render(<CallBubble m={{ direction: 'in', content: 'Bạn bị nhỡ cuộc gọi nhóm', call_json: '' }} />);
+    expect(screen.getByText('Bạn bị nhỡ cuộc gọi nhóm')).toBeInTheDocument();
+  });
+});
+
+describe('quote, mentions, recalled, receipt', () => {
+  it('renders the quoted message', () => {
+    render(<QuoteBlock raw='{"sender_name":"An","text":"Booking?"}' isOut={false} />);
+    expect(screen.getByText('An')).toBeInTheDocument();
+    expect(screen.getByText('Booking?')).toBeInTheDocument();
+  });
+
+  it('highlights mentions', () => {
+    const { container } = render(<MentionText content="Chào @An nhé" mentionsJson='[{"uid":"a","pos":5,"len":3}]' isOut={false} />);
+    const span = container.querySelector('[data-mention="a"]');
+    expect(span?.textContent).toBe('@An');
+    expect(container.textContent).toBe('Chào @An nhé');
+  });
+
+  it('labels a recalled message', () => {
+    render(<RecalledTag isOut={false} />);
+    expect(screen.getByText('Đã thu hồi')).toBeInTheDocument();
+  });
+
+  it('shows seen with names in a group', () => {
+    render(<ReceiptLine receipt={{ last_out_id: 1, status: 'seen', seen_by: ['An', 'Bình'] }} isGroup />);
+    const el = screen.getByTestId('receipt-line');
+    expect(el.textContent).toBe('Đã xem · 2');
+    expect(el.getAttribute('title')).toBe('Đã xem: An, Bình');
+  });
+
+  it('shows nothing without an outgoing message', () => {
+    const { container } = render(<ReceiptLine receipt={{ last_out_id: null, status: '', seen_by: [] }} isGroup={false} />);
+    expect(container.textContent).toBe('');
+  });
+});
+
+describe('MessageMenu', () => {
+  it('sends the picked action and toggles our own reaction off', () => {
+    const onAction = vi.fn();
+    const onClose = vi.fn();
+    const m = msg({ reactions: [{ icon: '/-strong', count: 1, mine: true, names: [] }] });
+    render(<MessageMenu m={m} x={0} y={0} connected onAction={onAction} onClose={onClose} />);
+    fireEvent.click(screen.getByText('Trả lời'));
+    expect(onAction).toHaveBeenLastCalledWith('reply');
+    fireEvent.click(screen.getByLabelText('👍'));
+    expect(onAction).toHaveBeenLastCalledWith({ react: '' });
+    fireEvent.click(screen.getByLabelText('❤️'));
+    expect(onAction).toHaveBeenLastCalledWith({ react: '/-heart' });
+    expect(screen.getByText('Thu hồi')).toBeInTheDocument();
+  });
+
+  it('greys out Zalo actions for a synced message and hides recall on incoming', () => {
+    render(<MessageMenu m={msg({ direction: 'in', cli_msg_id: '' })} x={0} y={0} connected onAction={() => {}} onClose={() => {}} />);
+    expect(screen.getByText('Trả lời').closest('button')).toBeDisabled();
+    expect(screen.getByText('Sao chép').closest('button')).not.toBeDisabled();
+    expect(screen.queryByText('Thu hồi')).toBeNull();
+    expect(screen.getByText('Trả lời').closest('button')?.getAttribute('title')).toMatch(/đồng bộ/);
+  });
+});
+
+describe('ForwardDialog', () => {
+  it('forwards to the picked chats', () => {
+    const convs = [
+      { thread_id: 'a', display_name: 'An', thread_type: 'user' },
+      { thread_id: 'g', display_name: 'Nhóm xe', thread_type: 'group' },
+    ] as ZaloConversation[];
+    const onSend = vi.fn();
+    render(<ForwardDialog m={msg()} conversations={convs} busy={false} onSend={onSend} onClose={() => {}} />);
+    fireEvent.change(screen.getByPlaceholderText('Tìm hội thoại...'), { target: { value: 'nhom' } });
+    expect(screen.queryByText('An')).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText('Tìm hội thoại...'), { target: { value: '' } });
+    fireEvent.click(screen.getAllByRole('checkbox')[1]);
+    fireEvent.click(screen.getByText('Chuyển tiếp (1)'));
+    expect(onSend).toHaveBeenCalledWith([convs[1]]);
+  });
+});
+
+describe('mentionOptions', () => {
+  it('puts everyone first and matches without accents', () => {
+    const members = [{ uid: '1', name: 'Đức', avatar: '' }, { uid: '2', name: 'Bình', avatar: '' }];
+    expect(mentionOptions(members, '', 'Tất cả').map((m) => m.name)).toEqual(['Tất cả', 'Đức', 'Bình']);
+    expect(mentionOptions(members, 'duc', 'Tất cả').map((m) => m.uid)).toEqual(['1']);
+  });
+});

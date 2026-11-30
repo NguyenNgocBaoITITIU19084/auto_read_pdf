@@ -532,7 +532,24 @@ export interface ElectronAPI {
   zaloLoginQR?: () => Promise<ZaloBridgeState>;
   zaloReconnect?: () => Promise<ZaloBridgeState>;
   zaloLogout?: () => Promise<ZaloBridgeState>;
-  zaloSendMessage?: (payload: { threadId: string; threadType?: 'user' | 'group'; text: string; bookingNo?: string; displayName?: string; phone?: string }) => Promise<any>;
+  zaloSendMessage?: (payload: {
+    threadId: string;
+    threadType?: 'user' | 'group';
+    text: string;
+    bookingNo?: string;
+    displayName?: string;
+    phone?: string;
+    quoteMessageId?: number | null;
+    mentions?: { uid: string; name: string }[];
+  }) => Promise<any>;
+  zaloReact?: (payload: { messageId: number; icon: string }) => Promise<{ ok: boolean }>;
+  zaloRecall?: (payload: { messageId: number }) => Promise<{ ok: boolean }>;
+  zaloForward?: (payload: {
+    messageId: number;
+    targets: { threadId: string; threadType: 'user' | 'group'; displayName?: string }[];
+  }) => Promise<{ threadId: string; ok: boolean; error?: string }[]>;
+  zaloSendSeen?: (payload: { threadId: string }) => Promise<{ sent: boolean; msgId?: string }>;
+  zaloGroupMembers?: (payload: { groupId: string; refresh?: boolean }) => Promise<ZaloGroupMember[]>;
   zaloSendFiles?: (payload: {
     threadId: string;
     threadType?: 'user' | 'group';
@@ -669,7 +686,7 @@ export interface ZaloMessage {
   direction: 'in' | 'out';
   sender_id: string;
   sender_name: string;
-  msg_type: 'text' | 'image' | 'file' | 'sticker' | 'other';
+  msg_type: 'text' | 'image' | 'file' | 'sticker' | 'call' | 'other';
   content: string;
   media_url: string;
   booking_no: string;
@@ -681,6 +698,28 @@ export interface ZaloMessage {
   booking_scan?: ZaloBookingScan | null;
   /** Where this message's photo/file stands in the permanent archive (null: no file) */
   archive_status?: ZaloArchiveStatus | null;
+  /** Zalo's client id; without it the message cannot be replied to, reacted on or recalled in Zalo. */
+  cli_msg_id?: string;
+  /** JSON {msg_id, cli_msg_id, sender_id, sender_name, text} of the message this one replies to. */
+  quote_json?: string;
+  /** JSON [{uid, pos, len}] (UTF-16 positions in `content`). */
+  mentions_json?: string;
+  /** JSON {video, missed, group, duration} for msg_type 'call'. */
+  call_json?: string;
+  /** When the message was recalled on Zalo ('' when not); its content is kept. */
+  recalled_at?: string;
+}
+
+export interface ZaloReceiptSummary {
+  last_out_id: number | null;
+  status: '' | 'sent' | 'delivered' | 'seen';
+  seen_by: string[];
+}
+
+export interface ZaloGroupMember {
+  uid: string;
+  name: string;
+  avatar: string;
 }
 
 export type ZaloBookingScanStatus =

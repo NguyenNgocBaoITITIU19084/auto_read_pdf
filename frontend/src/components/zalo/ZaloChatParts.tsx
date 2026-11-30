@@ -1,0 +1,343 @@
+// Pieces of the Zalo chat: call bubble, quote, mentions, recalled tag, read receipt, the message menu,
+// the reply bar, the forward dialog and the @mention picker.
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Copy, CornerUpLeft, Forward, Phone, PhoneMissed, RotateCcw, Search, Users, Video, X } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import type { ZaloConversation, ZaloGroupMember, ZaloMessage, ZaloReceiptSummary } from '../../types';
+import {
+  callLabel,
+  mentionSegments,
+  menuState,
+  MENTION_ALL_UID,
+  parseCall,
+  parseQuote,
+  ZALO_REACTIONS,
+} from './zaloChat';
+
+const fill = (tpl: string, vars: Record<string, string | number>) =>
+  tpl.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''));
+
+/** A call log, centred like Zalo's: voice/video icon, red when missed, with its duration. */
+export const CallBubble: React.FC<{ m: Pick<ZaloMessage, 'call_json' | 'content' | 'direction'>; time?: string }> = ({ m, time }) => {
+  const { t } = useApp();
+  const call = parseCall(m.call_json);
+  const label = call ? callLabel(call, t.zaloChat) : m.content;
+  const Icon = call?.missed ? PhoneMissed : call?.video ? Video : Phone;
+  return (
+    <div className="flex justify-center" data-testid="call-bubble">
+      <div
+        className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs shadow-sm ${
+          call?.missed
+            ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300'
+            : 'border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+        }`}
+      >
+        <Icon className="w-3.5 h-3.5 shrink-0" />
+        <span className="font-medium">{label}</span>
+        {time && <span className="text-[10px] text-slate-400">{time}</span>}
+      </div>
+    </div>
+  );
+};
+
+/** The message this one replies to, shown above its text. */
+export const QuoteBlock: React.FC<{ raw?: string; isOut: boolean }> = ({ raw, isOut }) => {
+  const q = parseQuote(raw);
+  if (!q || (!q.text && !q.sender_name)) return null;
+  return (
+    <div
+      data-testid="quote-block"
+      className={`mb-1.5 border-l-2 pl-2 py-0.5 text-[11px] rounded-r ${
+        isOut ? 'border-blue-200 bg-blue-700/40 text-blue-50' : 'border-blue-500 bg-slate-100 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300'
+      }`}
+    >
+      {q.sender_name && <div className="font-semibold">{q.sender_name}</div>}
+      <div className="line-clamp-2 whitespace-pre-wrap break-words">{q.text}</div>
+    </div>
+  );
+};
+
+/** Text with its @mentions in bold blue; other runs go through `renderText` (links). */
+export const MentionText: React.FC<{
+  content: string;
+  mentionsJson?: string;
+  isOut: boolean;
+  renderText?: (text: string) => React.ReactNode;
+}> = ({ content, mentionsJson, isOut, renderText }) => {
+  const segs = mentionSegments(content, mentionsJson);
+  return (
+    <>
+      {segs.map((s, i) =>
+        s.uid !== undefined ? (
+          <span key={i} data-mention={s.uid} className={`font-semibold ${isOut ? 'text-white underline decoration-blue-200' : 'text-blue-600 dark:text-blue-400'}`}>
+            {s.text}
+          </span>
+        ) : (
+          <React.Fragment key={i}>{renderText ? renderText(s.text) : s.text}</React.Fragment>
+        )
+      )}
+    </>
+  );
+};
+
+export const RecalledTag: React.FC<{ isOut: boolean }> = ({ isOut }) => {
+  const { t } = useApp();
+  return (
+    <span
+      title={t.zaloChat.recalledHint}
+      className={`inline-flex items-center gap-1 text-[10px] font-semibold italic ${isOut ? 'text-blue-100' : 'text-slate-400'}`}
+    >
+      <RotateCcw className="w-3 h-3" />
+      {t.zaloChat.recalled}
+    </span>
+  );
+};
+
+/** "Đã gửi / Đã nhận / Đã xem" under our last message; in a group, hover lists who saw it. */
+export const ReceiptLine: React.FC<{ receipt: ZaloReceiptSummary | null; isGroup: boolean }> = ({ receipt, isGroup }) => {
+  const { t } = useApp();
+  if (!receipt || !receipt.status) return null;
+  const label = t.zaloChat.receipt[receipt.status];
+  const title = receipt.status === 'seen' && receipt.seen_by.length ? fill(t.zaloChat.receipt.seenBy, { names: receipt.seen_by.join(', ') }) : undefined;
+  return (
+    <span
+      data-testid="receipt-line"
+      title={title}
+      className={`text-[10px] mt-0.5 ${receipt.status === 'seen' ? 'text-blue-500 font-semibold' : 'text-slate-400'}`}
+    >
+      {label}
+      {isGroup && receipt.status === 'seen' && receipt.seen_by.length > 0 && ` · ${receipt.seen_by.length}`}
+    </span>
+  );
+};
+
+export type MessageAction = 'reply' | 'copy' | 'forward' | 'recall' | { react: string };
+
+/** Right-click menu of one message. */
+export const MessageMenu: React.FC<{
+  m: ZaloMessage;
+  x: number;
+  y: number;
+  connected: boolean;
+  onAction: (action: MessageAction) => void;
+  onClose: () => void;
+}> = ({ m, x, y, connected, onAction, onClose }) => {
+  const { t } = useApp();
+  const ref = useRef<HTMLDivElement | null>(null);
+  const state = menuState(m, connected);
+  const mine = new Set((m.reactions || []).filter((r) => r.mine).map((r) => r.icon));
+  useEffect(() => {
+    const close = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', esc);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', esc);
+    };
+  }, [onClose]);
+  const reasonText = (r: string) => (r ? (t.zaloChat.menu as Record<string, string>)[r] || '' : '');
+  const item = (key: 'reply' | 'copy' | 'forward' | 'recall', Icon: React.ElementType, danger = false) => {
+    const s = state[key];
+    if (s.hidden) return null;
+    return (
+      <button
+        type="button"
+        role="menuitem"
+        disabled={s.disabled}
+        title={reasonText(s.reason)}
+        onClick={() => {
+          onAction(key);
+          onClose();
+        }}
+        className={`w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer ${
+          danger ? 'text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+        }`}
+      >
+        <Icon className="w-3.5 h-3.5" />
+        {t.zaloChat.menu[key]}
+      </button>
+    );
+  };
+  return (
+    <div
+      ref={ref}
+      role="menu"
+      style={{ left: Math.min(x, window.innerWidth - 240), top: Math.min(y, window.innerHeight - 220) }}
+      className="fixed z-50 w-56 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1"
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <div className="flex items-center justify-between px-2 pb-1 border-b border-slate-100 dark:border-slate-800" title={reasonText(state.react.reason) || t.zaloChat.menu.react}>
+        {ZALO_REACTIONS.map((r) => (
+          <button
+            key={r.icon}
+            type="button"
+            aria-label={r.emoji}
+            disabled={state.react.disabled}
+            onClick={() => {
+              onAction({ react: mine.has(r.icon) ? '' : r.icon });
+              onClose();
+            }}
+            className={`text-lg leading-none rounded-full p-1 hover:scale-125 transition-transform disabled:opacity-40 disabled:hover:scale-100 cursor-pointer ${
+              mine.has(r.icon) ? 'bg-blue-100 dark:bg-blue-900/50' : ''
+            }`}
+          >
+            {r.emoji}
+          </button>
+        ))}
+      </div>
+      {item('reply', CornerUpLeft)}
+      {item('copy', Copy)}
+      {item('forward', Forward)}
+      {item('recall', RotateCcw, true)}
+    </div>
+  );
+};
+
+/** Above the composer while replying. */
+export const ReplyBar: React.FC<{ m: ZaloMessage; onCancel: () => void }> = ({ m, onCancel }) => {
+  const { t } = useApp();
+  const name = m.direction === 'out' ? t.zaloChat.you : m.sender_name || '';
+  return (
+    <div data-testid="reply-bar" className="flex items-start gap-2 rounded-lg border-l-2 border-blue-500 bg-blue-50 dark:bg-blue-950/30 px-2.5 py-1.5">
+      <CornerUpLeft className="w-3.5 h-3.5 mt-0.5 text-blue-600 shrink-0" />
+      <div className="flex-1 min-w-0">
+        <div className="text-[11px] font-semibold text-blue-700 dark:text-blue-300">{fill(t.zaloChat.replyingTo, { name })}</div>
+        <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">{m.content}</div>
+      </div>
+      <button type="button" onClick={onCancel} title={t.zaloChat.cancelReply} className="text-slate-400 hover:text-rose-500 cursor-pointer">
+        <X className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+};
+
+/** Pick chats to forward a text message to. */
+export const ForwardDialog: React.FC<{
+  m: ZaloMessage;
+  conversations: ZaloConversation[];
+  busy: boolean;
+  onSend: (targets: ZaloConversation[]) => void;
+  onClose: () => void;
+}> = ({ m, conversations, busy, onSend, onClose }) => {
+  const { t } = useApp();
+  const [q, setQ] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
+  const list = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return conversations.filter((c) => {
+      const name = `${c.driver_name || ''} ${c.display_name || ''} ${c.phone || ''}`.toLowerCase();
+      return !needle || name.includes(needle);
+    });
+  }, [conversations, q]);
+  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onMouseDown={onClose}>
+      <div
+        role="dialog"
+        aria-label={t.zaloChat.forward.title}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="w-[420px] max-h-[80vh] flex flex-col rounded-xl bg-white dark:bg-slate-900 shadow-2xl border border-slate-200 dark:border-slate-700"
+      >
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
+          <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">{t.zaloChat.forward.title}</h3>
+          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="px-4 pt-3">
+          <div className="rounded-lg bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 line-clamp-3 whitespace-pre-wrap">{m.content}</div>
+          <div className="relative mt-2">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-slate-400" />
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder={t.zaloChat.forward.search}
+              className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 pl-8 pr-2 py-1.5 text-xs"
+            />
+          </div>
+        </div>
+        <ul className="flex-1 overflow-y-auto px-2 py-2">
+          {list.map((c) => (
+            <li key={c.thread_id}>
+              <label className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer text-xs">
+                <input type="checkbox" checked={picked.includes(c.thread_id)} onChange={() => toggle(c.thread_id)} />
+                <span className="flex-1 truncate text-slate-700 dark:text-slate-200">{c.driver_name || c.display_name || c.thread_id}</span>
+                {c.thread_type === 'group' && (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] text-slate-400">
+                    <Users className="w-3 h-3" />
+                    {t.zaloChat.forward.group}
+                  </span>
+                )}
+              </label>
+            </li>
+          ))}
+        </ul>
+        <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-700 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="px-3 py-1.5 rounded-md text-xs text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer">
+            {t.zaloChat.forward.cancel}
+          </button>
+          <button
+            type="button"
+            disabled={picked.length === 0 || busy}
+            onClick={() => onSend(conversations.filter((c) => picked.includes(c.thread_id)))}
+            className="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+          >
+            {fill(t.zaloChat.forward.send, { n: picked.length })}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/** Members matching what is typed after "@" ("@Tất cả" first). */
+export function mentionOptions(members: ZaloGroupMember[], query: string, everyone: string): ZaloGroupMember[] {
+  const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+  const q = fold(query.trim());
+  const all = { uid: MENTION_ALL_UID, name: everyone, avatar: '' };
+  return [all, ...members].filter((m) => !q || fold(m.name).includes(q)).slice(0, 8);
+}
+
+export const MentionPicker: React.FC<{
+  options: ZaloGroupMember[];
+  active: number;
+  loading: boolean;
+  onPick: (m: ZaloGroupMember) => void;
+  onHover: (i: number) => void;
+}> = ({ options, active, loading, onPick, onHover }) => {
+  const { t } = useApp();
+  return (
+    <ul
+      role="listbox"
+      className="absolute bottom-full left-0 mb-1 w-72 max-h-60 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-1 z-20"
+    >
+      {options.map((m, i) => (
+        <li key={m.uid}>
+          <button
+            type="button"
+            role="option"
+            aria-selected={i === active}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              onPick(m);
+            }}
+            onMouseEnter={() => onHover(i)}
+            className={`w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs cursor-pointer ${i === active ? 'bg-blue-50 dark:bg-blue-950/40' : ''}`}
+          >
+            <span className="w-6 h-6 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center text-[10px] font-bold shrink-0">
+              {m.avatar ? <img src={m.avatar} alt="" className="w-full h-full object-cover" /> : m.uid === MENTION_ALL_UID ? '@' : m.name.slice(0, 1).toUpperCase()}
+            </span>
+            <span className="flex-1 truncate font-medium text-slate-700 dark:text-slate-200">{m.name}</span>
+            {m.uid === MENTION_ALL_UID && <span className="text-[10px] text-slate-400">{t.zaloChat.mention.everyoneHint}</span>}
+          </button>
+        </li>
+      ))}
+      {loading && <li className="px-2 py-1 text-[10px] text-slate-400">{t.zaloChat.mention.loading}</li>}
+      {!loading && options.length === 0 && <li className="px-2 py-1 text-[10px] text-slate-400">{t.zaloChat.mention.empty}</li>}
+      <li className="px-2 pt-1 text-[10px] text-slate-400">{t.zaloChat.mention.hint}</li>
+    </ul>
+  );
+};

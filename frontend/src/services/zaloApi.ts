@@ -6,6 +6,7 @@ import type {
   ZaloMediaPage,
   ZaloMediaSender,
   ZaloMessage,
+  ZaloReceiptSummary,
   ZaloTemplate,
   ZaloUnlinkedDriver,
 } from '../types';
@@ -64,6 +65,11 @@ export const getZaloMessages = async (threadId: string, limit = 80, beforeId?: n
   const res = await apiClient.get<ZaloMessage[]>(`/zalo/conversations/${encodeURIComponent(threadId)}/messages`, {
     params: { limit, ...(beforeId ? { before_id: beforeId } : {}) },
   });
+  return res.data;
+};
+
+export const getZaloReceipts = async (threadId: string): Promise<ZaloReceiptSummary> => {
+  const res = await apiClient.get<ZaloReceiptSummary>(`/zalo/conversations/${encodeURIComponent(threadId)}/receipts`);
   return res.data;
 };
 

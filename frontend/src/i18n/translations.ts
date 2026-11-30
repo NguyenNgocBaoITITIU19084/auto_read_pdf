@@ -1865,6 +1865,29 @@ export const translations = {
         repaired: "Xe {plate} đã chạy lại", repairedReturned: "Xe {plate} đã chạy lại — {name} đã về lại xe của mình", homeAway: "{name} đang lái tạm xe {plate} — bấm \"Trả về xe gốc\" khi sẵn sàng",
       },
     },
+    zaloChat: {
+      call: {
+        voice: "Cuộc gọi thoại", video: "Cuộc gọi video", missedVoice: "Cuộc gọi nhỡ", missedVideo: "Cuộc gọi video nhỡ",
+        group: "nhóm", hours: "{h} giờ {m} phút", minutes: "{m} phút", minutesSeconds: "{m} phút {s} giây", seconds: "{s} giây",
+      },
+      receipt: { sent: "Đã gửi", delivered: "Đã nhận", seen: "Đã xem", seenBy: "Đã xem: {names}" },
+      recalled: "Đã thu hồi",
+      recalledHint: "Tin này đã bị thu hồi trên Zalo — nội dung gốc vẫn được giữ lại ở đây.",
+      menu: {
+        reply: "Trả lời", copy: "Sao chép", forward: "Chuyển tiếp", recall: "Thu hồi", react: "Thả cảm xúc",
+        noZaloRef: "Tin đồng bộ từ điện thoại/Zalo PC, không thao tác được trên Zalo",
+        forwardTextOnly: "Chỉ chuyển tiếp được tin văn bản",
+        offline: "Zalo chưa kết nối",
+        recallConfirm: "Thu hồi tin này? Người nhận sẽ thấy tin đã bị thu hồi.",
+        copied: "Đã sao chép", recalledOk: "Đã thu hồi tin nhắn", failed: "Thao tác thất bại: {error}",
+      },
+      replyingTo: "Đang trả lời {name}", cancelReply: "Bỏ trả lời", you: "Bạn",
+      forward: {
+        title: "Chuyển tiếp tin nhắn", search: "Tìm hội thoại...", send: "Chuyển tiếp ({n})", cancel: "Huỷ",
+        done: "Đã chuyển tiếp tới {ok}/{total} hội thoại", group: "Nhóm",
+      },
+      mention: { everyone: "Tất cả", everyoneHint: "Nhắc mọi người trong nhóm", loading: "Đang tải thành viên...", empty: "Không có thành viên khớp", hint: "↑↓ chọn · Enter chèn · Esc đóng" },
+    },
     tour: {
       helpBtnTooltip: "Hướng dẫn sử dụng & Khám phá tính năng",
       helpMenuTitle: "Hướng Dẫn & Trợ Giúp",
@@ -3812,6 +3835,29 @@ export const translations = {
         returned: "{name} is back on truck {plate}",
         repaired: "Truck {plate} is running again", repairedReturned: "Truck {plate} is running again — {name} is back on it", homeAway: "{name} is on temporary truck {plate} — use \"Back to own truck\" when ready",
       },
+    },
+    zaloChat: {
+      call: {
+        voice: "Voice call", video: "Video call", missedVoice: "Missed call", missedVideo: "Missed video call",
+        group: "group", hours: "{h} h {m} min", minutes: "{m} min", minutesSeconds: "{m} min {s} s", seconds: "{s} s",
+      },
+      receipt: { sent: "Sent", delivered: "Delivered", seen: "Seen", seenBy: "Seen by: {names}" },
+      recalled: "Recalled",
+      recalledHint: "This message was recalled on Zalo — the original text is kept here.",
+      menu: {
+        reply: "Reply", copy: "Copy", forward: "Forward", recall: "Recall", react: "React",
+        noZaloRef: "Synced from the phone/Zalo PC: cannot act on it in Zalo",
+        forwardTextOnly: "Only text messages can be forwarded",
+        offline: "Zalo is not connected",
+        recallConfirm: "Recall this message? The recipient will see it was recalled.",
+        copied: "Copied", recalledOk: "Message recalled", failed: "Action failed: {error}",
+      },
+      replyingTo: "Replying to {name}", cancelReply: "Cancel reply", you: "You",
+      forward: {
+        title: "Forward message", search: "Search chats...", send: "Forward ({n})", cancel: "Cancel",
+        done: "Forwarded to {ok}/{total} chats", group: "Group",
+      },
+      mention: { everyone: "Everyone", everyoneHint: "Mention everyone in the group", loading: "Loading members...", empty: "No matching member", hint: "↑↓ pick · Enter insert · Esc close" },
     },
     tour: {
       helpBtnTooltip: "User Guide & Feature Walkthrough",

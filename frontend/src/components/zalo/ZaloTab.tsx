@@ -38,6 +38,20 @@ import { BookingFillSearch } from './BookingFillSearch';
 import { ZaloMediaPanel } from './ZaloMediaPanel';
 import { ChatImagePending } from './ChatImagePending';
 import {
+  CallBubble,
+  ForwardDialog,
+  MentionPicker,
+  MentionText,
+  MessageMenu,
+  QuoteBlock,
+  RecalledTag,
+  ReceiptLine,
+  ReplyBar,
+  mentionOptions,
+  type MessageAction,
+} from './ZaloChatParts';
+import { activeMentionQuery, insertMention, pruneMentions, type MentionPick } from './zaloChat';
+import {
   BOOKING_FIELD_KEYS,
   categoryOf,
   fillPlaceholders,
@@ -60,6 +74,7 @@ import {
   onArchivedImageError,
   messageHasImage,
   getZaloMessages,
+  getZaloReceipts,
   getZaloSession,
   getZaloTemplates,
   getZaloUnlinkedDrivers,
@@ -83,6 +98,8 @@ import type {
   ZaloMessage,
   ZaloTemplate,
   ZaloUnlinkedDriver,
+  ZaloGroupMember,
+  ZaloReceiptSummary,
 } from '../../types';
 
 export interface ZaloDraftRequest {
@@ -375,6 +392,21 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   });
   const [historyPrompt, setHistoryPrompt] = useState<{ conv: ZaloConversation; counts: ZaloHistoryCounts } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; conv: ZaloConversation } | null>(null);
+  // Right-click menu of a message, the message being replied to / forwarded, and where our last message stands.
+  const [msgMenu, setMsgMenu] = useState<{ x: number; y: number; m: ZaloMessage } | null>(null);
+  const [replyTo, setReplyTo] = useState<ZaloMessage | null>(null);
+  const [forwardFor, setForwardFor] = useState<ZaloMessage | null>(null);
+  const [forwarding, setForwarding] = useState(false);
+  const [receipt, setReceipt] = useState<ZaloReceiptSummary | null>(null);
+  // @mentions: the people picked so far, the open group's members, the "@query" being typed.
+  const [mentionPicks, setMentionPicks] = useState<MentionPick[]>([]);
+  const [groupMembers, setGroupMembers] = useState<{ groupId: string; list: ZaloGroupMember[] } | null>(null);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState<{ start: number; query: string } | null>(null);
+  const [mentionActive, setMentionActive] = useState(0);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  // The incoming message we last told Zalo we saw, per chat (so a refresh does not repeat it).
+  const seenSentRef = useRef<Record<string, string>>({});
   const [linkCandidates, setLinkCandidates] = useState<ZaloLinkCandidate[]>([]);
   const [linkSearch, setLinkSearch] = useState('');
   const [linkingDriverId, setLinkingDriverId] = useState<number | null>(null);
@@ -460,6 +492,25 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           stickToBottomRef.current = true;
           setMessages(rows);
           setHasOlder(rows.length === MESSAGE_PAGE);
+        }
+        getZaloReceipts(threadId)
+          .then((r) => {
+            if (selectedThreadIdRef.current === threadId) setReceipt(r);
+          })
+          .catch(() => {});
+        // Tell Zalo we saw the newest incoming message, once per message, only while the app is in front.
+        const latestIn = [...rows].reverse().find((r) => r.direction === 'in' && r.cli_msg_id);
+        if (
+          latestIn?.msg_id &&
+          seenSentRef.current[threadId] !== latestIn.msg_id &&
+          electronAPI?.zaloSendSeen &&
+          bridgeState.status === 'connected' &&
+          (typeof document === 'undefined' || document.hasFocus())
+        ) {
+          seenSentRef.current[threadId] = latestIn.msg_id;
+          electronAPI.zaloSendSeen({ threadId }).catch(() => {
+            delete seenSentRef.current[threadId];
+          });
         }
         // The chat is on screen, so whatever just arrived in it has been read.
         const read = await markZaloConversationRead(threadId).catch(() => null);
@@ -836,6 +887,11 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   useEffect(() => {
     clearAttachments();
     setLightboxId(null);
+    setReplyTo(null);
+    setMentionPicks([]);
+    setMentionQuery(null);
+    setReceipt(null);
+    setMsgMenu(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedThreadId]);
 
@@ -876,9 +932,14 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           text,
           displayName: selectedConv.display_name,
           phone: selectedConv.phone,
+          quoteMessageId: replyTo?.id ?? null,
+          mentions: selectedConv.thread_type === 'group' ? pruneMentions(text, mentionPicks) : [],
         });
       }
       setComposerText('');
+      setReplyTo(null);
+      setMentionPicks([]);
+      setMentionQuery(null);
       stickToBottomRef.current = true;
       await loadMessages(selectedConv.thread_id, selectedConv, true);
     } catch (e: any) {
@@ -886,6 +947,119 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     } finally {
       setSending(false);
     }
+  };
+
+  const zc = t.zaloChat;
+  const fillT = (tpl: string, vars: Record<string, string | number>) =>
+    tpl.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''));
+  const failToast = (e: any) => addToast(fillT(zc.menu.failed, { error: e?.message || String(e) }), 'error');
+
+  const openMessageMenu = (e: React.MouseEvent, m: ZaloMessage) => {
+    e.preventDefault();
+    setMsgMenu({ x: e.clientX, y: e.clientY, m });
+  };
+
+  const handleMessageAction = async (m: ZaloMessage, action: MessageAction) => {
+    if (typeof action === 'object') {
+      try {
+        await electronAPI?.zaloReact?.({ messageId: m.id, icon: action.react });
+        if (selectedConv) await loadMessages(selectedConv.thread_id, selectedConv, true);
+      } catch (e) {
+        failToast(e);
+      }
+      return;
+    }
+    if (action === 'copy') {
+      try {
+        await navigator.clipboard.writeText(m.content || '');
+        addToast(zc.menu.copied, 'success');
+      } catch (e) {
+        failToast(e);
+      }
+    } else if (action === 'reply') {
+      setReplyTo(m);
+      composerRef.current?.focus();
+    } else if (action === 'forward') {
+      setForwardFor(m);
+    } else if (action === 'recall') {
+      if (!window.confirm(zc.menu.recallConfirm)) return;
+      try {
+        await electronAPI?.zaloRecall?.({ messageId: m.id });
+        addToast(zc.menu.recalledOk, 'success');
+        if (selectedConv) await loadMessages(selectedConv.thread_id, selectedConv, true);
+      } catch (e) {
+        failToast(e);
+      }
+    }
+  };
+
+  const handleForward = async (targets: ZaloConversation[]) => {
+    if (!forwardFor || !electronAPI?.zaloForward) return;
+    setForwarding(true);
+    try {
+      const res = await electronAPI.zaloForward({
+        messageId: forwardFor.id,
+        targets: targets.map((c) => ({ threadId: c.thread_id, threadType: c.thread_type, displayName: c.display_name })),
+      });
+      const ok = res.filter((r) => r.ok).length;
+      addToast(fillT(zc.forward.done, { ok, total: targets.length }), ok === targets.length ? 'success' : 'error');
+      setForwardFor(null);
+      loadConversations();
+    } catch (e) {
+      failToast(e);
+    } finally {
+      setForwarding(false);
+    }
+  };
+
+  // Members of the open group, fetched from Zalo the first time "@" is typed in it.
+  const ensureGroupMembers = useCallback(
+    async (groupId: string) => {
+      if (!electronAPI?.zaloGroupMembers || groupMembers?.groupId === groupId || membersLoading) return;
+      setMembersLoading(true);
+      try {
+        const list = await electronAPI.zaloGroupMembers({ groupId });
+        if (selectedThreadIdRef.current === groupId) setGroupMembers({ groupId, list });
+      } catch {
+        // the picker still offers "@Tất cả"
+      } finally {
+        setMembersLoading(false);
+      }
+    },
+    [electronAPI, groupMembers, membersLoading]
+  );
+
+  const mentionList = useMemo(
+    () =>
+      mentionQuery && selectedConv?.thread_type === 'group'
+        ? mentionOptions(groupMembers?.groupId === selectedConv.thread_id ? groupMembers.list : [], mentionQuery.query, zc.mention.everyone)
+        : [],
+    [mentionQuery, selectedConv, groupMembers, zc.mention.everyone]
+  );
+
+  const updateMentionQuery = (text: string, caret: number) => {
+    if (selectedConv?.thread_type !== 'group' || !isConnected) {
+      setMentionQuery(null);
+      return;
+    }
+    const q = activeMentionQuery(text, caret);
+    setMentionQuery(q);
+    setMentionActive(0);
+    if (q) void ensureGroupMembers(selectedConv.thread_id);
+  };
+
+  const pickMention = (member: ZaloGroupMember) => {
+    const el = composerRef.current;
+    if (!mentionQuery) return;
+    const caret = el?.selectionStart ?? composerText.length;
+    const next = insertMention(composerText, caret, mentionQuery.start, member.name);
+    setComposerText(next.text);
+    setMentionPicks((p) => [...p.filter((x) => x.uid !== member.uid), { uid: member.uid, name: member.name }]);
+    setMentionQuery(null);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(next.caret, next.caret);
+    });
   };
 
   // Images of the open chat in order, for the viewer's previous/next.
@@ -1941,12 +2115,28 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     if (group.length > 1) return renderPhotoGroup(group);
                     const m = group[0];
                     const isOut = m.direction === 'out';
+                    const recalled = !!m.recalled_at;
+                    const receiptLine =
+                      isOut && receipt?.last_out_id === m.id ? (
+                        <ReceiptLine receipt={receipt} isGroup={selectedConv?.thread_type === 'group'} />
+                      ) : null;
+                    if (m.msg_type === 'call') {
+                      return (
+                        <div key={m.id} className="flex flex-col items-center" onContextMenu={(e) => openMessageMenu(e, m)}>
+                          <CallBubble m={m} time={formatZaloDateTime(m.created_at)} />
+                          {receiptLine}
+                        </div>
+                      );
+                    }
                     const sticker = stickerImageUrl(m.content);
                     if (sticker) {
                       // Stickers stand on their own like in Zalo: no bubble, time underneath.
                       return (
                         <div key={m.id} className={`group flex ${isOut ? 'justify-end' : 'justify-start'}`}>
-                          <div className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}>
+                          <div
+                            className={`flex flex-col ${isOut ? 'items-end' : 'items-start'} ${recalled ? 'opacity-50' : ''}`}
+                            onContextMenu={(e) => openMessageMenu(e, m)}
+                          >
                             <img
                               src={sticker}
                               alt="Sticker"
@@ -1961,9 +2151,11 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                                 e.currentTarget.replaceWith(span);
                               }}
                             />
-                            <ReactionBar reactions={m.reactions} isOut={isOut} />
+                            {!recalled && <ReactionBar reactions={m.reactions} isOut={isOut} />}
                             {renderBookingScan(m, isOut)}
                             <span className="text-[10px] text-slate-400 mt-0.5">{formatZaloDateTime(m.created_at)}</span>
+                            {recalled && <RecalledTag isOut={false} />}
+                            {receiptLine}
                           </div>
                         </div>
                       );
@@ -1972,12 +2164,15 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       <div key={m.id} className={`group flex ${isOut ? 'justify-end' : 'justify-start'}`}>
                         <div className={`flex flex-col max-w-[72%] ${isOut ? 'items-end' : 'items-start'}`}>
                         <div
+                          onContextMenu={(e) => openMessageMenu(e, m)}
+                          title={recalled ? zc.recalledHint : undefined}
                           className={`rounded-xl px-3.5 py-2 text-xs shadow-sm ${
                             isOut
                               ? 'bg-blue-600 text-white rounded-br-none'
                               : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-none'
-                          }`}
+                          } ${recalled ? 'opacity-60 border-dashed' : ''}`}
                         >
+                          <QuoteBlock raw={m.quote_json} isOut={isOut} />
                           {m.msg_type === 'image' && !messageHasImage(m) && <ChatImagePending m={m} isOut={isOut} />}
                           {messageHasImage(m) && (
                             <button
@@ -2024,8 +2219,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                           {m.content &&
                             !(m.msg_type === 'file' && m.media_url) &&
                             !(m.msg_type === 'image' && m.media_url && isPhotoPlaceholder(m.content)) && (
-                            <div className="whitespace-pre-wrap break-words leading-relaxed">
-                              <LinkifiedText text={m.content} isOut={isOut} />
+                            <div className={`whitespace-pre-wrap break-words leading-relaxed ${recalled ? 'line-through decoration-1' : ''}`}>
+                              <MentionText
+                                content={m.content}
+                                mentionsJson={m.mentions_json}
+                                isOut={isOut}
+                                renderText={(text) => <LinkifiedText text={text} isOut={isOut} />}
+                              />
                             </div>
                           )}
                           <div
@@ -2033,12 +2233,14 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                               isOut ? 'text-blue-100 justify-end' : 'text-slate-400'
                             }`}
                           >
+                            {recalled && <RecalledTag isOut={isOut} />}
                             <span>{formatZaloDateTime(m.created_at)}</span>
                             {m.booking_no && <span className="font-semibold">#{m.booking_no}</span>}
                           </div>
                         </div>
-                        <ReactionBar reactions={m.reactions} isOut={isOut} />
+                        {!recalled && <ReactionBar reactions={m.reactions} isOut={isOut} />}
                         {renderBookingScan(m, isOut)}
+                        {receiptLine}
                         </div>
                       </div>
                     );
@@ -2099,6 +2301,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     {composerNeedsBooking && <BookingFillSearch onPick={insertTaskIntoComposer} />}
                   </div>
                 )}
+                {replyTo && <ReplyBar m={replyTo} onCancel={() => setReplyTo(null)} />}
                 {attachments.length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {attachments.map((a) => (
@@ -2150,6 +2353,15 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     <Paperclip className="w-4 h-4" />
                   </button>
                   <div className="relative flex-1 flex">
+                  {mentionQuery && shortcutOptions.length === 0 && (
+                    <MentionPicker
+                      options={mentionList}
+                      active={mentionActive}
+                      loading={membersLoading}
+                      onPick={pickMention}
+                      onHover={setMentionActive}
+                    />
+                  )}
                   {shortcutOptions.length > 0 && (
                     <ul className="absolute bottom-full left-0 mb-1 w-80 max-h-56 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-1 z-20">
                       {shortcutOptions.map((tpl, i) => (
@@ -2177,6 +2389,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     </ul>
                   )}
                   <textarea
+                    ref={composerRef}
                     rows={3}
                     value={composerText}
                     onPaste={(e) => {
@@ -2186,8 +2399,33 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       e.preventDefault();
                       addAttachments(files);
                     }}
-                    onChange={(e) => setComposerText(e.target.value)}
+                    onChange={(e) => {
+                      setComposerText(e.target.value);
+                      updateMentionQuery(e.target.value, e.target.selectionStart ?? e.target.value.length);
+                    }}
                     onKeyDown={(e) => {
+                      if (mentionQuery && shortcutOptions.length === 0 && mentionList.length > 0) {
+                        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          const step = e.key === 'ArrowDown' ? 1 : -1;
+                          setMentionActive((i) => (i + step + mentionList.length) % mentionList.length);
+                          return;
+                        }
+                        if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                          e.preventDefault();
+                          pickMention(mentionList[Math.min(mentionActive, mentionList.length - 1)]);
+                          return;
+                        }
+                      }
+                      if (mentionQuery && e.key === 'Escape') {
+                        e.preventDefault();
+                        setMentionQuery(null);
+                        return;
+                      }
+                      if (e.key === 'Escape' && replyTo) {
+                        setReplyTo(null);
+                        return;
+                      }
                       if (shortcutOptions.length > 0) {
                         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                           e.preventDefault();
@@ -2410,6 +2648,25 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       )}
 
       {/* Right-click menu on a conversation */}
+      {msgMenu && (
+        <MessageMenu
+          m={msgMenu.m}
+          x={msgMenu.x}
+          y={msgMenu.y}
+          connected={isConnected}
+          onAction={(action) => void handleMessageAction(msgMenu.m, action)}
+          onClose={() => setMsgMenu(null)}
+        />
+      )}
+      {forwardFor && (
+        <ForwardDialog
+          m={forwardFor}
+          conversations={conversations}
+          busy={forwarding}
+          onSend={(targets) => void handleForward(targets)}
+          onClose={() => setForwardFor(null)}
+        />
+      )}
       {ctxMenu && (
         <div
           className="fixed z-[70] w-56 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl text-xs"
