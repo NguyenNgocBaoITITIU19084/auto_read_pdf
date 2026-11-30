@@ -37,6 +37,7 @@ import { ZaloTemplateManager, type TemplateSelection } from './ZaloTemplateManag
 import { BookingFillSearch } from './BookingFillSearch';
 import { ZaloMediaPanel } from './ZaloMediaPanel';
 import { ChatImagePending } from './ChatImagePending';
+import { CreateGroupDialog, ZaloGroupPanel } from './ZaloGroupPanel';
 import {
   CallBubble,
   ForwardDialog,
@@ -375,6 +376,10 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const [lightboxList, setLightboxList] = useState<ZaloMessage[] | null>(null);
   // The right panel shows the open chat's photos, files and links instead of today's tasks.
   const [mediaPanelOpen, setMediaPanelOpen] = useState(false);
+  const [groupPanelOpen, setGroupPanelOpen] = useState(false);
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  // Bumped when Zalo reports a change in the open group, so its panel reloads.
+  const [groupRefreshKey, setGroupRefreshKey] = useState(0);
   const [linkTarget, setLinkTarget] = useState<ZaloConversation | null>(null);
   const [bookingSummary, setBookingSummary] = useState({ pending_review: 0, in_progress: 0 });
   // The Booking tab's "Đọc & Kiểm Tra Booking" window, opened here on bookings read from Zalo
@@ -696,6 +701,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       const openId = selectedThreadIdRef.current;
       if (!openId) return;
       const threadId = payload?.message?.thread_id || payload?.conversation?.thread_id;
+      if (payload?.group && threadId === openId) setGroupRefreshKey((k) => k + 1);
       // History/contact syncs carry no thread id: refresh the open chat too.
       if (!threadId || threadId === openId) {
         loadMessagesRef.current(openId, undefined, true);
@@ -906,7 +912,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const handleSend = async () => {
     const text = composerText.trim();
     const files = attachments;
-    if ((!text && files.length === 0) || !selectedConv || sending) return;
+    if ((!text && files.length === 0) || !selectedConv || sending || selectedConv.left_at) return;
     if (!isConnected || !electronAPI?.zaloSendMessage) {
       addToast('Zalo chưa kết nối — tin nhắn CHƯA được gửi. Hãy kết nối lại rồi gửi.', 'error');
       return;
@@ -987,6 +993,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     } else if (action === 'reply') {
       setReplyTo(m);
       composerRef.current?.focus();
+    } else if (action === 'scan') {
+      await handleScanMessage(m);
     } else if (action === 'forward') {
       setForwardFor(m);
     } else if (action === 'recall') {
@@ -1721,6 +1729,16 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             Gửi nhiều tài xế
           </button>
 
+          {bridgeState.status === 'connected' && electronAPI?.zaloCreateGroup && (
+            <button
+              onClick={() => setCreateGroupOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5" />
+              {t.zaloGroup.create}
+            </button>
+          )}
+
           <button
             onClick={() => setShowFindDriverModal(true)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
@@ -2045,8 +2063,29 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                {selectedConv.thread_type === 'group' && (
+                  <button
+                    onClick={() => {
+                      setGroupPanelOpen((v) => !v);
+                      setMediaPanelOpen(false);
+                    }}
+                    title={t.zaloGroup.manage}
+                    aria-pressed={groupPanelOpen}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                      groupPanelOpen
+                        ? 'bg-blue-600 text-white hover:bg-blue-700'
+                        : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span className="hidden xl:inline">{t.zaloGroup.manage}</span>
+                  </button>
+                )}
                 <button
-                  onClick={() => setMediaPanelOpen((v) => !v)}
+                  onClick={() => {
+                    setMediaPanelOpen((v) => !v);
+                    setGroupPanelOpen(false);
+                  }}
                   title="Ảnh, file, link của cuộc trò chuyện này"
                   aria-pressed={mediaPanelOpen}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
@@ -2353,6 +2392,11 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   </button>
                 </div>
 
+                {selectedConv.left_at && (
+                  <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 rounded-md bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5">
+                    {t.zaloGroup.leftNotice}
+                  </p>
+                )}
                 {!isConnected && (
                   <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
                     Zalo chưa kết nối — không gửi được tin. Bấm "Kết nối lại" hoặc đăng nhập QR ở trên.
@@ -2458,6 +2502,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   )}
                   <textarea
                     ref={composerRef}
+                    disabled={!!selectedConv.left_at}
                     rows={3}
                     value={composerText}
                     onPaste={(e) => {
@@ -2523,7 +2568,11 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   <button
                     onClick={handleSend}
                     disabled={
-                      (!composerText.trim() && attachments.length === 0) || sending || !isConnected || composerPlaceholders.length > 0
+                      (!composerText.trim() && attachments.length === 0) ||
+                      sending ||
+                      !isConnected ||
+                      composerPlaceholders.length > 0 ||
+                      !!selectedConv.left_at
                     }
                     className="px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                   >
@@ -2538,7 +2587,22 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
 
         {/* Right: Context Panel (Today's tasks & safe tips) */}
         <div className="w-72 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shrink-0 overflow-hidden">
-          {mediaPanelOpen && selectedConv ? (
+          {groupPanelOpen && selectedConv?.thread_type === 'group' ? (
+            <ZaloGroupPanel
+              conv={selectedConv}
+              ownId={bridgeState.uid || ''}
+              connected={isConnected}
+              conversations={conversations}
+              refreshKey={groupRefreshKey}
+              onClose={() => setGroupPanelOpen(false)}
+              onChanged={() => {
+                loadConversations();
+                getZaloConversation(selectedConv.thread_id)
+                  .then((c) => c && setSelectedConvSnapshot(c))
+                  .catch(() => {});
+              }}
+            />
+          ) : mediaPanelOpen && selectedConv ? (
             <ZaloMediaPanel
               conv={selectedConv}
               onClose={() => setMediaPanelOpen(false)}
@@ -2722,8 +2786,20 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           x={msgMenu.x}
           y={msgMenu.y}
           connected={isConnected}
+          canScan={isBookingCandidate(msgMenu.m)}
           onAction={(action) => void handleMessageAction(msgMenu.m, action)}
           onClose={() => setMsgMenu(null)}
+        />
+      )}
+      {createGroupOpen && (
+        <CreateGroupDialog
+          conversations={conversations}
+          onClose={() => setCreateGroupOpen(false)}
+          onCreated={(groupId) => {
+            setCreateGroupOpen(false);
+            loadConversations();
+            setSelectedThreadId(groupId);
+          }}
         />
       )}
       {forwardFor && (

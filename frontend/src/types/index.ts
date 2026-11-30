@@ -550,6 +550,14 @@ export interface ElectronAPI {
   }) => Promise<{ sent: number; failed: number }>;
   zaloSendSeen?: (payload: { threadId: string }) => Promise<{ sent: boolean; msgId?: string }>;
   zaloGroupMembers?: (payload: { groupId: string; refresh?: boolean }) => Promise<ZaloGroupMember[]>;
+  zaloGroupInfo?: (payload: { groupId: string; refresh?: boolean }) => Promise<ZaloGroupInfo>;
+  zaloCreateGroup?: (payload: { name: string; memberIds: string[] }) => Promise<{ groupId: string; errorMembers: string[] }>;
+  zaloRenameGroup?: (payload: { groupId: string; name: string }) => Promise<{ ok: boolean }>;
+  zaloAddGroupMembers?: (payload: { groupId: string; memberIds: string[] }) => Promise<{ errorMembers: string[] }>;
+  zaloRemoveGroupMembers?: (payload: { groupId: string; memberIds: string[] }) => Promise<{ errorMembers: string[] }>;
+  zaloSetGroupDeputy?: (payload: { groupId: string; memberId: string; on: boolean }) => Promise<{ ok: boolean }>;
+  zaloLeaveGroup?: (payload: { groupId: string }) => Promise<{ ok: boolean }>;
+  zaloListFriends?: (payload?: { refresh?: boolean }) => Promise<ZaloPerson[]>;
   zaloSendFiles?: (payload: {
     threadId: string;
     threadType?: 'user' | 'group';
@@ -598,6 +606,8 @@ export interface ZaloConversation {
   hidden?: number;
   /** 1 = booking files sent here are read into the review queue. */
   watch_booking?: number;
+  /** When we left / were removed from this group ('' = still in it). */
+  left_at?: string;
   last_message_preview: string;
   last_message_at: string;
   last_direction: string;
@@ -722,6 +732,28 @@ export interface ZaloGroupMember {
   uid: string;
   name: string;
   avatar: string;
+}
+
+export type ZaloGroupRole = 'owner' | 'deputy' | 'member';
+
+export interface ZaloGroupInfo {
+  groupId: string;
+  name: string;
+  avatar: string;
+  ownerId: string;
+  deputyIds: string[];
+  myRole: ZaloGroupRole;
+  members: (ZaloGroupMember & { role: ZaloGroupRole })[];
+}
+
+/** Someone to add to a group: a Zalo friend or a 1:1 chat in the app. */
+export interface ZaloPerson {
+  uid: string;
+  name: string;
+  avatar: string;
+  phone: string;
+  /** Linked driver / plate, for search. */
+  extra?: string;
 }
 
 export type ZaloBookingScanStatus =
