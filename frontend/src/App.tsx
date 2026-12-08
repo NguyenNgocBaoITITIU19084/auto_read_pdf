@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { isNewIncoming, playZaloDing } from './components/zalo/zaloSound';
 import { Header } from './components/common/Header';
 import { Tabs, TabId } from './components/common/Tabs';
 import type { BookingPasteRequest } from './components/booking/BookingTab';
@@ -102,7 +103,10 @@ export const App: React.FC = () => {
     refreshZaloUnread();
     getGmailUnreadCount().then(setGmailUnreadCount).catch(() => {});
     getOutlookUnreadCount().then(setOutlookUnreadCount).catch(() => {});
-    const unsubMsg = window.electronAPI?.onZaloMessageReceived?.(() => refreshZaloUnread());
+    const unsubMsg = window.electronAPI?.onZaloMessageReceived?.((payload: unknown) => {
+      refreshZaloUnread();
+      if (isNewIncoming(payload)) playZaloDing();
+    });
     const unsubOpen = window.electronAPI?.onZaloOpenThread?.((data) => {
       if (data?.threadId) setZaloThreadId(data.threadId);
       setActiveTab('zalo');

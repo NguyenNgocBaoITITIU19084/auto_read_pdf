@@ -45,6 +45,8 @@ import {
   Truck,
   UserPlus,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
@@ -56,6 +58,7 @@ import { ZaloTemplateManager, type TemplateSelection } from './ZaloTemplateManag
 import { BookingFillSearch } from './BookingFillSearch';
 import { ZaloMediaPanel } from './ZaloMediaPanel';
 import { ZaloMessageSearch } from './ZaloMessageSearch';
+import { isZaloSoundOn, playZaloDing, setZaloSoundOn } from './zaloSound';
 import { ChatImagePending } from './ChatImagePending';
 import { CreateGroupDialog, ZaloGroupPanel } from './ZaloGroupPanel';
 import { ContainerLookupCard } from './ContainerLookupCard';
@@ -409,6 +412,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   // The right panel shows the open chat's photos, files and links instead of today's tasks.
   const [mediaPanelOpen, setMediaPanelOpen] = useState(false);
   const [messageSearchOpen, setMessageSearchOpen] = useState(false);
+  const [soundOn, setSoundOn] = useState(isZaloSoundOn);
+  useEffect(() => {
+    const onChange = (e: Event) => setSoundOn(!!(e as CustomEvent<boolean>).detail);
+    window.addEventListener('zalo-sound-changed', onChange);
+    return () => window.removeEventListener('zalo-sound-changed', onChange);
+  }, []);
   const [groupPanelOpen, setGroupPanelOpen] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   // Bumped when Zalo reports a change in the open group, so its panel reloads.
@@ -2055,6 +2064,23 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
 
           {bridgeState.status === 'connected' ? (
             <>
+              <button
+                onClick={() => {
+                  const next = !soundOn;
+                  setZaloSoundOn(next);
+                  if (next) playZaloDing(true);
+                }}
+                aria-pressed={soundOn}
+                aria-label={soundOn ? 'Tắt âm báo tin nhắn mới' : 'Bật âm báo tin nhắn mới'}
+                title={soundOn ? 'Âm báo tin nhắn mới: đang BẬT (bấm để tắt)' : 'Âm báo tin nhắn mới: đang TẮT (bấm để bật)'}
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-lg cursor-pointer ${
+                  soundOn
+                    ? 'bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-900/30 dark:text-blue-300'
+                    : 'bg-slate-100 text-slate-400 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-500'
+                }`}
+              >
+                {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              </button>
               <button
                 onClick={handleSyncContacts}
                 disabled={syncingContacts}
