@@ -113,6 +113,28 @@ function callFromNotice(text) {
   return { video: /video/i.test(t), missed: /nhỡ/i.test(t), group: /nhóm/i.test(t), duration: 0, text: t };
 }
 
+const MAX_GIF_BYTES = 15 * 1024 * 1024;
+
+/** Giphy results from Zalo as the picker needs them; entries without an https GIF are dropped. */
+function gifsFromGiphy(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const g of list) {
+    const media = g?.original?.url ? g.original : g?.hd?.url ? g.hd : g?.normal;
+    const url = String(media?.url || '');
+    if (!g?.id || !/^https:\/\//i.test(url)) continue;
+    const preview = String(g.preview?.url || g.normal?.url || url);
+    out.push({
+      id: String(g.id),
+      url,
+      previewUrl: /^https:\/\//i.test(preview) ? preview : url,
+      width: Number(media.width) || 0,
+      height: Number(media.height) || 0,
+    });
+  }
+  return out;
+}
+
 function parseObjectPayload(obj, rawMsgType = '') {
   if (!obj || typeof obj !== 'object') return null;
   const params = safeJsonParse(obj.params) || (typeof obj.params === 'object' ? obj.params : null);
@@ -1714,6 +1736,57 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     return { sent: 1, recorded };
   }
 
+  // --- GIF: Zalo's own Giphy search (trending when no keyword), sent as an animated photo ---
+  // Only a GIF this bridge listed can be sent: the renderer passes its id, never a URL to fetch.
+  const gifCache = new Map();
+  async function searchGifs({ keyword = '' } = {}) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const word = String(keyword).trim().slice(0, 50);
+    const res = word ? await api.searchGiphyGif(word, 0, 30) : await api.getGiphyGifTrending(0, 30);
+    const list = gifsFromGiphy(res?.data_list);
+    for (const g of list) gifCache.set(g.id, g);
+    if (gifCache.size > 600) {
+      for (const id of [...gifCache.keys()].slice(0, gifCache.size - 600)) gifCache.delete(id);
+    }
+    return list;
+  }
+
+  async function sendGif({ threadId, threadType = 'user', gif, displayName = '', phone = '' }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const known = gifCache.get(String(gif?.id || ''));
+    if (!known) throw new Error('GIF không còn trong danh sách, hãy tìm lại.');
+    const res = await fetch(known.url, { signal: AbortSignal.timeout(30000) });
+    if (!res.ok) throw new Error(`Không tải được GIF (${res.status}).`);
+    const data = Buffer.from(await res.arrayBuffer());
+    if (data.length > MAX_GIF_BYTES) throw new Error('GIF quá lớn để gửi qua Zalo.');
+    if (data.subarray(0, 4).toString('latin1') !== 'GIF8') throw new Error('Tệp tải về không phải GIF.');
+    const zType = threadType === 'group' ? ThreadType.Group : ThreadType.User;
+    const sent = await api.sendMessage(
+      {
+        msg: '',
+        attachments: [
+          { data, filename: `gif_${known.id}.gif`, metadata: { totalSize: data.length, width: known.width, height: known.height } },
+        ],
+      },
+      String(threadId),
+      zType
+    );
+    const msgId = Array.isArray(sent?.attachment) && sent.attachment[0]?.msgId ? String(sent.attachment[0].msgId) : '';
+    const recorded = await backendRequest('POST', '/api/v1/zalo/messages/outgoing', {
+      thread_id: String(threadId),
+      msg_id: msgId || `local_${Date.now()}`,
+      thread_type: threadType === 'group' ? 'group' : 'user',
+      display_name: displayName,
+      phone,
+      msg_type: 'image',
+      content: '',
+      media_url: known.url,
+      status: 'sent',
+    });
+    sendToRenderer('zalo-message-received', { conversation: { thread_id: String(threadId) } });
+    return { sent: 1, recorded };
+  }
+
   // A recorded clip (AAC in .m4a, from the composer) sent as a native Zalo voice message.
   async function sendVoice({ threadId, threadType = 'user', data, displayName = '', phone = '' }) {
     if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
@@ -1790,6 +1863,8 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     stickerKeywords,
     searchStickers,
     sendSticker,
+    searchGifs,
+    sendGif,
     findUserByPhone,
     syncContacts,
     syncMessagesFromPhone,
@@ -1815,6 +1890,6 @@ module.exports = {
   createZaloBridge,
   _test: {
     parseObjectPayload, parseSyncedMessage, parseIncomingMessage, describeCall, normalizeMentions, buildMentions,
-    quoteFromData, undoItems, forwardKind, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect, isSyncedRecall,
+    quoteFromData, undoItems, forwardKind, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect, isSyncedRecall, gifsFromGiphy,
   },
 };

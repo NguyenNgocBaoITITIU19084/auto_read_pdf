@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Search, Smile, Sticker } from 'lucide-react';
-import type { ZaloSticker } from '../../types';
+import type { ZaloGif, ZaloSticker } from '../../types';
+import { ZaloGifPicker } from './ZaloGifPicker';
 
 /** Common emoji by group, the way Zalo's own picker opens. No library: a short list is all a work chat needs. */
 export const EMOJI_GROUPS: { title: string; emoji: string[] }[] = [
@@ -54,7 +55,7 @@ export function rememberSticker(sticker: ZaloSticker): ZaloSticker[] {
   return next;
 }
 
-type Tab = 'emoji' | 'sticker';
+type Tab = 'emoji' | 'sticker' | 'gif';
 
 /** A failed sticker call, in words: an app that was not restarted after an update has no handler for it yet. */
 export function stickerError(e: unknown): string {
@@ -70,6 +71,9 @@ interface Props {
   connected: boolean;
   keywords?: () => Promise<string[]>;
   search?: (payload: { keyword: string }) => Promise<ZaloSticker[]>;
+  /** GIF tab: shown when both are given. */
+  searchGifs?: (payload: { keyword: string }) => Promise<ZaloGif[]>;
+  onSendGif?: (gif: ZaloGif) => Promise<void>;
   /** The composer button that opens the panel: a click on it toggles instead of counting as outside. */
   toggleRef?: React.RefObject<HTMLElement | null>;
 }
@@ -82,6 +86,8 @@ export const ZaloExpressionPanel: React.FC<Props> = ({
   connected,
   keywords,
   search,
+  searchGifs,
+  onSendGif,
   toggleRef,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -218,11 +224,14 @@ export const ZaloExpressionPanel: React.FC<Props> = ({
       className="absolute bottom-full left-0 mb-2 z-30 w-[min(360px,calc(100vw-24px))] h-80 flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl overflow-hidden"
     >
       <div className="flex border-b border-slate-200 dark:border-slate-800 shrink-0" role="tablist">
-        {tabBtn('emoji', <Smile className="w-4 h-4" />, 'Biểu tượng cảm xúc')}
+        {tabBtn('emoji', <Smile className="w-4 h-4" />, onSendGif ? 'Biểu tượng' : 'Biểu tượng cảm xúc')}
         {tabBtn('sticker', <Sticker className="w-4 h-4" />, 'Nhãn dán')}
+        {onSendGif && tabBtn('gif', <span className="text-[10px] font-bold leading-none border border-current rounded px-0.5">GIF</span>, 'GIF')}
       </div>
 
-      {tab === 'emoji' ? (
+      {tab === 'gif' && onSendGif ? (
+        <ZaloGifPicker connected={connected} search={searchGifs} onSendGif={onSendGif} />
+      ) : tab === 'emoji' ? (
         <div className="flex-1 overflow-y-auto p-2 space-y-2">
           {EMOJI_GROUPS.map((g) => (
             <section key={g.title}>

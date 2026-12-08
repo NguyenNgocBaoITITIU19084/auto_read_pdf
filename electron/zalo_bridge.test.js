@@ -221,3 +221,21 @@ test('forwardKind: text, photo, link card and sticker forward; files, voice and 
   assert.equal(k({ msg_type: 'voice', media_url: 'https://voice-aac-dl.zdn.vn/a.m4a' }), null);
   assert.equal(k({ msg_type: 'text', content: 'đã thu hồi', recalled_at: '2026-12-08 10:00:00' }), null);
 });
+
+test('gifsFromGiphy: keeps https GIFs with size and preview, drops the rest', () => {
+  const list = _test.gifsFromGiphy([
+    {
+      id: 'a1',
+      original: { url: 'https://media.giphy.com/a1.gif', width: '480', height: '270' },
+      preview: { url: 'https://media.giphy.com/a1-preview.gif', width: 100, height: 56 },
+    },
+    { id: 'b2', original: { url: 'http://media.giphy.com/b2.gif', width: 1, height: 1 } },
+    { id: '', original: { url: 'https://media.giphy.com/c3.gif' } },
+    { id: 'd4', normal: { url: 'https://media.giphy.com/d4.gif', width: 200, height: 200 } },
+  ]);
+  assert.deepEqual(list, [
+    { id: 'a1', url: 'https://media.giphy.com/a1.gif', previewUrl: 'https://media.giphy.com/a1-preview.gif', width: 480, height: 270 },
+    { id: 'd4', url: 'https://media.giphy.com/d4.gif', previewUrl: 'https://media.giphy.com/d4.gif', width: 200, height: 200 },
+  ]);
+  assert.deepEqual(_test.gifsFromGiphy(null), []);
+});

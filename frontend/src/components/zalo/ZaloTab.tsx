@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ZaloVoiceNote, ZaloVoiceRecorder } from './ZaloVoiceRecorder';
 import { ZaloExpressionPanel } from './ZaloExpressionPanel';
+import { ZaloDrawingModal } from './ZaloDrawingModal';
+import { ZaloFeatureMenu } from './ZaloFeatureMenu';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -14,11 +16,13 @@ import {
   FileText,
   Images,
   Link2,
+  Loader2,
   Unlink,
   LogOut,
   MessageCircle,
   Paperclip,
   Plus,
+  Spline,
   QrCode,
   RefreshCw,
   ScanLine,
@@ -109,6 +113,7 @@ import type {
   ZaloBridgeState,
   ZaloConversation,
   ZaloMessage,
+  ZaloGif,
   ZaloSticker,
   ZaloTemplate,
   ZaloUnlinkedDriver,
@@ -1048,6 +1053,28 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     stickToBottomRef.current = true;
     await loadMessages(selectedConv.thread_id, selectedConv, true);
   };
+
+  const handleSendGif = async (gif: ZaloGif) => {
+    if (!selectedConv || selectedConv.left_at) return;
+    if (!isConnected || !electronAPI?.zaloSendGif) {
+      throw new Error(
+        electronAPI?.zaloSendGif
+          ? 'Zalo chưa kết nối — GIF CHƯA được gửi.'
+          : 'Bản app này chưa hỗ trợ gửi GIF — hãy khởi động lại ứng dụng'
+      );
+    }
+    await electronAPI.zaloSendGif({
+      threadId: selectedConv.thread_id,
+      threadType: selectedConv.thread_type,
+      gif: { id: gif.id },
+      displayName: selectedConv.display_name,
+      phone: selectedConv.phone,
+    });
+    stickToBottomRef.current = true;
+    await loadMessages(selectedConv.thread_id, selectedConv, true);
+  };
+
+  const [drawingOpen, setDrawingOpen] = useState(false);
 
   const handleSendVoice = async (blob: Blob) => {
     if (!selectedConv || selectedConv.left_at) return;
@@ -2686,7 +2713,31 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       connected={isConnected}
                       keywords={electronAPI?.zaloStickerKeywords}
                       search={electronAPI?.zaloSearchStickers}
+                      searchGifs={electronAPI?.zaloSearchGifs}
+                      onSendGif={handleSendGif}
                       toggleRef={expressionToggleRef}
+                    />
+                  )}
+                  <ZaloFeatureMenu
+                    disabled={sending || !!selectedConv.left_at}
+                    items={[
+                      {
+                        key: 'drawing',
+                        label: 'Vẽ hình',
+                        color: '#e91e8c',
+                        icon: <Spline className="w-4 h-4" />,
+                        onPick: () => setDrawingOpen(true),
+                      },
+                    ]}
+                  />
+                  {drawingOpen && (
+                    <ZaloDrawingModal
+                      onClose={() => setDrawingOpen(false)}
+                      onDone={(file) => {
+                        setDrawingOpen(false);
+                        addAttachments([file]);
+                        requestAnimationFrame(() => composerRef.current?.focus());
+                      }}
                     />
                   )}
                   <ZaloVoiceRecorder
@@ -2806,10 +2857,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       composerPlaceholders.length > 0 ||
                       !!selectedConv.left_at
                     }
-                    className="px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    aria-label={sending ? 'Đang gửi' : 'Gửi'}
+                    className="px-3 sm:px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                   >
-                    <Send className="w-3.5 h-3.5" />
-                    {sending ? 'Đang gửi...' : 'Gửi'}
+                    {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    {/* a narrow chat window keeps the room for typing: icon only there */}
+                    <span className="hidden sm:inline">{sending ? 'Đang gửi...' : 'Gửi'}</span>
                   </button>
                 </div>
               </div>

@@ -587,6 +587,15 @@ export interface ElectronAPI {
     displayName?: string;
     phone?: string;
   }) => Promise<{ sent: number }>;
+  /** Zalo's Giphy search; trending GIFs when the keyword is empty. */
+  zaloSearchGifs?: (payload: { keyword: string }) => Promise<ZaloGif[]>;
+  zaloSendGif?: (payload: {
+    threadId: string;
+    threadType?: 'user' | 'group';
+    gif: Pick<ZaloGif, 'id'>;
+    displayName?: string;
+    phone?: string;
+  }) => Promise<{ sent: number }>;
   /** macOS: ask for microphone access once (true when allowed). Elsewhere always true. */
   askMicrophoneAccess?: () => Promise<boolean>;
   zaloSendBatch?: (payload: { recipients: { threadId: string; threadType?: 'user' | 'group'; displayName?: string; phone?: string }[]; text: string; bookingNo?: string }) => Promise<{ threadId: string; ok: boolean; error?: string }[]>;
@@ -719,6 +728,15 @@ export interface ZaloSticker {
   type: number;
   url: string;
   text?: string;
+}
+
+/** A GIF from Zalo's Giphy search: `previewUrl` for the picker, `url` is what gets sent. */
+export interface ZaloGif {
+  id: string;
+  url: string;
+  previewUrl: string;
+  width: number;
+  height: number;
 }
 
 export interface ZaloMessage {
