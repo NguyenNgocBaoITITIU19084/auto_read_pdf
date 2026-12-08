@@ -558,6 +558,8 @@ export interface ElectronAPI {
   zaloSetGroupDeputy?: (payload: { groupId: string; memberId: string; on: boolean }) => Promise<{ ok: boolean }>;
   zaloLeaveGroup?: (payload: { groupId: string }) => Promise<{ ok: boolean }>;
   zaloOpenChatWindow?: (payload: { threadId: string; title?: string }) => Promise<void>;
+  zaloChatWindows?: () => Promise<string[]>;
+  onZaloChatWindows?: (cb: (threadIds: string[]) => void) => () => void;
   zaloListFriends?: (payload?: { refresh?: boolean }) => Promise<ZaloPerson[]>;
   zaloSendFiles?: (payload: {
     threadId: string;

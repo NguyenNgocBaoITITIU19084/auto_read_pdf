@@ -94,6 +94,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // --- Zalo messaging bridge ---
   zaloOpenChatWindow: (payload) => ipcRenderer.invoke('zalo-open-chat-window', payload),
+  zaloChatWindows: () => ipcRenderer.invoke('zalo-chat-windows'),
   zaloGetState: () => ipcRenderer.invoke('zalo-get-state'),
   zaloLoginQR: () => ipcRenderer.invoke('zalo-login-qr'),
   zaloReconnect: () => ipcRenderer.invoke('zalo-reconnect'),
@@ -146,6 +147,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_event, data) => callback(data);
     ipcRenderer.on('zalo-message-received', listener);
     return () => ipcRenderer.removeListener('zalo-message-received', listener);
+  },
+  onZaloChatWindows: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, ids) => callback(ids);
+    ipcRenderer.on('zalo-chat-windows', listener);
+    return () => ipcRenderer.removeListener('zalo-chat-windows', listener);
   },
   onZaloOpenThread: (callback) => {
     if (typeof callback !== 'function') return () => {};

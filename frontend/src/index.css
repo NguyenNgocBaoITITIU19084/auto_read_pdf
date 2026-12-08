@@ -34,3 +34,38 @@
 .dark ::-webkit-scrollbar-thumb:hover {
   background: rgba(71, 85, 105, 0.8);
 }
+
+/* Instant hover tooltip: <button data-tip="Tên chức năng">. Shown under the element, right-aligned so the
+   buttons at the right edge of a narrow window keep their tooltip on screen. */
+@layer components {
+  [data-tip] {
+    position: relative;
+  }
+  [data-tip]::after {
+    content: attr(data-tip);
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 60;
+    width: max-content;
+    max-width: 260px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: rgb(15 23 42 / 0.92);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.35;
+    white-space: normal;
+    text-align: left;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(-2px);
+    transition: opacity 0.12s ease 0.15s, transform 0.12s ease 0.15s;
+  }
+  [data-tip]:hover::after,
+  [data-tip]:focus-visible::after {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

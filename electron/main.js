@@ -131,6 +131,15 @@ function sendToRenderer(channel, payload) {
   }
 }
 
+/** Thread ids that have their own chat window open, so the main list can mark them. */
+function openChatWindowIds() {
+  return [...chatWindows.entries()].filter(([, w]) => !w.isDestroyed()).map(([id]) => id);
+}
+
+function announceChatWindows() {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('zalo-chat-windows', openChatWindowIds());
+}
+
 function openZaloChatWindow(threadId, title) {
   const existing = chatWindows.get(threadId);
   if (existing && !existing.isDestroyed()) {
@@ -157,7 +166,9 @@ function openZaloChatWindow(threadId, title) {
   const wc = win.webContents;
   win.on('closed', () => {
     if (chatWindows.get(threadId) === win) chatWindows.delete(threadId);
+    announceChatWindows();
   });
+  announceChatWindows();
   // The page sets its own <title>; keep the conversation name instead.
   win.on('page-title-updated', (e) => e.preventDefault());
   wc.setWindowOpenHandler(({ url }) => {
@@ -567,6 +578,10 @@ function registerIpc() {
     const threadId = String(payload?.threadId || '').trim();
     if (!threadId || threadId.length > 64) throw new Error('Invalid thread');
     openZaloChatWindow(threadId, String(payload?.title || '').slice(0, 120));
+  });
+  ipcMain.handle('zalo-chat-windows', (event) => {
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
+    return openChatWindowIds();
   });
   ipcMain.handle('zalo-get-state', (event) => {
     if (!isFromAppWindow(event)) throw new Error('Forbidden');

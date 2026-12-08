@@ -620,6 +620,32 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     }
   }, [initialThreadId]);
 
+  // Conversations that have their own chat window open (main window only): marked in the list, and a click
+  // brings that window forward instead of opening the conversation here as well.
+  const [windowThreadIds, setWindowThreadIds] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    if (soloThreadId || !electronAPI?.zaloChatWindows) return;
+    let alive = true;
+    electronAPI
+      .zaloChatWindows()
+      .then((ids) => alive && setWindowThreadIds(new Set(ids)))
+      .catch(() => {});
+    const off = electronAPI.onZaloChatWindows?.((ids) => setWindowThreadIds(new Set(ids)));
+    return () => {
+      alive = false;
+      off?.();
+    };
+  }, [soloThreadId, electronAPI]);
+
+  const openChatWindow = useCallback(
+    (c: { thread_id: string; driver_name?: string | null; display_name?: string | null }) => {
+      electronAPI
+        ?.zaloOpenChatWindow?.({ threadId: c.thread_id, title: c.driver_name || c.display_name || '' })
+        .catch((err: unknown) => addToast(`Không mở được cửa sổ: ${err instanceof Error ? err.message : err}`, 'error'));
+    },
+    [electronAPI, addToast],
+  );
+
   // A pop-out window stays on its one conversation.
   useEffect(() => {
     if (soloThreadId && selectedThreadId !== soloThreadId) setSelectedThreadId(soloThreadId);
@@ -1780,8 +1806,17 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
+      {/* Pop-out window: no page toolbar (that lives in the main window), only a slim line when Zalo is not connected */}
+      {soloThreadId && (bridgeState.status !== 'connected' || bridgeState.lastError) && (
+        <div className="px-3 py-1.5 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-2 shrink-0 min-w-0">
+          <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+          <span className="truncate" title={bridgeState.lastError || ''}>
+            {bridgeState.status === 'connected' ? bridgeState.lastError : 'Zalo chưa kết nối — kết nối lại ở cửa sổ chính.'}
+          </span>
+        </div>
+      )}
       {/* Top connection bar */}
-      <div className="px-4 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+      <div className={`${soloThreadId ? 'hidden' : 'flex'} px-4 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 items-center justify-between gap-3 shrink-0`}>
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
             <MessageCircle className="w-5 h-5 text-blue-600 dark:text-blue-400" />
@@ -2032,16 +2067,21 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 const title = conv.driver_name || conv.display_name || conv.thread_id;
                 // Unread rows read like Zalo's: bold name + preview, blue time, count pill, tinted row.
                 const isUnread = conv.unread_count > 0;
+                const inWindow = windowThreadIds.has(conv.thread_id);
                 return (
                   <button
                     key={conv.thread_id}
-                    onClick={() => setSelectedThreadId(conv.thread_id)}
+                    onClick={() => (inWindow ? openChatWindow(conv) : setSelectedThreadId(conv.thread_id))}
                     onContextMenu={(e) => {
                       // Our own menu instead of the app's native one (Copy/Inspect).
                       e.preventDefault();
                       setCtxMenu({ x: e.clientX, y: e.clientY, conv });
                     }}
-                    title={`${title}${conv.vehicle_plate ? ` • ${conv.vehicle_plate}` : ''} — chuột phải để gắn tài xế, ẩn...`}
+                    title={
+                      inWindow
+                        ? `${title} — đang mở ở cửa sổ chat riêng, bấm để hiện cửa sổ đó`
+                        : `${title}${conv.vehicle_plate ? ` • ${conv.vehicle_plate}` : ''} — chuột phải để gắn tài xế, ẩn...`
+                    }
                     className={`w-full text-left px-3 py-2.5 flex items-start gap-2.5 transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-blue-50/80 dark:bg-blue-950/40 border-l-2 border-blue-600'
@@ -2080,6 +2120,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 mt-0.5">
+                        {inWindow && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300">
+                            <ExternalLink className="w-2.5 h-2.5" />
+                            Cửa sổ riêng
+                          </span>
+                        )}
                         {conv.driver_id !== null && (
                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
                             <Truck className="w-2.5 h-2.5" />
@@ -2185,7 +2231,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       setGroupPanelOpen((v) => !v);
                       setMediaPanelOpen(false);
                     }}
-                    title={t.zaloGroup.manage}
+                    data-tip={t.zaloGroup.manage}
+                    aria-label={t.zaloGroup.manage}
                     aria-pressed={groupPanelOpen}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
                       groupPanelOpen
@@ -2202,7 +2249,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     setMediaPanelOpen((v) => !v);
                     setGroupPanelOpen(false);
                   }}
-                  title="Ảnh, file, link của cuộc trò chuyện này"
+                  data-tip="Ảnh, file, link của cuộc trò chuyện này"
+                  aria-label="Ảnh, file, link của cuộc trò chuyện này"
                   aria-pressed={mediaPanelOpen}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
                     mediaPanelOpen
@@ -2221,7 +2269,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       <button
                         onClick={() => handleUnlinkDriver(selectedConv)}
                         className="ml-0.5 p-0.5 rounded hover:bg-emerald-100 dark:hover:bg-emerald-900 cursor-pointer"
-                        title="Bỏ gắn tài xế"
+                        data-tip="Bỏ gắn tài xế"
+                        aria-label="Bỏ gắn tài xế"
                       >
                         <Unlink className="w-3.5 h-3.5" />
                       </button>
@@ -2229,7 +2278,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   ) : (
                     <button
                       onClick={() => openLinkModal(selectedConv)}
-                      title="Gắn hội thoại với tài xế"
+                      data-tip="Gắn hội thoại với tài xế"
+                      aria-label="Gắn hội thoại với tài xế"
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
                     >
                       <Link2 className="w-3.5 h-3.5" />
@@ -2238,7 +2288,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   ))}
                 <button
                   onClick={() => handleToggleWatch(selectedConv)}
-                  title={
+                  data-tip={
                     selectedConv.watch_booking
                       ? 'Đang theo dõi: tệp PDF / ảnh booking gửi vào đây được tự quét. Bấm để tắt.'
                       : 'Theo dõi booking: tự quét tệp PDF / ảnh booking gửi vào hội thoại này'
@@ -2255,14 +2305,16 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 <button
                   onClick={() => handleToggleHidden(selectedConv)}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                  title={selectedConv.hidden ? 'Đưa hội thoại trở lại danh sách' : 'Ẩn hội thoại không liên quan công việc (không tính vào số chưa đọc)'}
+                  data-tip={selectedConv.hidden ? 'Đưa hội thoại trở lại danh sách' : 'Ẩn hội thoại không liên quan công việc (không tính vào số chưa đọc)'}
+                  aria-label={selectedConv.hidden ? 'Đưa hội thoại trở lại danh sách' : 'Ẩn hội thoại không liên quan công việc (không tính vào số chưa đọc)'}
                 >
                   {selectedConv.hidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
                   <span className="hidden xl:inline">{selectedConv.hidden ? 'Hiện lại' : 'Ẩn'}</span>
                 </button>
                 <button
                   onClick={() => handleToggleAttention(selectedConv)}
-                  title={selectedConv.needs_attention ? 'Đánh dấu đã xử lý' : 'Đánh dấu chờ xử lý'}
+                  data-tip={selectedConv.needs_attention ? 'Đánh dấu đã xử lý' : 'Đánh dấu chờ xử lý'}
+                  aria-label={selectedConv.needs_attention ? 'Đánh dấu đã xử lý' : 'Đánh dấu chờ xử lý'}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
                     selectedConv.needs_attention
                       ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300'
@@ -2542,7 +2594,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 )}
                 {!isConnected && (
                   <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                    Zalo chưa kết nối — không gửi được tin. Bấm "Kết nối lại" hoặc đăng nhập QR ở trên.
+                    {soloThreadId
+                      ? 'Zalo chưa kết nối — không gửi được tin. Kết nối lại ở cửa sổ chính.'
+                      : 'Zalo chưa kết nối — không gửi được tin. Bấm "Kết nối lại" hoặc đăng nhập QR ở trên.'}
                   </p>
                 )}
                 {composerPlaceholders.length > 0 && (
@@ -2642,7 +2696,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     onError={(msg) => addToast(msg, 'error')}
                     askMicrophone={electronAPI?.askMicrophoneAccess}
                   />
-                  <div className="relative flex-1 flex">
+                  <div className="relative flex-1 min-w-0 flex">
                   {mentionQuery && shortcutOptions.length === 0 && (
                     <MentionPicker
                       options={mentionList}
@@ -2653,7 +2707,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     />
                   )}
                   {shortcutOptions.length > 0 && (
-                    <ul className="absolute bottom-full left-0 mb-1 w-80 max-h-56 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-1 z-20">
+                    <ul className="absolute bottom-full left-0 mb-1 w-80 max-w-[calc(100vw-24px)] max-h-56 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-1 z-20">
                       {shortcutOptions.map((tpl, i) => (
                         <li key={tpl.id}>
                           <button
@@ -2740,7 +2794,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         ? 'Thêm lời nhắn kèm tệp (không bắt buộc)... Enter để gửi'
                         : 'Nhập tin nhắn gửi tài xế... (Enter để gửi, Shift+Enter xuống dòng)'
                     }
-                    className="flex-1 resize-none rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="flex-1 min-w-0 resize-none rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                   </div>
                   <button
@@ -3057,12 +3111,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 {electronAPI?.zaloOpenChatWindow && (
                   <button
                     className={item}
-                    onClick={run(() => {
-                      electronAPI.zaloOpenChatWindow?.({ threadId: c.thread_id, title: c.driver_name || c.display_name || '' })
-                        .catch((err: unknown) => addToast(`Không mở được cửa sổ: ${err instanceof Error ? err.message : err}`, 'error'));
-                    })}
+                    onClick={run(() => openChatWindow(c))}
                   >
-                    <ExternalLink className="w-3.5 h-3.5" /> Mở trong cửa sổ mới
+                    <ExternalLink className="w-3.5 h-3.5" /> {windowThreadIds.has(c.thread_id) ? 'Hiện cửa sổ chat' : 'Mở trong cửa sổ mới'}
                   </button>
                 )}
                 {c.thread_type === 'user' &&
