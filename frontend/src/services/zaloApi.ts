@@ -262,3 +262,25 @@ export const getZaloMediaSenders = async (threadId: string): Promise<ZaloMediaSe
 export const openZaloChatArchiveFolder = async (threadId: string): Promise<void> => {
   await apiClient.post(`/zalo/conversations/${encodeURIComponent(threadId)}/archive-folder/open`);
 };
+
+// ---- Message lookup (every saved message, recalled ones included) -----------------------------
+export type ZaloSearchType = '' | 'text' | 'image' | 'file' | 'voice' | 'sticker' | 'link' | 'contact' | 'location' | 'call';
+
+export interface ZaloSearchParams {
+  q?: string;
+  thread_id?: string;
+  msg_type?: ZaloSearchType;
+  recalled_only?: boolean;
+  date_from?: string;
+  date_to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export type ZaloSearchHit = ZaloMessage & { conversation_name: string; thread_type: string; conversation_avatar?: string };
+
+export const searchZaloMessages = async (params: ZaloSearchParams): Promise<{ items: ZaloSearchHit[]; total: number }> => {
+  const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== '' && v !== undefined && v !== false));
+  const res = await apiClient.get('/zalo/messages/search', { params: clean });
+  return res.data;
+};

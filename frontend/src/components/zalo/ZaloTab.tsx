@@ -55,6 +55,7 @@ import { getBookingTasksApi, getZaloArchiveApi } from '../../services/api';
 import { ZaloTemplateManager, type TemplateSelection } from './ZaloTemplateManager';
 import { BookingFillSearch } from './BookingFillSearch';
 import { ZaloMediaPanel } from './ZaloMediaPanel';
+import { ZaloMessageSearch } from './ZaloMessageSearch';
 import { ChatImagePending } from './ChatImagePending';
 import { CreateGroupDialog, ZaloGroupPanel } from './ZaloGroupPanel';
 import { ContainerLookupCard } from './ContainerLookupCard';
@@ -407,6 +408,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const [lightboxList, setLightboxList] = useState<ZaloMessage[] | null>(null);
   // The right panel shows the open chat's photos, files and links instead of today's tasks.
   const [mediaPanelOpen, setMediaPanelOpen] = useState(false);
+  const [messageSearchOpen, setMessageSearchOpen] = useState(false);
   const [groupPanelOpen, setGroupPanelOpen] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   // Bumped when Zalo reports a change in the open group, so its panel reloads.
@@ -2159,6 +2161,20 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
+            <button
+              onClick={() => setMessageSearchOpen(true)}
+              title="Tìm trong mọi tin nhắn đã lưu: văn bản, ảnh, tệp, link, tin thoại, nhãn dán — kể cả tin đã thu hồi"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5" />
+              Tra cứu tin nhắn đã lưu
+            </button>
+            <ZaloMessageSearch
+              open={messageSearchOpen}
+              onClose={() => setMessageSearchOpen(false)}
+              onOpenChat={(tid) => setSelectedThreadId(tid)}
+              currentThreadId={selectedThreadId}
+            />
             <div className="flex flex-wrap gap-1">
               {FILTER_OPTIONS.map((opt) => {
                 const active = filter === opt.id;
@@ -2652,7 +2668,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                               />
                             </button>
                           )}
-                          {isVoiceMessage(m) && <ZaloVoiceNote src={m.media_url} isOut={isOut} />}
+                          {isVoiceMessage(m) && <ZaloVoiceNote src={zaloMessageMediaUrl(m)} isOut={isOut} />}
                           {msgCard?.kind === 'contact' && (
                             <ContactCardBlock card={msgCard} isOut={isOut} onMessage={openCardContact} onNotice={(t) => addToast(t, 'info')} />
                           )}

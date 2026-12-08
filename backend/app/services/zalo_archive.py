@@ -43,6 +43,7 @@ WINDOWS_PATH_LIMIT = 259  # MAX_PATH 260 minus the terminating NUL: a move targe
 DOWNLOAD_DEADLINE = 15 * 60  # one file's whole body (videos included) must arrive within this; _io_lock is held meanwhile
 FULL_SWEEP_EVERY = 30 * 60  # a normal sweep only looks at new messages; the whole table is rescanned this often
 MASS_MISSING_MIN = 5  # startup_check does not requeue (only warns) when at least this many and over half are gone
+ARCHIVED_TYPES = ("image", "file", "voice")  # photos, documents/videos and voice clips
 _clock = time.monotonic  # looked up at call time so tests can move it
 
 
@@ -136,6 +137,10 @@ def guess_ext(file_name: str, head: bytes, url: str) -> str:
         return ".gif"
     if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
         return ".webp"
+    if head[:2] in (b"\xff\xf1", b"\xff\xf9"):  # ADTS: a Zalo voice clip
+        return ".aac"
+    if head.startswith(b"#!AMR"):
+        return ".amr"
     if head[4:8] == b"ftyp":
         return ".mp4"
     m = _EXT_RE.search(urlparse(url or "").path)
@@ -150,6 +155,8 @@ def file_label(msg: dict) -> tuple[str, str]:
         name = str(msg.get("content") or "")
         return (_EXT_RE.sub("", name) or "Tệp"), name
     who = str(msg.get("sender_name") or "") or ("Tôi" if msg.get("direction") == "out" else "Zalo")
+    if msg.get("msg_type") == "voice":
+        return f"Tin thoại {who}", ""
     return who, ""
 
 
@@ -621,7 +628,7 @@ def archivable(media_url: str, msg_type: str) -> bool:
     parsed = urlparse(media_url or "")
     host = (parsed.hostname or "").lower()
     return (
-        msg_type in ("image", "file")
+        msg_type in ARCHIVED_TYPES
         and parsed.scheme in ("http", "https")
         and any(host == s.lstrip(".") or host.endswith(s) for s in FILE_HOSTS)
     )
@@ -794,7 +801,7 @@ def process_one(message_id: int) -> str:
 # ---------------------------------------------------------------------------
 # Queue
 # ---------------------------------------------------------------------------
-_SWEEP_WHERE = "m.media_url != '' AND m.msg_type IN ('image', 'file')"
+_SWEEP_WHERE = "m.media_url != '' AND m.msg_type IN ('image', 'file', 'voice')"
 
 
 def sweep() -> int:
