@@ -131,7 +131,7 @@ describe('current location', () => {
   it('fills the coordinates from the computer and sends them', async () => {
     setGeo((ok) => ok({ coords: { latitude: 10.80123456, longitude: 106.6654321, accuracy: 35 } } as GeolocationPosition));
     const onSend = vi.fn().mockResolvedValue(undefined);
-    render(<LocationModal onSend={onSend} onClose={vi.fn()} />);
+    render(<LocationModal onSend={onSend} onClose={vi.fn()} canLocate />);
     fireEvent.click(screen.getByRole('button', { name: /Dùng vị trí hiện tại/ }));
     expect(await screen.findByText(/sai số khoảng 35 m/)).toBeTruthy();
     expect((screen.getByPlaceholderText(/Cảng Cát Lái/) as HTMLInputElement).value).toBe('Vị trí hiện tại');
@@ -141,8 +141,13 @@ describe('current location', () => {
 
   it('says where to allow location when the computer refuses', async () => {
     setGeo((_ok, fail) => fail({ code: 1 } as GeolocationPositionError));
-    render(<LocationModal onSend={vi.fn()} onClose={vi.fn()} />);
+    render(<LocationModal onSend={vi.fn()} onClose={vi.fn()} canLocate />);
     fireEvent.click(screen.getByRole('button', { name: /Dùng vị trí hiện tại/ }));
-    expect(await screen.findByText(/Location Services/)).toBeTruthy();
+    expect(await screen.findByText(/Let desktop apps access your location/)).toBeTruthy();
+  });
+
+  it('has no current-location button unless the app can locate (macOS)', () => {
+    render(<LocationModal onSend={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: /Dùng vị trí hiện tại/ })).toBeNull();
   });
 });

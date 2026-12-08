@@ -333,13 +333,13 @@ export interface SavedPlace {
 /** Why the computer's position could not be read, in words someone can act on. */
 export function geolocationError(code: number | undefined): string {
   if (code === 1) {
-    return 'Máy chưa cho app dùng vị trí: mở System Settings › Privacy & Security › Location Services, bật cho Auto Read PDF Pro (khi chạy thử là "Electron"), rồi bấm lại.';
+    return 'Windows chưa cho app dùng vị trí: mở Settings › Privacy & security › Location, bật "Location services" và "Let desktop apps access your location", rồi bấm lại.';
   }
-  if (code === 3) return 'Lấy vị trí quá lâu. Kiểm tra Wi-Fi / Location Services rồi thử lại.';
-  return 'Máy không xác định được vị trí (cần Wi-Fi và Location Services đang bật). Có thể dán link Google Maps thay thế.';
+  if (code === 3) return 'Lấy vị trí quá lâu. Kiểm tra Wi-Fi và Location trong Settings của Windows rồi thử lại.';
+  return 'Máy không xác định được vị trí (cần Wi-Fi và Location của Windows đang bật). Có thể dán link Google Maps thay thế.';
 }
 
-/** The computer's position, from the OS location service (Wi-Fi based on a desktop, so tens of metres). */
+/** The computer's position from Windows' location service (Wi-Fi based on a desktop, so tens of metres). */
 export function currentPosition(): Promise<{ lat: number; lon: number; accuracy: number }> {
   return new Promise((resolve, reject) => {
     if (!navigator.geolocation) {
@@ -380,7 +380,9 @@ function storePlaces(list: SavedPlace[]) {
 export const LocationModal: React.FC<{
   onSend: (place: SavedPlace) => Promise<void>;
   onClose: () => void;
-}> = ({ onSend, onClose }) => {
+  /** Offer "my current location": Windows only (Electron cannot get location permission on macOS). */
+  canLocate?: boolean;
+}> = ({ onSend, onClose, canLocate = false }) => {
   const [places, setPlaces] = useState<SavedPlace[]>(() => loadPlaces());
   const [link, setLink] = useState('');
   const [title, setTitle] = useState('');
@@ -458,6 +460,7 @@ export const LocationModal: React.FC<{
       }
     >
       <div className="p-3 space-y-2.5">
+        {canLocate && (
         <button
           type="button"
           onClick={useMyLocation}
@@ -467,8 +470,11 @@ export const LocationModal: React.FC<{
           {locating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Crosshair className="w-4 h-4" />}
           {locating ? 'Đang lấy vị trí của máy…' : 'Dùng vị trí hiện tại của tôi'}
         </button>
+        )}
         <label className="block">
-          <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Hoặc dán link Google Maps / toạ độ</span>
+          <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            {canLocate ? 'Hoặc dán link Google Maps / toạ độ' : 'Link Google Maps hoặc toạ độ'}
+          </span>
           <input
             autoFocus
             value={link}

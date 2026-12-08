@@ -75,9 +75,7 @@
       ],
       "category": "public.app-category.productivity",
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Auto Read PDF Pro dùng micro để ghi tin nhắn thoại gửi qua Zalo.",
-        "NSLocationUsageDescription": "Auto Read PDF Pro dùng vị trí của máy khi bạn bấm gửi vị trí hiện tại qua Zalo.",
-        "NSLocationWhenInUseUsageDescription": "Auto Read PDF Pro dùng vị trí của máy khi bạn bấm gửi vị trí hiện tại qua Zalo."
+        "NSMicrophoneUsageDescription": "Auto Read PDF Pro dùng micro để ghi tin nhắn thoại gửi qua Zalo."
       },
       "artifactName": "Auto-Read-PDF-Pro-${version}-Mac-${arch}.${ext}"
     },

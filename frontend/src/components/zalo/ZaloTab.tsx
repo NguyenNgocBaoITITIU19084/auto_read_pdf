@@ -2854,7 +2854,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       onClose={() => setContactPickerOpen(false)}
                     />
                   )}
-                  {locationOpen && <LocationModal onSend={handleSendLocation} onClose={() => setLocationOpen(false)} />}
+                  {locationOpen && (
+                    <LocationModal
+                      onSend={handleSendLocation}
+                      onClose={() => setLocationOpen(false)}
+                      canLocate={electronAPI?.platform === 'win32'}
+                    />
+                  )}
                   {drawingOpen && (
                     <ZaloDrawingModal
                       onClose={() => setDrawingOpen(false)}

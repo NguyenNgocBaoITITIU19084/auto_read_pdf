@@ -65,6 +65,16 @@ const zaloBridge = createZaloBridge({
   log: (msg) => backend.info(`[Zalo] ${msg}`),
 });
 
+// "Send my current location" (Zalo chat) on Windows: read the position from Windows' own location service
+// instead of Chromium's network provider, which needs a Google API key we don't have. Must be set before ready.
+// macOS is left out on purpose: Electron never asks macOS for location permission, so it cannot work there.
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch(
+    'enable-features',
+    'WinrtGeolocationImplementation,LocationProviderManager:LocationProviderManagerMode/PlatformOnly'
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Single instance: a second launch focuses the existing window (no 2nd backend)
 // ---------------------------------------------------------------------------
