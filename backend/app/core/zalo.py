@@ -120,7 +120,7 @@ _REACTIONS_SQL = """
 SYNCED_RECALL_TEXT = "Tin nhắn đã được thu hồi"
 
 # Columns a repeat of a message may fill when empty (see _fill_meta).
-_META_COLS = ("cli_msg_id", "zalo_msg_type", "raw_meta", "quote_json", "mentions_json", "call_json")
+_META_COLS = ("cli_msg_id", "zalo_msg_type", "raw_meta", "quote_json", "mentions_json", "call_json", "card_json")
 
 _CONV_COLS = ("thread_id, thread_type, display_name, avatar, phone, driver_id, unread_count, needs_attention, "
               "last_message_preview, last_message_at, last_direction, updated_at, hidden, watch_booking")
@@ -784,11 +784,27 @@ def _fill_meta(conn: sqlite3.Connection, msg_id: str, item: dict[str, Any]) -> b
     ).rowcount > 0
 
 
+def _upgrade_card(conn: sqlite3.Connection, msg_id: str, item: dict[str, Any]) -> bool:
+    """A contact card or location stored before cards were read (as a photo of the avatar, or as plain text)
+    becomes the card when the message arrives again. True when it did."""
+    msg_type = str(item.get("msg_type") or "")
+    card_json = str(item.get("card_json") or "")
+    if msg_type not in ("contact", "location") or not card_json:
+        return False
+    return conn.execute(
+        """
+        UPDATE zalo_messages SET msg_type = ?, content = ?, media_url = '', card_json = ?
+        WHERE account_uid = ? AND msg_id = ? AND msg_type != ?;
+        """,
+        (msg_type, str(item.get("content") or ""), card_json, _active_uid(conn), msg_id, msg_type),
+    ).rowcount > 0
+
+
 def _merge_duplicate(conn: sqlite3.Connection, msg_id: str, item: dict[str, Any]) -> bool:
     """Everything a repeat of a known message can add: a placeholder upgrade, a missing media link, a missing
     checksum or Zalo fields. True when the chat should redraw (placeholder upgraded or media filled); a checksum or
     Zalo fields alone are silent."""
-    upgraded = _upgrade_duplicate(conn, msg_id, item)
+    upgraded = _upgrade_duplicate(conn, msg_id, item) or _upgrade_card(conn, msg_id, item)
     filled = _fill_missing_media(conn, msg_id, str(item.get("msg_type") or ""), str(item.get("content") or ""),
                                  str(item.get("media_url") or ""))
     _fill_checksum(conn, msg_id, str(item.get("media_checksum") or ""))
@@ -798,9 +814,13 @@ def _merge_duplicate(conn: sqlite3.Connection, msg_id: str, item: dict[str, Any]
 
 def _preview(msg_type: str, content: str) -> str:
     text = (content or "").strip()
+    label = {"contact": "[Danh thiếp]", "location": "[Vị trí]"}.get(msg_type)
+    if label:
+        return f"{label} {text}"[:140].strip()
     if text:
         return text[:140]
-    return {"image": "[Hình ảnh]", "call": "[Cuộc gọi]"}.get(msg_type, "[Tệp đính kèm]")
+    return {"image": "[Hình ảnh]", "call": "[Cuộc gọi]", "contact": "[Danh thiếp]", "location": "[Vị trí]"}.get(
+        msg_type, "[Tệp đính kèm]")
 
 
 def record_message(
@@ -828,10 +848,11 @@ def record_message(
     quote_json: str = "",
     mentions_json: str = "",
     call_json: str = "",
+    card_json: str = "",
 ) -> dict[str, Any]:
     now = created_at or _now()
     meta = {"cli_msg_id": cli_msg_id, "zalo_msg_type": zalo_msg_type, "raw_meta": raw_meta, "quote_json": quote_json,
-            "mentions_json": mentions_json, "call_json": call_json}
+            "mentions_json": mentions_json, "call_json": call_json, "card_json": card_json}
     with _conn() as conn:
         uid = _active_uid(conn)
         if msg_id:
@@ -923,8 +944,8 @@ def record_message(
                 INSERT INTO zalo_messages
                     (account_uid, msg_id, thread_id, direction, sender_id, sender_name, msg_type, content, media_url,
                      booking_no, status, created_at, media_checksum, cli_msg_id, zalo_msg_type, raw_meta, quote_json,
-                     mentions_json, call_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                     mentions_json, call_json, card_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (uid, msg_id, thread_id, direction, sender_id, sender_name, msg_type, content, media_url, booking_no,
                  status, now, media_checksum, *(meta[c] for c in _META_COLS)),
@@ -986,8 +1007,8 @@ def record_messages_batch(items: list[dict[str, Any]]) -> int:
                 INSERT INTO zalo_messages
                     (account_uid, msg_id, thread_id, direction, sender_id, sender_name, msg_type, content, media_url,
                      booking_no, status, created_at, media_checksum, cli_msg_id, zalo_msg_type, raw_meta, quote_json,
-                     mentions_json, call_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                     mentions_json, call_json, card_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     uid,
@@ -1007,7 +1028,8 @@ def record_messages_batch(items: list[dict[str, Any]]) -> int:
             )
             inserted += 1
 
-            preview = content.strip() or {"image": "[Hình ảnh]", "call": "[Cuộc gọi]"}.get(msg_type, "[Tin nhắn]")
+            preview = (_preview(msg_type, content) if msg_type in ("contact", "location") else
+                       content.strip() or {"image": "[Hình ảnh]", "call": "[Cuộc gọi]"}.get(msg_type, "[Tin nhắn]"))
             prev_rec = latest_by_thread.get(thread_id)
             if not prev_rec or created_at >= prev_rec[0]:
                 latest_by_thread[thread_id] = (created_at, preview[:140], direction, display_name, thread_type)

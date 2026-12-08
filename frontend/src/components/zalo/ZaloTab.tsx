@@ -4,6 +4,15 @@ import { ZaloExpressionPanel } from './ZaloExpressionPanel';
 import { ZaloDrawingModal } from './ZaloDrawingModal';
 import { ZaloFeatureMenu } from './ZaloFeatureMenu';
 import {
+  ContactCardBlock,
+  ContactPickerModal,
+  LocationCardBlock,
+  LocationModal,
+  parseCard,
+  type ContactCard,
+  type SavedPlace,
+} from './ZaloCards';
+import {
   CheckCircle2,
   ChevronLeft,
   ClipboardList,
@@ -23,6 +32,8 @@ import {
   Paperclip,
   Plus,
   Spline,
+  Contact as ContactIcon,
+  MapPin,
   QrCode,
   RefreshCw,
   ScanLine,
@@ -114,6 +125,7 @@ import type {
   ZaloConversation,
   ZaloMessage,
   ZaloGif,
+  ZaloPerson,
   ZaloSticker,
   ZaloTemplate,
   ZaloUnlinkedDriver,
@@ -1075,6 +1087,87 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   };
 
   const [drawingOpen, setDrawingOpen] = useState(false);
+  const [contactPickerOpen, setContactPickerOpen] = useState(false);
+  const [locationOpen, setLocationOpen] = useState(false);
+
+  /** Whose card can be sent: 1-1 chats from the list (drivers first). Zalo friends are added by the picker. */
+  const cardPeople = useMemo<ZaloPerson[]>(
+    () =>
+      conversations
+        .filter((c) => c.thread_type === 'user')
+        .map((c) => ({
+          uid: c.thread_id,
+          name: c.driver_name || c.display_name || c.thread_id,
+          avatar: c.avatar || '',
+          phone: c.phone || '',
+          extra: c.vehicle_plate || '',
+        }))
+        .sort((a, b) => Number(!!b.extra) - Number(!!a.extra)),
+    [conversations]
+  );
+  const loadFriends = useMemo(
+    () => (electronAPI?.zaloListFriends ? () => electronAPI.zaloListFriends!() : undefined),
+    [electronAPI]
+  );
+
+  const sendGuard = (fn: unknown, what: string) => {
+    if (!isConnected || !fn) {
+      throw new Error(fn ? `Zalo chưa kết nối — ${what} CHƯA được gửi.` : `Bản app này chưa hỗ trợ gửi ${what} — hãy khởi động lại ứng dụng`);
+    }
+  };
+
+  const handleSendCard = async (person: ZaloPerson) => {
+    if (!selectedConv || selectedConv.left_at) return;
+    sendGuard(electronAPI?.zaloSendCard, 'danh thiếp');
+    await electronAPI!.zaloSendCard!({
+      threadId: selectedConv.thread_id,
+      threadType: selectedConv.thread_type,
+      contact: { userId: person.uid, name: person.name, phone: person.phone || undefined, avatar: person.avatar || undefined },
+      displayName: selectedConv.display_name,
+      phone: selectedConv.phone,
+    });
+    stickToBottomRef.current = true;
+    await loadMessages(selectedConv.thread_id, selectedConv, true);
+  };
+
+  const handleSendLocation = async (place: SavedPlace) => {
+    if (!selectedConv || selectedConv.left_at) return;
+    sendGuard(electronAPI?.zaloSendLocation, 'vị trí');
+    await electronAPI!.zaloSendLocation!({
+      threadId: selectedConv.thread_id,
+      threadType: selectedConv.thread_type,
+      location: place,
+      displayName: selectedConv.display_name,
+      phone: selectedConv.phone,
+    });
+    stickToBottomRef.current = true;
+    await loadMessages(selectedConv.thread_id, selectedConv, true);
+  };
+
+  /** "Nhắn tin" on a contact card: their chat if we have one, else find them by the card's phone. */
+  const openCardContact = async (card: ContactCard) => {
+    const known = conversations.find((c) => c.thread_id === card.userId);
+    const open = (threadId: string, title: string) => {
+      if (soloThreadId) openChatWindow({ thread_id: threadId, display_name: title });
+      else setSelectedThreadId(threadId);
+    };
+    if (known) {
+      open(known.thread_id, known.driver_name || known.display_name || card.name);
+      return;
+    }
+    if (!card.phone || !electronAPI?.zaloFindUser) {
+      addToast(`Chưa có hội thoại với ${card.name}. Mở Zalo trên điện thoại để nhắn lần đầu.`, 'info');
+      return;
+    }
+    try {
+      const conv = await electronAPI.zaloFindUser({ phone: card.phone, driverName: card.name });
+      await loadConversations();
+      open(conv.thread_id, conv.display_name || card.name);
+    } catch (e: any) {
+      addToast(e?.message || `Không tìm được Zalo của ${card.name}`, 'error');
+    }
+  };
+
 
   const handleSendVoice = async (blob: Blob) => {
     if (!selectedConv || selectedConv.left_at) return;
@@ -2480,6 +2573,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         </div>
                       );
                     }
+                    const msgCard = m.msg_type === 'contact' || m.msg_type === 'location' ? parseCard(m.card_json) : null;
                     return (
                       <div key={m.id} className={`group flex ${isOut ? 'justify-end' : 'justify-start'}`}>
                         {renderSenderAvatar(m, named)}
@@ -2516,6 +2610,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                             </button>
                           )}
                           {isVoiceMessage(m) && <ZaloVoiceNote src={m.media_url} isOut={isOut} />}
+                          {msgCard?.kind === 'contact' && (
+                            <ContactCardBlock card={msgCard} isOut={isOut} onMessage={openCardContact} onNotice={(t) => addToast(t, 'info')} />
+                          )}
+                          {msgCard?.kind === 'location' && (
+                            <LocationCardBlock card={msgCard} isOut={isOut} onNotice={(t) => addToast(t, 'info')} />
+                          )}
                           {m.msg_type === 'file' && m.media_url && !isVoiceMessage(m) && (
                             <a
                               href={zaloMessageMediaUrl(m)}
@@ -2545,6 +2645,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                             <div className={`italic ${isOut ? 'text-blue-100' : 'text-slate-400'}`}>{zc.recalledNoText}</div>
                           )}
                           {m.content &&
+                            !msgCard &&
                             !(m.msg_type === 'file' && m.media_url) &&
                             !isVoiceMessage(m) &&
                             !(m.msg_type === 'image' && m.media_url && isPhotoPlaceholder(m.content)) && (
@@ -2728,8 +2829,32 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         icon: <Spline className="w-4 h-4" />,
                         onPick: () => setDrawingOpen(true),
                       },
+                      {
+                        key: 'contact',
+                        label: 'Danh thiếp',
+                        color: '#0ea5b7',
+                        icon: <ContactIcon className="w-4 h-4" />,
+                        onPick: () => setContactPickerOpen(true),
+                      },
+                      {
+                        key: 'location',
+                        label: 'Vị trí',
+                        color: '#f26b5e',
+                        icon: <MapPin className="w-4 h-4" />,
+                        onPick: () => setLocationOpen(true),
+                      },
                     ]}
                   />
+                  {contactPickerOpen && (
+                    <ContactPickerModal
+                      people={cardPeople}
+                      loadFriends={loadFriends}
+                      excludeUid={selectedConv.thread_type === 'user' ? selectedConv.thread_id : undefined}
+                      onSend={handleSendCard}
+                      onClose={() => setContactPickerOpen(false)}
+                    />
+                  )}
+                  {locationOpen && <LocationModal onSend={handleSendLocation} onClose={() => setLocationOpen(false)} />}
                   {drawingOpen && (
                     <ZaloDrawingModal
                       onClose={() => setDrawingOpen(false)}

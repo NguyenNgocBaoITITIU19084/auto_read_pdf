@@ -15,7 +15,7 @@ interface Props {
   disabled?: boolean;
 }
 
-/** The composer's "+" button: Zalo's extra message kinds (drawing now; contact card, location, text style next). */
+/** The composer's "+" button: Zalo's extra message kinds (drawing, contact card, location; text style next). */
 export const ZaloFeatureMenu: React.FC<Props> = ({ items, disabled }) => {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -43,7 +43,7 @@ export const ZaloFeatureMenu: React.FC<Props> = ({ items, disabled }) => {
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label="Tính năng khác"
-        title="Tính năng khác: vẽ hình…"
+        title="Tính năng khác: vẽ hình, danh thiếp, vị trí"
         className={`p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-50 cursor-pointer ${
           open ? 'text-blue-600 bg-blue-50 dark:bg-blue-950/40' : 'text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800'
         }`}

@@ -303,3 +303,30 @@ def test_synced_recall_keeps_the_content_received_before(zdb):
     zalo_core.mark_recalled([{"msg_id": "r9", "cli_msg_id": "c9"}])
     assert _row("r9")["content"] == "nội dung thật"
     assert _row("r9")["recalled_at"]
+
+
+CONTACT = '{"kind":"contact","userId":"123456789","name":"Tài xế An","phone":"0901234567"}'
+PLACE = '{"kind":"location","lat":10.77,"lon":106.7,"title":"Cảng Cát Lái"}'
+
+
+def test_contact_and_location_keep_their_card_and_preview(zdb):
+    zalo_core.record_message(thread_id="t9", direction="in", msg_id="k1", msg_type="contact", content="Tài xế An",
+                             card_json=CONTACT)
+    assert json.loads(_row("k1")["card_json"])["userId"] == "123456789"
+    zalo_core.record_messages_batch([{"thread_id": "t9", "msg_id": "k2", "msg_type": "location",
+                                      "content": "Cảng Cát Lái", "card_json": PLACE, "created_at": "2099-01-01 00:00:00"}])
+    assert json.loads(_row("k2")["card_json"])["lat"] == 10.77
+    conv = zalo_core.get_conversation("t9")
+    assert conv["last_message_preview"] == "[Vị trí] Cảng Cát Lái"
+
+
+def test_card_stored_as_photo_becomes_a_card_when_it_comes_again(zdb):
+    # before cards were read, a contact card was kept as a photo of the person's avatar
+    zalo_core.record_message(thread_id="t9", direction="in", msg_id="k3", msg_type="image",
+                             media_url="https://ava.zdn.vn/a.jpg")
+    res = zalo_core.record_message(thread_id="t9", direction="in", msg_id="k3", msg_type="contact",
+                                   content="Tài xế An", card_json=CONTACT)
+    assert res.get("updated") is True
+    r = _row("k3")
+    assert (r["msg_type"], r["content"], r["media_url"]) == ("contact", "Tài xế An", "")
+    assert json.loads(r["card_json"])["name"] == "Tài xế An"

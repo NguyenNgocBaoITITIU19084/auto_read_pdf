@@ -596,6 +596,20 @@ export interface ElectronAPI {
     displayName?: string;
     phone?: string;
   }) => Promise<{ sent: number }>;
+  zaloSendCard?: (payload: {
+    threadId: string;
+    threadType?: 'user' | 'group';
+    contact: { userId: string; name: string; phone?: string; avatar?: string };
+    displayName?: string;
+    phone?: string;
+  }) => Promise<{ sent: number }>;
+  zaloSendLocation?: (payload: {
+    threadId: string;
+    threadType?: 'user' | 'group';
+    location: { lat: number; lon: number; title: string; desc?: string };
+    displayName?: string;
+    phone?: string;
+  }) => Promise<{ sent: number }>;
   /** macOS: ask for microphone access once (true when allowed). Elsewhere always true. */
   askMicrophoneAccess?: () => Promise<boolean>;
   zaloSendBatch?: (payload: { recipients: { threadId: string; threadType?: 'user' | 'group'; displayName?: string; phone?: string }[]; text: string; bookingNo?: string }) => Promise<{ threadId: string; ok: boolean; error?: string }[]>;
@@ -746,7 +760,7 @@ export interface ZaloMessage {
   direction: 'in' | 'out';
   sender_id: string;
   sender_name: string;
-  msg_type: 'text' | 'image' | 'file' | 'sticker' | 'call' | 'voice' | 'other';
+  msg_type: 'text' | 'image' | 'file' | 'sticker' | 'call' | 'voice' | 'contact' | 'location' | 'other';
   content: string;
   media_url: string;
   booking_no: string;
@@ -766,6 +780,8 @@ export interface ZaloMessage {
   mentions_json?: string;
   /** JSON {video, missed, group, duration} for msg_type 'call'. */
   call_json?: string;
+  /** A contact card or a shared location (see ZaloCards.parseCard). */
+  card_json?: string;
   /** When the message was recalled on Zalo ('' when not); its content is kept. */
   recalled_at?: string;
   /** Avatar of the sender (incoming), when their 1:1 chat has one. */

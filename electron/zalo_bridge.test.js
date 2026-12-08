@@ -239,3 +239,62 @@ test('gifsFromGiphy: keeps https GIFs with size and preview, drops the rest', ()
   ]);
   assert.deepEqual(_test.gifsFromGiphy(null), []);
 });
+
+test('a contact card is read as a card, not as a photo of the avatar', () => {
+  const obj = {
+    action: 'recommened.user',
+    params: '7744112233',
+    title: 'Tài xế An',
+    thumb: 'https://s120-ava-talk.zadn.vn/a.jpg',
+    description: JSON.stringify({ phone: '0901234567', qrCodeUrl: 'https://qr.zalo.me/x' }),
+  };
+  const r = _test.parseObjectPayload(obj, 'chat.recommended');
+  assert.equal(r.msgType, 'contact');
+  assert.equal(r.content, 'Tài xế An');
+  assert.equal(r.mediaUrl, '');
+  assert.deepEqual(r.card, {
+    kind: 'contact',
+    userId: '7744112233',
+    name: 'Tài xế An',
+    phone: '0901234567',
+    avatar: 'https://s120-ava-talk.zadn.vn/a.jpg',
+    qr: 'https://qr.zalo.me/x',
+  });
+  assert.equal(_test.cardFromObject({ action: 'recommened.user', params: 'abc' }, null, ''), null);
+});
+
+test('a shared location keeps its coordinates', () => {
+  const obj = {
+    title: 'Cảng Cát Lái',
+    description: 'Nguyễn Thị Định, TP Thủ Đức',
+    thumb: 'https://maps.zdn.vn/static.png',
+    params: JSON.stringify({ latitude: 10.7626, longitude: 106.7921 }),
+  };
+  const r = _test.parseObjectPayload(obj, 'chat.location.new');
+  assert.equal(r.msgType, 'location');
+  assert.equal(r.content, 'Cảng Cát Lái');
+  assert.deepEqual(r.card, { kind: 'location', lat: 10.7626, lon: 106.7921, title: 'Cảng Cát Lái', desc: 'Nguyễn Thị Định, TP Thủ Đức' });
+  // the phone sync gives the type as a number: the coordinates alone say it is a location
+  assert.equal(_test.parseObjectPayload({ title: 'Kho', params: { lat: 10.8, lon: 106.6 } }, '18').msgType, 'location');
+  // out-of-range coordinates are not a location
+  assert.equal(_test.cardFromObject({ title: 'x' }, { lat: 200, lon: 5 }, 'chat.location.new'), null);
+});
+
+test('a live contact card carries card_json', () => {
+  const live = _test.parseIncomingMessage({
+    type: 0,
+    threadId: 'u1',
+    isSelf: false,
+    data: {
+      msgId: '901',
+      cliMsgId: '902',
+      uidFrom: 'u1',
+      dName: 'Khách',
+      ts: '1700000000000',
+      msgType: 'chat.recommended',
+      content: { action: 'recommened.user', params: '55566677', title: 'Điều phối Bình', thumb: '', description: '' },
+    },
+  });
+  assert.equal(live.msg_type, 'contact');
+  assert.deepEqual(JSON.parse(live.card_json), { kind: 'contact', userId: '55566677', name: 'Điều phối Bình' });
+});

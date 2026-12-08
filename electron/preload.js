@@ -107,6 +107,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   zaloSearchStickers: (payload) => ipcRenderer.invoke('zalo-search-stickers', payload),
   zaloSearchGifs: (payload) => ipcRenderer.invoke('zalo-search-gifs', payload),
   zaloSendGif: (payload) => ipcRenderer.invoke('zalo-send-gif', payload),
+  zaloSendCard: (payload) => ipcRenderer.invoke('zalo-send-card', payload),
+  zaloSendLocation: (payload) => ipcRenderer.invoke('zalo-send-location', payload),
   zaloSendSticker: (payload) => ipcRenderer.invoke('zalo-send-sticker', payload),
   askMicrophoneAccess: () => ipcRenderer.invoke('ask-microphone-access'),
   zaloFindUser: (payload) => ipcRenderer.invoke('zalo-find-user', payload),
