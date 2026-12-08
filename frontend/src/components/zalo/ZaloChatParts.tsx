@@ -81,13 +81,38 @@ export const MentionText: React.FC<{
   mentionsJson?: string;
   isOut: boolean;
   renderText?: (text: string) => React.ReactNode;
-}> = ({ content, mentionsJson, isOut, renderText }) => {
+  /** Click on a person's @mention (not @All). */
+  onMention?: (uid: string, text: string) => void;
+}> = ({ content, mentionsJson, isOut, renderText, onMention }) => {
   const segs = mentionSegments(content, mentionsJson);
   return (
     <>
       {segs.map((s, i) =>
         s.uid !== undefined ? (
-          <span key={i} data-mention={s.uid} className={`font-semibold ${isOut ? 'text-white underline decoration-blue-200' : 'text-blue-600 dark:text-blue-400'}`}>
+          <span
+            key={i}
+            data-mention={s.uid}
+            {...(onMention && s.uid !== MENTION_ALL_UID
+              ? {
+                  role: 'button',
+                  tabIndex: 0,
+                  title: 'Xem hồ sơ',
+                  onClick: (e: React.MouseEvent) => {
+                    e.stopPropagation();
+                    onMention(s.uid!, s.text);
+                  },
+                  onKeyDown: (e: React.KeyboardEvent) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onMention(s.uid!, s.text);
+                    }
+                  },
+                }
+              : {})}
+            className={`font-semibold ${isOut ? 'text-white underline decoration-blue-200' : 'text-blue-600 dark:text-blue-400'} ${
+              onMention && s.uid !== MENTION_ALL_UID ? 'cursor-pointer hover:underline' : ''
+            }`}
+          >
             {s.text}
           </span>
         ) : (

@@ -613,6 +613,8 @@ export interface ElectronAPI {
   /** macOS: ask for microphone access once (true when allowed). Elsewhere always true. */
   askMicrophoneAccess?: () => Promise<boolean>;
   zaloSendBatch?: (payload: { recipients: { threadId: string; threadType?: 'user' | 'group'; displayName?: string; phone?: string }[]; text: string; bookingNo?: string }) => Promise<{ threadId: string; ok: boolean; error?: string }[]>;
+  /** Someone's Zalo profile, for the profile card. */
+  zaloUserProfile?: (payload: { uid: string; refresh?: boolean }) => Promise<ZaloProfile>;
   zaloFindUser?: (payload: { phone: string; driverId?: number | null; driverName?: string }) => Promise<ZaloConversation>;
   zaloSyncContacts?: () => Promise<{ synced: number }>;
   zaloSyncMessages?: (opts?: { days?: number }) => Promise<{ conversations: number; inserted: number }>;
@@ -815,6 +817,21 @@ export interface ZaloGroupInfo {
 }
 
 /** Someone to add to a group: a Zalo friend or a 1:1 chat in the app. */
+/** A Zalo user's public profile (phone only when they share it). */
+export interface ZaloProfile {
+  uid: string;
+  name: string;
+  zaloName: string;
+  avatar: string;
+  cover: string;
+  status: string;
+  phone: string;
+  gender: 'male' | 'female' | '';
+  birthday: string;
+  isFriend: boolean;
+  isBlocked: boolean;
+}
+
 export interface ZaloPerson {
   uid: string;
   name: string;

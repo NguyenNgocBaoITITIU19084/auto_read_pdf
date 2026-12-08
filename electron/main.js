@@ -660,6 +660,10 @@ function registerIpc() {
     if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.sendBatch(payload || {});
   });
+  ipcMain.handle('zalo-user-profile', async (event, payload) => {
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.getUserProfile(payload || {});
+  });
   ipcMain.handle('zalo-find-user', async (event, payload) => {
     if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.findUserByPhone(payload || {});

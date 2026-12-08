@@ -298,3 +298,21 @@ test('a live contact card carries card_json', () => {
   assert.equal(live.msg_type, 'contact');
   assert.deepEqual(JSON.parse(live.card_json), { kind: 'contact', userId: '55566677', name: 'Điều phối Bình' });
 });
+
+test('a getUserInfo answer becomes a profile, whatever key Zalo used', () => {
+  const user = {
+    userId: '7788_0', displayName: 'Mạnh Hùng', zaloName: 'Hùng', avatar: 'a.jpg', cover: 'c.jpg',
+    status: 'Tài xế cont', phoneNumber: '0909', gender: 0, sdob: '01/02/1990', isFr: 1, isBlocked: 0,
+  };
+  const want = {
+    uid: '7788', name: 'Mạnh Hùng', zaloName: 'Hùng', avatar: 'a.jpg', cover: 'c.jpg', status: 'Tài xế cont',
+    phone: '0909', gender: 'male', birthday: '01/02/1990', isFriend: true, isBlocked: false,
+  };
+  assert.deepEqual(_test.pickProfile({ changed_profiles: { '7788_0': user } }, '7788'), want);
+  assert.deepEqual(_test.pickProfile({ changed_profiles: { '7788': user } }, '7788'), want);
+  assert.deepEqual(_test.pickProfile({ changed_profiles: { x: user } }, '7788'), want);
+  assert.equal(_test.pickProfile({ changed_profiles: {} }, '7788'), null);
+  // no display name: the Zalo name; unknown gender stays empty
+  assert.equal(_test.profileFromUser('1', { zaloName: 'Lan', gender: 5 }).name, 'Lan');
+  assert.equal(_test.profileFromUser('1', { zaloName: 'Lan', gender: 5 }).gender, '');
+});

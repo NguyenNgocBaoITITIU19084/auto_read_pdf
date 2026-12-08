@@ -75,6 +75,22 @@ describe('quote, mentions, recalled, receipt', () => {
     expect(container.textContent).toBe('Chào @An nhé');
   });
 
+  it('opens a profile from a mention, but not from @All', () => {
+    const onMention = vi.fn();
+    render(
+      <MentionText
+        content="@All @An nhé"
+        mentionsJson='[{"uid":"-1","pos":0,"len":4},{"uid":"a","pos":5,"len":3}]'
+        isOut={false}
+        onMention={onMention}
+      />
+    );
+    fireEvent.click(screen.getByText('@All'));
+    expect(onMention).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '@An' }));
+    expect(onMention).toHaveBeenCalledWith('a', '@An');
+  });
+
   it('labels a recalled message', () => {
     render(<RecalledTag isOut={false} />);
     expect(screen.getByText('Đã thu hồi')).toBeInTheDocument();

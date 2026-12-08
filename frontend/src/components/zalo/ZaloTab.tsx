@@ -12,6 +12,7 @@ import {
   type ContactCard,
   type SavedPlace,
 } from './ZaloCards';
+import { ZaloProfileCard, type ProfileTarget } from './ZaloProfileCard';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -1144,6 +1145,24 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     await loadMessages(selectedConv.thread_id, selectedConv, true);
   };
 
+  const [profileTarget, setProfileTarget] = useState<ProfileTarget | null>(null);
+  const zaloUserProfile = electronAPI?.zaloUserProfile;
+  const loadProfile = useCallback((uid: string) => zaloUserProfile!({ uid }), [zaloUserProfile]);
+  /** Open someone's profile card: what the chats already know at once, Zalo's profile when it arrives. */
+  const openProfile = (uid: string, name: string, avatar = '') => {
+    if (!uid || uid === '-1') return;
+    const conv = conversations.find((c) => c.thread_id === uid && c.thread_type !== 'group');
+    const member = openGroupMembers?.find((x) => x.uid === uid);
+    const driver = conv?.driver_name ? [conv.driver_name, conv.vehicle_plate].filter(Boolean).join(' • ') : '';
+    setProfileTarget({
+      uid,
+      name: name || conv?.driver_name || conv?.display_name || member?.name || '',
+      avatar: avatar || conv?.avatar || member?.avatar || '',
+      phone: conv?.driver_phone || conv?.phone || '',
+      driver,
+    });
+  };
+
   /** "Nhắn tin" on a contact card: their chat if we have one, else find them by the card's phone. */
   const openCardContact = async (card: ContactCard) => {
     const known = conversations.find((c) => c.thread_id === card.userId);
@@ -1595,6 +1614,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   // In a 1:1 chat the sender is the person the chat is with.
   const senderNameOf = (m: ZaloMessage) =>
     isGroupChat ? senderDisplayName(m, openGroupMembers, t.zaloChat.groupMember) : convTitle || senderDisplayName(m, undefined, '');
+  // In a 1:1 chat every incoming message is from the person the chat is with.
+  const senderUidOf = (m: ZaloMessage) => (isGroupChat ? m.sender_id || '' : selectedConv?.thread_id || m.sender_id || '');
   /** Incoming messages get the sender's avatar (first of a run) or an empty slot to keep them aligned. */
   const renderSenderAvatar = (m: ZaloMessage, named: boolean) => {
     if (m.direction !== 'in') return null;
@@ -1602,13 +1623,18 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     const name = senderNameOf(m);
     const avatar =
       (isGroupChat ? '' : selectedConv?.avatar) || m.sender_avatar || openGroupMembers?.find((x) => x.uid === m.sender_id)?.avatar || '';
+    const uid = senderUidOf(m);
     return (
-      <div
-        className="w-7 h-7 mr-2 mt-4 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center text-[10px] font-bold text-slate-600 dark:text-slate-200"
-        title={name}
+      <button
+        type="button"
+        onClick={() => openProfile(uid, name, avatar)}
+        disabled={!uid}
+        className="w-7 h-7 mr-2 mt-4 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center text-[10px] font-bold text-slate-600 dark:text-slate-200 cursor-pointer hover:ring-2 hover:ring-blue-400 disabled:cursor-default disabled:hover:ring-0"
+        title={`Xem hồ sơ ${name}`}
+        aria-label={`Xem hồ sơ ${name}`}
       >
         {avatar ? <img src={avatar} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" /> : name.slice(0, 2).toUpperCase()}
-      </div>
+      </button>
     );
   };
   // A quoted sender Zalo sent without a name: the group's member list, else a message of theirs we have.
@@ -1627,9 +1653,15 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   };
   const renderSenderName = (m: ZaloMessage, named: boolean) =>
     named ? (
-      <span data-testid="sender-name" className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 px-1">
+      <button
+        type="button"
+        data-testid="sender-name"
+        onClick={() => openProfile(senderUidOf(m), senderNameOf(m), m.sender_avatar || '')}
+        className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 px-1 text-left cursor-pointer hover:text-blue-600 hover:underline"
+        title="Xem hồ sơ"
+      >
         {senderNameOf(m)}
-      </span>
+      </button>
     ) : null;
 
   const renderPhotoGroup = (group: ZaloMessage[], prev: ZaloMessage | null) => {
@@ -2328,7 +2360,18 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate"
                       title={selectedConv.driver_name || selectedConv.display_name}
                     >
-                      {selectedConv.driver_name || selectedConv.display_name}
+                      {selectedConv.thread_type === 'group' ? (
+                        selectedConv.driver_name || selectedConv.display_name
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openProfile(selectedConv.thread_id, selectedConv.display_name, selectedConv.avatar)}
+                          className="max-w-full truncate cursor-pointer hover:text-blue-600 hover:underline"
+                          title="Xem hồ sơ Zalo"
+                        >
+                          {selectedConv.driver_name || selectedConv.display_name}
+                        </button>
+                      )}
                     </h3>
                     {selectedConv.vehicle_plate && (
                       <span className="shrink-0 px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-[11px] font-semibold">
@@ -2655,6 +2698,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                                 mentionsJson={m.mentions_json}
                                 isOut={isOut}
                                 renderText={(text) => <LinkifiedText text={text} isOut={isOut} />}
+                                onMention={(uid, text) => openProfile(uid, text.replace(/^@/, ''))}
                               />
                             </div>
                           )}
@@ -2859,6 +2903,22 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       onSend={handleSendLocation}
                       onClose={() => setLocationOpen(false)}
                       canLocate={electronAPI?.platform === 'win32'}
+                    />
+                  )}
+                  {profileTarget && (
+                    <ZaloProfileCard
+                      target={profileTarget}
+                      load={isConnected && zaloUserProfile ? loadProfile : undefined}
+                      onMessage={
+                        profileTarget.uid === bridgeState.uid || (!isGroupChat && profileTarget.uid === selectedConv.thread_id)
+                          ? undefined
+                          : (p) => {
+                              setProfileTarget(null);
+                              openCardContact({ kind: 'contact', userId: p.uid, name: p.name, phone: p.phone, avatar: p.avatar });
+                            }
+                      }
+                      onNotice={(msg) => addToast(msg, 'info')}
+                      onClose={() => setProfileTarget(null)}
                     />
                   )}
                   {drawingOpen && (

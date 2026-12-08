@@ -140,6 +140,32 @@ function gifsFromGiphy(list) {
  * ("chat.location.new", coordinates in params) as { msgType, content, card }; null for anything else.
  * `card` is what the chat bubble needs, stored as card_json.
  */
+/** A Zalo user's profile, as the profile card shows it. `p` is a User from getUserInfo. */
+function profileFromUser(uid, p) {
+  if (!p || typeof p !== 'object') return null;
+  const gender = p.gender === 0 ? 'male' : p.gender === 1 ? 'female' : '';
+  return {
+    uid: String(p.userId || uid || '').replace(/_0$/, ''),
+    name: String(p.displayName || p.zaloName || ''),
+    zaloName: String(p.zaloName || ''),
+    avatar: String(p.avatar || ''),
+    cover: String(p.cover || ''),
+    status: String(p.status || ''),
+    phone: String(p.phoneNumber || ''),
+    gender,
+    birthday: String(p.sdob || ''),
+    isFriend: Number(p.isFr) === 1,
+    isBlocked: Number(p.isBlocked) === 1,
+  };
+}
+
+/** The profile for `uid` in a getUserInfo answer, whichever key form Zalo used. */
+function pickProfile(res, uid) {
+  const all = { ...(res?.unchanged_profiles || {}), ...(res?.changed_profiles || {}) };
+  const hit = all[uid] || all[`${uid}_0`] || Object.values(all).find((p) => p && String(p.userId || '').replace(/_0$/, '') === uid);
+  return profileFromUser(uid, hit);
+}
+
 function cardFromObject(obj, params, mt) {
   if (String(obj.action || '') === 'recommened.user') {
     const userId = String(obj.params ?? '').trim();
@@ -1645,6 +1671,22 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
 
   // Zalo friends to pick from (create group / add members), cached 10 minutes.
   let friendsCache = null;
+  const profileCache = new Map();
+  const PROFILE_TTL_MS = 5 * 60 * 1000;
+
+  /** Someone's Zalo profile (name, avatar, cover, bio, phone when they share it), cached a few minutes. */
+  async function getUserProfile({ uid, refresh = false } = {}) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const id = String(uid || '').trim();
+    if (!/^\d+$/.test(id)) throw new Error('Mã người dùng Zalo không hợp lệ');
+    const hit = profileCache.get(id);
+    if (hit && !refresh && Date.now() - hit.at < PROFILE_TTL_MS) return hit.profile;
+    const profile = pickProfile(await api.getUserInfo(id), id);
+    if (!profile) throw new Error('Không lấy được hồ sơ Zalo của người này');
+    profileCache.set(id, { at: Date.now(), profile });
+    return profile;
+  }
+
   async function listFriends({ refresh = false } = {}) {
     if (!api) return [];
     if (friendsCache && !refresh && Date.now() - friendsCache.at < 10 * 60 * 1000) return friendsCache.list;
@@ -2026,6 +2068,7 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     setGroupDeputy,
     leaveGroup,
     listFriends,
+    getUserProfile,
     stop: stopListener,
   };
 }
@@ -2034,6 +2077,6 @@ module.exports = {
   createZaloBridge,
   _test: {
     parseObjectPayload, parseSyncedMessage, parseIncomingMessage, describeCall, normalizeMentions, buildMentions,
-    quoteFromData, undoItems, forwardKind, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect, isSyncedRecall, gifsFromGiphy, cardFromObject,
+    quoteFromData, undoItems, forwardKind, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect, isSyncedRecall, gifsFromGiphy, cardFromObject, profileFromUser, pickProfile,
   },
 };
