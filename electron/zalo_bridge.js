@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { Zalo, LoginQRCallbackEventType, ThreadType, CloseReason } = require('zca-js');
+const zaloVoice = require('./zalo_voice');
 
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
@@ -112,6 +113,96 @@ function callFromNotice(text) {
   return { video: /video/i.test(t), missed: /nhỡ/i.test(t), group: /nhóm/i.test(t), duration: 0, text: t };
 }
 
+const MAX_GIF_BYTES = 15 * 1024 * 1024;
+
+/** Giphy results from Zalo as the picker needs them; entries without an https GIF are dropped. */
+function gifsFromGiphy(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const g of list) {
+    const media = g?.original?.url ? g.original : g?.hd?.url ? g.hd : g?.normal;
+    const url = String(media?.url || '');
+    if (!g?.id || !/^https:\/\//i.test(url)) continue;
+    const preview = String(g.preview?.url || g.normal?.url || url);
+    out.push({
+      id: String(g.id),
+      url,
+      previewUrl: /^https:\/\//i.test(preview) ? preview : url,
+      width: Number(media.width) || 0,
+      height: Number(media.height) || 0,
+    });
+  }
+  return out;
+}
+
+/**
+ * A contact card ("chat.recommended", action "recommened.user" — Zalo's spelling) or a shared location
+ * ("chat.location.new", coordinates in params) as { msgType, content, card }; null for anything else.
+ * `card` is what the chat bubble needs, stored as card_json.
+ */
+/** A Zalo user's profile, as the profile card shows it. `p` is a User from getUserInfo. */
+function profileFromUser(uid, p) {
+  if (!p || typeof p !== 'object') return null;
+  const gender = p.gender === 0 ? 'male' : p.gender === 1 ? 'female' : '';
+  return {
+    uid: String(p.userId || uid || '').replace(/_0$/, ''),
+    name: String(p.displayName || p.zaloName || ''),
+    zaloName: String(p.zaloName || ''),
+    avatar: String(p.avatar || ''),
+    cover: String(p.cover || ''),
+    status: String(p.status || ''),
+    phone: String(p.phoneNumber || ''),
+    gender,
+    birthday: String(p.sdob || ''),
+    isFriend: Number(p.isFr) === 1,
+    isBlocked: Number(p.isBlocked) === 1,
+  };
+}
+
+/** The profile for `uid` in a getUserInfo answer, whichever key form Zalo used. */
+function pickProfile(res, uid) {
+  const all = { ...(res?.unchanged_profiles || {}), ...(res?.changed_profiles || {}) };
+  const hit = all[uid] || all[`${uid}_0`] || Object.values(all).find((p) => p && String(p.userId || '').replace(/_0$/, '') === uid);
+  return profileFromUser(uid, hit);
+}
+
+function cardFromObject(obj, params, mt) {
+  if (String(obj.action || '') === 'recommened.user') {
+    const userId = String(obj.params ?? '').trim();
+    if (!/^\d{3,30}$/.test(userId)) return null;
+    const info = safeJsonParse(obj.description) || {};
+    const name = String(obj.title || '').trim() || 'Danh thiếp Zalo';
+    const phone = String(info.phone || info.phoneNumber || '').trim();
+    const avatar = String(obj.thumb || '');
+    const qr = String(info.qrCodeUrl || '');
+    return {
+      msgType: 'contact',
+      content: name,
+      card: {
+        kind: 'contact',
+        userId,
+        name,
+        ...(phone ? { phone } : {}),
+        ...(/^https:\/\//i.test(avatar) ? { avatar } : {}),
+        ...(/^https:\/\//i.test(qr) ? { qr } : {}),
+      },
+    };
+  }
+  const lat = Number(params?.latitude ?? params?.lat);
+  const lon = Number(params?.longitude ?? params?.lon);
+  const looksLikeLocation = mt.includes('location') || (params && ('latitude' in params || 'lat' in params));
+  if (looksLikeLocation && Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat || lon)) {
+    const title = String(obj.title || '').trim();
+    const desc = String(obj.description || '').trim();
+    return {
+      msgType: 'location',
+      content: title || desc || 'Vị trí',
+      card: { kind: 'location', lat, lon, ...(title ? { title } : {}), ...(desc && desc !== title ? { desc } : {}) },
+    };
+  }
+  return null;
+}
+
 function parseObjectPayload(obj, rawMsgType = '') {
   if (!obj || typeof obj !== 'object') return null;
   const params = safeJsonParse(obj.params) || (typeof obj.params === 'object' ? obj.params : null);
@@ -124,8 +215,14 @@ function parseObjectPayload(obj, rawMsgType = '') {
 
   const call = describeCall(obj, params || {}, rawMsgType);
   if (call) return { msgType: 'call', mediaUrl: '', content: call.text, checksum: '', call };
+  const card = cardFromObject(obj, params, mt);
+  if (card) return { ...card, mediaUrl: '', checksum: '' };
 
   if (href || thumb) {
+    // A voice clip carries fileSize too, so check it before the generic file test.
+    if (mt.includes('voice') || mt.includes('audio')) {
+      return { msgType: 'voice', mediaUrl: href || thumb, content: '[Tin nhắn thoại]', checksum };
+    }
     const looksLikeFile =
       mt.includes('file') ||
       (title && !isImageUrlOrExt(href, title) && (params?.fileSize || params?.checksum || /\.\w{2,5}$/.test(title)));
@@ -136,9 +233,6 @@ function parseObjectPayload(obj, rawMsgType = '') {
         content: title || desc || 'Tệp đính kèm',
         checksum,
       };
-    }
-    if (mt.includes('voice') || mt.includes('audio')) {
-      return { msgType: 'file', mediaUrl: href || thumb, content: title || '[Tin nhắn thoại]', checksum };
     }
     if (mt.includes('video')) {
       return { msgType: 'file', mediaUrl: href || thumb, content: title || '[Video]', checksum };
@@ -166,6 +260,7 @@ function parseSyncedMessage(m) {
   let mediaUrl = '';
   let checksum = '';
   let call = null;
+  let card = null;
 
   const attachs = Array.isArray(m.meta?.attachs) ? m.meta.attachs : Array.isArray(m.meta?.attachments) ? m.meta.attachments : [];
   if (attachs.length > 0) {
@@ -175,6 +270,7 @@ function parseSyncedMessage(m) {
       mediaUrl = parsedAtt.mediaUrl;
       checksum = parsedAtt.checksum || '';
       call = parsedAtt.call || null;
+      card = parsedAtt.card || null;
       if (!content || safeJsonParse(content)) {
         content = parsedAtt.content;
       }
@@ -189,6 +285,7 @@ function parseSyncedMessage(m) {
       if (!mediaUrl) mediaUrl = parsedObj.mediaUrl;
       if (!checksum) checksum = parsedObj.checksum || '';
       if (parsedObj.call) call = parsedObj.call;
+      if (parsedObj.card) card = parsedObj.card;
       content = parsedObj.content;
     } else if (jsonContent.msg || jsonContent.text) {
       content = String(jsonContent.msg || jsonContent.text);
@@ -206,7 +303,7 @@ function parseSyncedMessage(m) {
     content = '[Tin nhắn đa phương tiện]';
   }
 
-  return { msgType, content, mediaUrl, checksum, call };
+  return { msgType, content, mediaUrl, checksum, call, card };
 }
 
 // A live sticker arrives as { id, catId, type }. Store it in the same "[^catId,id^]" form the phone
@@ -374,6 +471,7 @@ function parseIncomingMessage(msg) {
   let mediaUrl = '';
   let checksum = '';
   let call = null;
+  let card = null;
 
   if (typeof data.content === 'string') {
     const parsed = safeJsonParse(data.content);
@@ -384,6 +482,7 @@ function parseIncomingMessage(msg) {
       mediaUrl = objRes.mediaUrl;
       checksum = objRes.checksum || '';
       call = objRes.call || null;
+      card = objRes.card || null;
     } else {
       content = data.content;
       call = callFromNotice(content);
@@ -400,6 +499,7 @@ function parseIncomingMessage(msg) {
       mediaUrl = objRes.mediaUrl;
       checksum = objRes.checksum || '';
       call = objRes.call || null;
+      card = objRes.card || null;
     } else {
       msgType = 'other';
       content = String(data.content.title || data.content.description || '');
@@ -431,6 +531,7 @@ function parseIncomingMessage(msg) {
       return q ? JSON.stringify(q) : '';
     })(),
     call_json: call ? JSON.stringify({ video: call.video, missed: call.missed, group: call.group, duration: call.duration }) : '',
+    card_json: card ? JSON.stringify(card) : '',
   };
 }
 
@@ -490,6 +591,30 @@ async function forwardText(zapi, text, targets) {
   return { sent, failed };
 }
 
+// Zalo's own file/photo hosts; a link card stores the page it points to instead.
+const ZALO_FILE_HOST = /(^|\.)(zdn\.vn|zadn\.vn|dlfl\.vn|zaloapp\.com)$/i;
+const STICKER_TOKEN = /^\[\^(\d+),(\d+)\^\]$/;
+
+/** What a stored message forwards as: text, sticker, photo, link, or null when Zalo can't take it again. */
+function forwardKind(ref) {
+  if (!ref || ref.recalled_at) return null;
+  const content = String(ref.content || '').trim();
+  const url = String(ref.media_url || '');
+  if (ref.msg_type === 'sticker' || STICKER_TOKEN.test(content)) return STICKER_TOKEN.test(content) ? 'sticker' : null;
+  if (ref.msg_type === 'image') {
+    let host = '';
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      host = '';
+    }
+    if (url && /^https?:/i.test(url) && host && !ZALO_FILE_HOST.test(host)) return 'link';
+    return 'image';
+  }
+  if ((ref.msg_type === 'text' || ref.msg_type === 'other') && content) return 'text';
+  return null;
+}
+
 // A group as the panel shows it, from getGroupInfo (+ getGroupMembersInfo profiles for members not in
 // currentMems). Roles: owner = creatorId, deputy = adminIds. `missing` = uids that still need a profile.
 function groupInfoFromResponse(res, groupId, ownId, profiles = {}) {
@@ -541,7 +666,7 @@ function groupEventEffect(event, ownId) {
   return { threadId, left, name };
 }
 
-function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMainWindow, isAppFocused, Notification, log }) {
+function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sendToRenderer, showMainWindow, isAppFocused, Notification, log }) {
   const sessionFile = path.join(userDataDir, 'zalo-session.json');
   let api = null;
   let listenerConnected = false;
@@ -1042,6 +1167,7 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
             call_json: parsed.call
               ? JSON.stringify({ video: parsed.call.video, missed: parsed.call.missed, group: parsed.call.group, duration: parsed.call.duration })
               : '',
+            card_json: parsed.card ? JSON.stringify(parsed.card) : '',
             thread_id: tid,
             msg_id: msgId || undefined,
             thread_type: tType,
@@ -1132,9 +1258,10 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
       }
       if (recallItemsFromContent(data.msgType, data.content)) continue;
       const live = parseIncomingMessage({ type: ThreadType.Group, threadId: String(groupId), data });
-      if (live.msg_type === 'call') {
-        msgType = 'call';
+      if (live.msg_type === 'call' || live.msg_type === 'contact' || live.msg_type === 'location') {
+        msgType = live.msg_type;
         content = live.content;
+        mediaUrl = '';
       }
       batch.push({
         cli_msg_id: live.cli_msg_id,
@@ -1143,6 +1270,7 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
         mentions_json: live.mentions_json,
         quote_json: live.quote_json,
         call_json: live.call_json,
+        card_json: live.card_json,
         thread_id: String(groupId),
         msg_id: msgId || undefined,
         thread_type: 'group',
@@ -1353,8 +1481,66 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
   async function forward({ messageId, targets = [] }) {
     if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
     const ref = await messageRef(messageId);
-    if (ref.msg_type !== 'text' || !String(ref.content || '').trim()) throw new Error('Chỉ chuyển tiếp được tin văn bản.');
-    return forwardText(api, String(ref.content), targets);
+    const kind = forwardKind(ref);
+    if (kind === 'text') return forwardText(api, String(ref.content), targets);
+    if (!kind) throw new Error('Chưa chuyển tiếp được loại tin này (chỉ chữ, ảnh, link, nhãn dán).');
+    // Zalo's forward carries text only: a photo, link or sticker goes out again as a copy, one chat at a time.
+    let send;
+    if (kind === 'sticker') {
+      const [, , stickerId] = STICKER_TOKEN.exec(String(ref.content).trim());
+      const [detail] = await api.getStickersDetail(Number(stickerId));
+      if (!detail?.id || !detail?.type) throw new Error('Không lấy được thông tin nhãn dán từ Zalo.');
+      const sticker = { id: Number(detail.id), cateId: Number(detail.cateId), type: Number(detail.type) };
+      send = (threadId, type) => api.sendSticker(sticker, threadId, type);
+    } else if (kind === 'link') {
+      const link = String(ref.media_url);
+      send = (threadId, type) => api.sendLink({ link }, threadId, type);
+    } else {
+      const photo = await forwardPhotoBytes(ref);
+      send = (threadId, type) =>
+        api.sendMessage(
+          { msg: '', attachments: [{ data: photo.data, filename: photo.filename, metadata: { totalSize: photo.data.length } }] },
+          threadId,
+          type
+        );
+    }
+    let sent = 0;
+    let failed = 0;
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      const threadId = String(t?.threadId || '');
+      if (!threadId) continue;
+      if (i > 0) await sleep(400);
+      try {
+        await send(threadId, zType(t.threadType));
+        sent += 1;
+      } catch (e) {
+        failed += 1;
+        log(`forward ${kind} to ${threadId} failed: ${e.message}`);
+      }
+    }
+    return { sent, failed };
+  }
+
+  // A photo to forward: the archived copy when there is one (Zalo's link may have expired), else Zalo's link.
+  async function forwardPhotoBytes(ref) {
+    const sources = [];
+    if (backendOrigin) sources.push(`${backendOrigin}/api/v1/zalo/messages/${Number(ref.id)}/file`);
+    if (/^https?:/i.test(String(ref.media_url || ''))) sources.push(String(ref.media_url));
+    for (const url of sources) {
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
+        if (!res.ok) continue;
+        const data = Buffer.from(await res.arrayBuffer());
+        if (data.length === 0) continue;
+        const type = String(res.headers.get('content-type') || '');
+        const ext = /png/i.test(type) ? 'png' : /webp/i.test(type) ? 'webp' : 'jpg';
+        return { data, filename: `anh_chuyen_tiep.${ext}` };
+      } catch {
+        // try the next source
+      }
+    }
+    throw new Error('Không tải được ảnh để chuyển tiếp (link Zalo có thể đã hết hạn).');
   }
 
   // Tell Zalo we read a chat up to its newest incoming message (what Zalo Web does when a chat is opened).
@@ -1485,6 +1671,22 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
 
   // Zalo friends to pick from (create group / add members), cached 10 minutes.
   let friendsCache = null;
+  const profileCache = new Map();
+  const PROFILE_TTL_MS = 5 * 60 * 1000;
+
+  /** Someone's Zalo profile (name, avatar, cover, bio, phone when they share it), cached a few minutes. */
+  async function getUserProfile({ uid, refresh = false } = {}) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const id = String(uid || '').trim();
+    if (!/^\d+$/.test(id)) throw new Error('Mã người dùng Zalo không hợp lệ');
+    const hit = profileCache.get(id);
+    if (hit && !refresh && Date.now() - hit.at < PROFILE_TTL_MS) return hit.profile;
+    const profile = pickProfile(await api.getUserInfo(id), id);
+    if (!profile) throw new Error('Không lấy được hồ sơ Zalo của người này');
+    profileCache.set(id, { at: Date.now(), profile });
+    return profile;
+  }
+
   async function listFriends({ refresh = false } = {}) {
     if (!api) return [];
     if (friendsCache && !refresh && Date.now() - friendsCache.at < 10 * 60 * 1000) return friendsCache.list;
@@ -1570,6 +1772,226 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     return { sent: sources.length, recorded };
   }
 
+  // --- Stickers: Zalo's suggested keywords, search by keyword, send ---
+  let stickerKeywordCache = { at: 0, list: [] };
+  async function stickerKeywords() {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    if (stickerKeywordCache.list.length && Date.now() - stickerKeywordCache.at < 3600_000) return stickerKeywordCache.list;
+    const res = await api.getStickerSuggestedKeywords();
+    const list = (res?.keywords || []).map((k) => String(k).trim()).filter(Boolean).slice(0, 24);
+    stickerKeywordCache = { at: Date.now(), list };
+    return list;
+  }
+
+  async function searchStickers({ keyword = '' } = {}) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const word = String(keyword).trim().slice(0, 50);
+    if (!word) return [];
+    let ids;
+    try {
+      // `/sticker/search` answers "not found" for everything; this is the suggest endpoint Zalo's own composer uses.
+      ids = await api.getStickers(word);
+    } catch (e) {
+      const msg = String(e?.message || e).toLowerCase();
+      if (msg.includes('không tìm thấy') || msg.includes('not found')) return [];
+      throw e;
+    }
+    const unique = [...new Set((ids || []).map(Number).filter((id) => Number.isFinite(id) && id > 0))].slice(0, 60);
+    if (unique.length === 0) return [];
+    const details = await api.getStickersDetail(unique);
+    return (details || [])
+      .map((d) => ({
+        id: Number(d.id),
+        cateId: Number(d.cateId),
+        type: Number(d.type),
+        url: String(d.stickerWebpUrl || d.stickerUrl || ''),
+        text: String(d.text || ''),
+      }))
+      .filter((s) => s.id > 0 && s.url && Number.isFinite(s.cateId) && s.type);
+  }
+
+  async function sendSticker({ threadId, threadType = 'user', sticker, displayName = '', phone = '' }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const id = Number(sticker?.id);
+    const cateId = Number(sticker?.cateId);
+    const type = Number(sticker?.type);
+    if (!(id > 0) || !Number.isFinite(cateId) || !(type > 0)) throw new Error('Nhãn dán không hợp lệ');
+    const zType = threadType === 'group' ? ThreadType.Group : ThreadType.User;
+    const res = await api.sendSticker({ id, cateId, type }, String(threadId), zType);
+    const recorded = await backendRequest('POST', '/api/v1/zalo/messages/outgoing', {
+      thread_id: String(threadId),
+      msg_id: res?.msgId ? String(res.msgId) : `local_${Date.now()}`,
+      thread_type: threadType === 'group' ? 'group' : 'user',
+      display_name: displayName,
+      phone,
+      msg_type: 'sticker',
+      content: `[^${cateId},${id}^]`,
+      status: 'sent',
+    });
+    sendToRenderer('zalo-message-received', { conversation: { thread_id: String(threadId) } });
+    return { sent: 1, recorded };
+  }
+
+  // --- GIF: Zalo's own Giphy search (trending when no keyword), sent as an animated photo ---
+  // Only a GIF this bridge listed can be sent: the renderer passes its id, never a URL to fetch.
+  const gifCache = new Map();
+  async function searchGifs({ keyword = '' } = {}) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const word = String(keyword).trim().slice(0, 50);
+    const res = word ? await api.searchGiphyGif(word, 0, 30) : await api.getGiphyGifTrending(0, 30);
+    const list = gifsFromGiphy(res?.data_list);
+    for (const g of list) gifCache.set(g.id, g);
+    if (gifCache.size > 600) {
+      for (const id of [...gifCache.keys()].slice(0, gifCache.size - 600)) gifCache.delete(id);
+    }
+    return list;
+  }
+
+  async function sendGif({ threadId, threadType = 'user', gif, displayName = '', phone = '' }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const known = gifCache.get(String(gif?.id || ''));
+    if (!known) throw new Error('GIF không còn trong danh sách, hãy tìm lại.');
+    const res = await fetch(known.url, { signal: AbortSignal.timeout(30000) });
+    if (!res.ok) throw new Error(`Không tải được GIF (${res.status}).`);
+    const data = Buffer.from(await res.arrayBuffer());
+    if (data.length > MAX_GIF_BYTES) throw new Error('GIF quá lớn để gửi qua Zalo.');
+    if (data.subarray(0, 4).toString('latin1') !== 'GIF8') throw new Error('Tệp tải về không phải GIF.');
+    const zType = threadType === 'group' ? ThreadType.Group : ThreadType.User;
+    const sent = await api.sendMessage(
+      {
+        msg: '',
+        attachments: [
+          { data, filename: `gif_${known.id}.gif`, metadata: { totalSize: data.length, width: known.width, height: known.height } },
+        ],
+      },
+      String(threadId),
+      zType
+    );
+    const msgId = Array.isArray(sent?.attachment) && sent.attachment[0]?.msgId ? String(sent.attachment[0].msgId) : '';
+    const recorded = await backendRequest('POST', '/api/v1/zalo/messages/outgoing', {
+      thread_id: String(threadId),
+      msg_id: msgId || `local_${Date.now()}`,
+      thread_type: threadType === 'group' ? 'group' : 'user',
+      display_name: displayName,
+      phone,
+      msg_type: 'image',
+      content: '',
+      media_url: known.url,
+      status: 'sent',
+    });
+    sendToRenderer('zalo-message-received', { conversation: { thread_id: String(threadId) } });
+    return { sent: 1, recorded };
+  }
+
+  // --- Contact card: Zalo's own card of a user (tap opens their profile on the phone) ---
+  async function sendCard({ threadId, threadType = 'user', contact, displayName = '', phone = '' }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const userId = String(contact?.userId || '').trim();
+    if (!/^\d{3,30}$/.test(userId)) throw new Error('Danh thiếp không hợp lệ');
+    const cardPhone = String(contact?.phone || '').replace(/[^\d+]/g, '').slice(0, 20);
+    const zType = threadType === 'group' ? ThreadType.Group : ThreadType.User;
+    const res = await api.sendCard({ userId, ...(cardPhone ? { phoneNumber: cardPhone } : {}) }, String(threadId), zType);
+    const name = String(contact?.name || '').trim().slice(0, 120) || 'Danh thiếp Zalo';
+    const avatar = String(contact?.avatar || '');
+    const card = {
+      kind: 'contact',
+      userId,
+      name,
+      ...(cardPhone ? { phone: cardPhone } : {}),
+      ...(/^https:\/\//i.test(avatar) ? { avatar } : {}),
+    };
+    const recorded = await backendRequest('POST', '/api/v1/zalo/messages/outgoing', {
+      thread_id: String(threadId),
+      msg_id: res?.msgId ? String(res.msgId) : `local_${Date.now()}`,
+      thread_type: threadType === 'group' ? 'group' : 'user',
+      display_name: displayName,
+      phone,
+      msg_type: 'contact',
+      content: name,
+      card_json: JSON.stringify(card),
+      status: 'sent',
+    });
+    sendToRenderer('zalo-message-received', { conversation: { thread_id: String(threadId) } });
+    return { sent: 1, recorded };
+  }
+
+  // --- Location: Zalo's native map card. zca-js has no call for it, so it goes through `forward` with
+  // msgType 7 (what Zalo's own clients send), via zca's `custom` so cookies and encryption match. ---
+  function installLocationHelper() {
+    if (api.arpSendLocation) return;
+    api.custom('arpSendLocation', async ({ ctx, utils, props }) => {
+      // props are built only by sendLocation below
+      const group = props.threadType === 'group';
+      const params = {
+        ...(group ? { grid: props.threadId, visibility: 0 } : { toId: props.threadId, imei: ctx.imei }),
+        ttl: 0,
+        msgType: 7,
+        clientId: String(Date.now()),
+        msgInfo: JSON.stringify({ title: props.title, desc: props.desc, appId: '', lat: props.lat, lon: props.lon, placeId: '' }),
+      };
+      const encrypted = utils.encodeAES(JSON.stringify(params));
+      if (!encrypted) throw new Error('Không mã hóa được yêu cầu gửi vị trí.');
+      const url = utils.makeURL(`${props.baseUrl}/api/${group ? 'group' : 'message'}/forward`, { nretry: '0' });
+      const response = await utils.request(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ params: encrypted }),
+      });
+      return (await utils.resolve(response)) || {};
+    });
+  }
+
+  async function sendLocation({ threadId, threadType = 'user', location, displayName = '', phone = '' }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const lat = Number(location?.lat);
+    const lon = Number(location?.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+      throw new Error('Toạ độ không hợp lệ');
+    }
+    const title = String(location?.title || '').trim().slice(0, 120) || 'Vị trí';
+    const desc = String(location?.desc || '').trim().slice(0, 300);
+    const baseUrl = api.zpwServiceMap?.file?.[0];
+    if (!baseUrl) throw new Error('Zalo không trả về dịch vụ gửi vị trí.');
+    installLocationHelper();
+    const type = threadType === 'group' ? 'group' : 'user';
+    const res = await api.arpSendLocation({ threadId: String(threadId), threadType: type, lat, lon, title, desc, baseUrl });
+    const card = { kind: 'location', lat, lon, title, ...(desc ? { desc } : {}) };
+    const recorded = await backendRequest('POST', '/api/v1/zalo/messages/outgoing', {
+      thread_id: String(threadId),
+      msg_id: res?.msgId ? String(res.msgId) : `local_${Date.now()}`,
+      thread_type: type,
+      display_name: displayName,
+      phone,
+      msg_type: 'location',
+      content: title,
+      card_json: JSON.stringify(card),
+      status: 'sent',
+    });
+    sendToRenderer('zalo-message-received', { conversation: { thread_id: String(threadId) } });
+    return { sent: 1, recorded };
+  }
+
+  // A recorded clip (AAC in .m4a, from the composer) sent as a native Zalo voice message.
+  async function sendVoice({ threadId, threadType = 'user', data, displayName = '', phone = '' }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const bytes = Buffer.from(data || []);
+    const type = threadType === 'group' ? 'group' : 'user';
+    const res = await zaloVoice.sendVoice(api, { threadId: String(threadId), threadType: type, bytes });
+    const recorded = await backendRequest('POST', '/api/v1/zalo/messages/outgoing', {
+      thread_id: String(threadId),
+      msg_id: res.msgId || `local_${Date.now()}`,
+      thread_type: type,
+      display_name: displayName,
+      phone,
+      msg_type: 'voice',
+      content: '[Tin nhắn thoại]',
+      media_url: res.voiceUrl,
+      status: 'sent',
+    });
+    sendToRenderer('zalo-message-received', { conversation: { thread_id: String(threadId) } });
+    return { sent: 1, recorded };
+  }
+
   async function sendBatch({ recipients = [], text, bookingNo = '' }) {
     if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
     const results = [];
@@ -1621,6 +2043,14 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     sendMessage,
     sendBatch,
     sendFiles,
+    sendVoice,
+    stickerKeywords,
+    searchStickers,
+    sendSticker,
+    searchGifs,
+    sendGif,
+    sendCard,
+    sendLocation,
     findUserByPhone,
     syncContacts,
     syncMessagesFromPhone,
@@ -1638,6 +2068,7 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     setGroupDeputy,
     leaveGroup,
     listFriends,
+    getUserProfile,
     stop: stopListener,
   };
 }
@@ -1646,6 +2077,6 @@ module.exports = {
   createZaloBridge,
   _test: {
     parseObjectPayload, parseSyncedMessage, parseIncomingMessage, describeCall, normalizeMentions, buildMentions,
-    quoteFromData, undoItems, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect, isSyncedRecall,
+    quoteFromData, undoItems, forwardKind, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect, isSyncedRecall, gifsFromGiphy, cardFromObject, profileFromUser, pickProfile,
   },
 };

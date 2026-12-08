@@ -557,6 +557,9 @@ export interface ElectronAPI {
   zaloRemoveGroupMembers?: (payload: { groupId: string; memberIds: string[] }) => Promise<{ errorMembers: string[] }>;
   zaloSetGroupDeputy?: (payload: { groupId: string; memberId: string; on: boolean }) => Promise<{ ok: boolean }>;
   zaloLeaveGroup?: (payload: { groupId: string }) => Promise<{ ok: boolean }>;
+  zaloOpenChatWindow?: (payload: { threadId: string; title?: string }) => Promise<void>;
+  zaloChatWindows?: () => Promise<string[]>;
+  onZaloChatWindows?: (cb: (threadIds: string[]) => void) => () => void;
   zaloListFriends?: (payload?: { refresh?: boolean }) => Promise<ZaloPerson[]>;
   zaloSendFiles?: (payload: {
     threadId: string;
@@ -566,7 +569,52 @@ export interface ElectronAPI {
     displayName?: string;
     phone?: string;
   }) => Promise<{ sent: number }>;
+  /** Send a recorded AAC (.m4a) clip as a native Zalo voice message. */
+  zaloSendVoice?: (payload: {
+    threadId: string;
+    threadType?: 'user' | 'group';
+    data: Uint8Array;
+    displayName?: string;
+    phone?: string;
+  }) => Promise<{ sent: number }>;
+  /** Zalo's suggested sticker keywords (cached for an hour). */
+  zaloStickerKeywords?: () => Promise<string[]>;
+  zaloSearchStickers?: (payload: { keyword: string }) => Promise<ZaloSticker[]>;
+  zaloSendSticker?: (payload: {
+    threadId: string;
+    threadType?: 'user' | 'group';
+    sticker: Pick<ZaloSticker, 'id' | 'cateId' | 'type'>;
+    displayName?: string;
+    phone?: string;
+  }) => Promise<{ sent: number }>;
+  /** Zalo's Giphy search; trending GIFs when the keyword is empty. */
+  zaloSearchGifs?: (payload: { keyword: string }) => Promise<ZaloGif[]>;
+  zaloSendGif?: (payload: {
+    threadId: string;
+    threadType?: 'user' | 'group';
+    gif: Pick<ZaloGif, 'id'>;
+    displayName?: string;
+    phone?: string;
+  }) => Promise<{ sent: number }>;
+  zaloSendCard?: (payload: {
+    threadId: string;
+    threadType?: 'user' | 'group';
+    contact: { userId: string; name: string; phone?: string; avatar?: string };
+    displayName?: string;
+    phone?: string;
+  }) => Promise<{ sent: number }>;
+  zaloSendLocation?: (payload: {
+    threadId: string;
+    threadType?: 'user' | 'group';
+    location: { lat: number; lon: number; title: string; desc?: string };
+    displayName?: string;
+    phone?: string;
+  }) => Promise<{ sent: number }>;
+  /** macOS: ask for microphone access once (true when allowed). Elsewhere always true. */
+  askMicrophoneAccess?: () => Promise<boolean>;
   zaloSendBatch?: (payload: { recipients: { threadId: string; threadType?: 'user' | 'group'; displayName?: string; phone?: string }[]; text: string; bookingNo?: string }) => Promise<{ threadId: string; ok: boolean; error?: string }[]>;
+  /** Someone's Zalo profile, for the profile card. */
+  zaloUserProfile?: (payload: { uid: string; refresh?: boolean }) => Promise<ZaloProfile>;
   zaloFindUser?: (payload: { phone: string; driverId?: number | null; driverName?: string }) => Promise<ZaloConversation>;
   zaloSyncContacts?: () => Promise<{ synced: number }>;
   zaloSyncMessages?: (opts?: { days?: number }) => Promise<{ conversations: number; inserted: number }>;
@@ -689,6 +737,24 @@ export interface ZaloMediaSender {
   count: number;
 }
 
+/** A Zalo sticker as search returns it; `url` is its picture. */
+export interface ZaloSticker {
+  id: number;
+  cateId: number;
+  type: number;
+  url: string;
+  text?: string;
+}
+
+/** A GIF from Zalo's Giphy search: `previewUrl` for the picker, `url` is what gets sent. */
+export interface ZaloGif {
+  id: string;
+  url: string;
+  previewUrl: string;
+  width: number;
+  height: number;
+}
+
 export interface ZaloMessage {
   id: number;
   msg_id: string | null;
@@ -696,7 +762,7 @@ export interface ZaloMessage {
   direction: 'in' | 'out';
   sender_id: string;
   sender_name: string;
-  msg_type: 'text' | 'image' | 'file' | 'sticker' | 'call' | 'other';
+  msg_type: 'text' | 'image' | 'file' | 'sticker' | 'call' | 'voice' | 'contact' | 'location' | 'other';
   content: string;
   media_url: string;
   booking_no: string;
@@ -716,6 +782,8 @@ export interface ZaloMessage {
   mentions_json?: string;
   /** JSON {video, missed, group, duration} for msg_type 'call'. */
   call_json?: string;
+  /** A contact card or a shared location (see ZaloCards.parseCard). */
+  card_json?: string;
   /** When the message was recalled on Zalo ('' when not); its content is kept. */
   recalled_at?: string;
   /** Avatar of the sender (incoming), when their 1:1 chat has one. */
@@ -749,6 +817,21 @@ export interface ZaloGroupInfo {
 }
 
 /** Someone to add to a group: a Zalo friend or a 1:1 chat in the app. */
+/** A Zalo user's public profile (phone only when they share it). */
+export interface ZaloProfile {
+  uid: string;
+  name: string;
+  zaloName: string;
+  avatar: string;
+  cover: string;
+  status: string;
+  phone: string;
+  gender: 'male' | 'female' | '';
+  birthday: string;
+  isFriend: boolean;
+  isBlocked: boolean;
+}
+
 export interface ZaloPerson {
   uid: string;
   name: string;
@@ -1037,6 +1120,36 @@ export interface AutoImportRunResult {
 export type ExportTab = 'booking' | 'vessel' | 'container' | 'fleet_vehicle' | 'fleet_truck' | 'fleet_driver' | 'fleet_history' | 'fleet_trailer'
   | 'fleet_hitch';
 export type ExportFill = 'header' | 'column';
+
+// ---- Excel import (backend/app/services/excel_import.py) ----
+export type ImportTab = 'booking' | 'vessel' | 'container' | 'fleet_vehicle' | 'fleet_truck' | 'fleet_driver' | 'fleet_trailer';
+export type ImportMode = 'skip' | 'update' | 'overwrite';
+export type ImportRowStatus = 'new' | 'update' | 'skip' | 'error';
+export interface ImportPreviewRow {
+  row_no: number;
+  status: ImportRowStatus;
+  data: Record<string, string | number>;
+  errors: string[];
+  warnings: string[];
+  existing_id: number | null;
+}
+export interface ImportPreview {
+  tab: ImportTab;
+  sheets: string[];
+  sheet: string;
+  header_row: number;
+  columns: { header: string; key: string | null; status: 'matched' | 'ignored' | 'unknown' | 'duplicate' }[];
+  warnings: string[];
+  mode: ImportMode;
+  counts: Record<ImportRowStatus, number>;
+  rows: ImportPreviewRow[];
+}
+export interface ImportCommitResult {
+  created: number;
+  updated: number;
+  skipped: number;
+  errors: { row_no: number; message: string }[];
+}
 export type PaletteColor = 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'purple' | 'pink' | 'gray';
 /** A palette colour, or a custom one as '#RRGGBB' */
 export type ExportColor = PaletteColor | `#${string}`;

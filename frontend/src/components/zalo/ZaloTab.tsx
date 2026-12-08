@@ -1,8 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ZaloVoiceNote, ZaloVoiceRecorder } from './ZaloVoiceRecorder';
+import { ZaloExpressionPanel } from './ZaloExpressionPanel';
+import { ZaloDrawingModal } from './ZaloDrawingModal';
+import { ZaloFeatureMenu } from './ZaloFeatureMenu';
+import {
+  ContactCardBlock,
+  ContactPickerModal,
+  LocationCardBlock,
+  LocationModal,
+  parseCard,
+  type ContactCard,
+  type SavedPlace,
+} from './ZaloCards';
+import { ZaloProfileCard, type ProfileTarget } from './ZaloProfileCard';
 import {
   CheckCircle2,
   ChevronLeft,
   ClipboardList,
+  Smile as SmileIcon,
   ChevronRight,
   Clock,
   ExternalLink,
@@ -11,11 +26,15 @@ import {
   FileText,
   Images,
   Link2,
+  Loader2,
   Unlink,
   LogOut,
   MessageCircle,
   Paperclip,
   Plus,
+  Spline,
+  Contact as ContactIcon,
+  MapPin,
   QrCode,
   RefreshCw,
   ScanLine,
@@ -106,6 +125,9 @@ import type {
   ZaloBridgeState,
   ZaloConversation,
   ZaloMessage,
+  ZaloGif,
+  ZaloPerson,
+  ZaloSticker,
   ZaloTemplate,
   ZaloUnlinkedDriver,
   ZaloGroupMember,
@@ -124,6 +146,8 @@ interface ZaloTabProps {
   draftRequest?: ZaloDraftRequest | null;
   onDraftHandled?: (id: number) => void;
   onUnreadCountChange?: (count: number) => void;
+  /** Pop-out window: show only this conversation, no list or side panel. */
+  soloThreadId?: string;
 }
 
 const FILTER_OPTIONS: { id: Exclude<ZaloFilter, 'hidden'>; label: string }[] = [
@@ -205,6 +229,10 @@ function stickerImageUrl(content: string): string {
   const m = STICKER_RE.exec((content || '').trim());
   return m ? `https://zalo-api.zadn.vn/api/emoticon/sticker/webpc?eid=${m[2]}&size=130` : '';
 }
+
+/** A Zalo voice clip with a link to play. Older rows stored it as a file named "[Tin nhắn thoại]". */
+const isVoiceMessage = (m: ZaloMessage) =>
+  !!m.media_url && (m.msg_type === 'voice' || (m.msg_type === 'file' && m.content === '[Tin nhắn thoại]'));
 
 /** Text Zalo puts on a photo that has no caption ("[Hình ảnh]"): not worth showing under the photo. */
 const isPhotoPlaceholder = (text: string) => /^\[(hình ảnh|ảnh|photo|image)\]$/i.test((text || '').trim());
@@ -330,6 +358,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   draftRequest,
   onDraftHandled,
   onUnreadCountChange,
+  soloThreadId,
 }) => {
   const { addToast } = useToast();
   const { t, collections, activeCollection } = useApp();
@@ -608,6 +637,37 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       setSelectedThreadId(initialThreadId);
     }
   }, [initialThreadId]);
+
+  // Conversations that have their own chat window open (main window only): marked in the list, and a click
+  // brings that window forward instead of opening the conversation here as well.
+  const [windowThreadIds, setWindowThreadIds] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    if (soloThreadId || !electronAPI?.zaloChatWindows) return;
+    let alive = true;
+    electronAPI
+      .zaloChatWindows()
+      .then((ids) => alive && setWindowThreadIds(new Set(ids)))
+      .catch(() => {});
+    const off = electronAPI.onZaloChatWindows?.((ids) => setWindowThreadIds(new Set(ids)));
+    return () => {
+      alive = false;
+      off?.();
+    };
+  }, [soloThreadId, electronAPI]);
+
+  const openChatWindow = useCallback(
+    (c: { thread_id: string; driver_name?: string | null; display_name?: string | null }) => {
+      electronAPI
+        ?.zaloOpenChatWindow?.({ threadId: c.thread_id, title: c.driver_name || c.display_name || '' })
+        .catch((err: unknown) => addToast(`Không mở được cửa sổ: ${err instanceof Error ? err.message : err}`, 'error'));
+    },
+    [electronAPI, addToast],
+  );
+
+  // A pop-out window stays on its one conversation.
+  useEffect(() => {
+    if (soloThreadId && selectedThreadId !== soloThreadId) setSelectedThreadId(soloThreadId);
+  }, [soloThreadId, selectedThreadId]);
 
   useEffect(() => {
     if (draftRequest) {
@@ -966,6 +1026,186 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     } finally {
       setSending(false);
     }
+  };
+
+  const [expressionOpen, setExpressionOpen] = useState(false);
+  const expressionToggleRef = useRef<HTMLButtonElement>(null);
+  const closeExpression = useCallback(() => setExpressionOpen(false), []);
+
+  /** Put an emoji where the caret is in the composer, and keep typing after it. */
+  const insertEmoji = (emoji: string) => {
+    const box = composerRef.current;
+    const start = box?.selectionStart ?? composerText.length;
+    const end = box?.selectionEnd ?? composerText.length;
+    const next = composerText.slice(0, start) + emoji + composerText.slice(end);
+    setComposerText(next);
+    requestAnimationFrame(() => {
+      if (!box) return;
+      box.focus();
+      const caret = start + emoji.length;
+      box.setSelectionRange(caret, caret);
+    });
+  };
+
+  const handleSendSticker = async (sticker: ZaloSticker) => {
+    if (!selectedConv || selectedConv.left_at) return;
+    if (!isConnected || !electronAPI?.zaloSendSticker) {
+      throw new Error(
+        electronAPI?.zaloSendSticker
+          ? 'Zalo chưa kết nối — nhãn dán CHƯA được gửi.'
+          : 'Bản app này chưa hỗ trợ gửi nhãn dán — hãy khởi động lại ứng dụng'
+      );
+    }
+    await electronAPI.zaloSendSticker({
+      threadId: selectedConv.thread_id,
+      threadType: selectedConv.thread_type,
+      sticker: { id: sticker.id, cateId: sticker.cateId, type: sticker.type },
+      displayName: selectedConv.display_name,
+      phone: selectedConv.phone,
+    });
+    stickToBottomRef.current = true;
+    await loadMessages(selectedConv.thread_id, selectedConv, true);
+  };
+
+  const handleSendGif = async (gif: ZaloGif) => {
+    if (!selectedConv || selectedConv.left_at) return;
+    if (!isConnected || !electronAPI?.zaloSendGif) {
+      throw new Error(
+        electronAPI?.zaloSendGif
+          ? 'Zalo chưa kết nối — GIF CHƯA được gửi.'
+          : 'Bản app này chưa hỗ trợ gửi GIF — hãy khởi động lại ứng dụng'
+      );
+    }
+    await electronAPI.zaloSendGif({
+      threadId: selectedConv.thread_id,
+      threadType: selectedConv.thread_type,
+      gif: { id: gif.id },
+      displayName: selectedConv.display_name,
+      phone: selectedConv.phone,
+    });
+    stickToBottomRef.current = true;
+    await loadMessages(selectedConv.thread_id, selectedConv, true);
+  };
+
+  const [drawingOpen, setDrawingOpen] = useState(false);
+  const [contactPickerOpen, setContactPickerOpen] = useState(false);
+  const [locationOpen, setLocationOpen] = useState(false);
+
+  /** Whose card can be sent: 1-1 chats from the list (drivers first). Zalo friends are added by the picker. */
+  const cardPeople = useMemo<ZaloPerson[]>(
+    () =>
+      conversations
+        .filter((c) => c.thread_type === 'user')
+        .map((c) => ({
+          uid: c.thread_id,
+          name: c.driver_name || c.display_name || c.thread_id,
+          avatar: c.avatar || '',
+          phone: c.phone || '',
+          extra: c.vehicle_plate || '',
+        }))
+        .sort((a, b) => Number(!!b.extra) - Number(!!a.extra)),
+    [conversations]
+  );
+  const loadFriends = useMemo(
+    () => (electronAPI?.zaloListFriends ? () => electronAPI.zaloListFriends!() : undefined),
+    [electronAPI]
+  );
+
+  const sendGuard = (fn: unknown, what: string) => {
+    if (!isConnected || !fn) {
+      throw new Error(fn ? `Zalo chưa kết nối — ${what} CHƯA được gửi.` : `Bản app này chưa hỗ trợ gửi ${what} — hãy khởi động lại ứng dụng`);
+    }
+  };
+
+  const handleSendCard = async (person: ZaloPerson) => {
+    if (!selectedConv || selectedConv.left_at) return;
+    sendGuard(electronAPI?.zaloSendCard, 'danh thiếp');
+    await electronAPI!.zaloSendCard!({
+      threadId: selectedConv.thread_id,
+      threadType: selectedConv.thread_type,
+      contact: { userId: person.uid, name: person.name, phone: person.phone || undefined, avatar: person.avatar || undefined },
+      displayName: selectedConv.display_name,
+      phone: selectedConv.phone,
+    });
+    stickToBottomRef.current = true;
+    await loadMessages(selectedConv.thread_id, selectedConv, true);
+  };
+
+  const handleSendLocation = async (place: SavedPlace) => {
+    if (!selectedConv || selectedConv.left_at) return;
+    sendGuard(electronAPI?.zaloSendLocation, 'vị trí');
+    await electronAPI!.zaloSendLocation!({
+      threadId: selectedConv.thread_id,
+      threadType: selectedConv.thread_type,
+      location: place,
+      displayName: selectedConv.display_name,
+      phone: selectedConv.phone,
+    });
+    stickToBottomRef.current = true;
+    await loadMessages(selectedConv.thread_id, selectedConv, true);
+  };
+
+  const [profileTarget, setProfileTarget] = useState<ProfileTarget | null>(null);
+  const zaloUserProfile = electronAPI?.zaloUserProfile;
+  const loadProfile = useCallback((uid: string) => zaloUserProfile!({ uid }), [zaloUserProfile]);
+  /** Open someone's profile card: what the chats already know at once, Zalo's profile when it arrives. */
+  const openProfile = (uid: string, name: string, avatar = '') => {
+    if (!uid || uid === '-1') return;
+    const conv = conversations.find((c) => c.thread_id === uid && c.thread_type !== 'group');
+    const member = openGroupMembers?.find((x) => x.uid === uid);
+    const driver = conv?.driver_name ? [conv.driver_name, conv.vehicle_plate].filter(Boolean).join(' • ') : '';
+    setProfileTarget({
+      uid,
+      name: name || conv?.driver_name || conv?.display_name || member?.name || '',
+      avatar: avatar || conv?.avatar || member?.avatar || '',
+      phone: conv?.driver_phone || conv?.phone || '',
+      driver,
+    });
+  };
+
+  /** "Nhắn tin" on a contact card: their chat if we have one, else find them by the card's phone. */
+  const openCardContact = async (card: ContactCard) => {
+    const known = conversations.find((c) => c.thread_id === card.userId);
+    const open = (threadId: string, title: string) => {
+      if (soloThreadId) openChatWindow({ thread_id: threadId, display_name: title });
+      else setSelectedThreadId(threadId);
+    };
+    if (known) {
+      open(known.thread_id, known.driver_name || known.display_name || card.name);
+      return;
+    }
+    if (!card.phone || !electronAPI?.zaloFindUser) {
+      addToast(`Chưa có hội thoại với ${card.name}. Mở Zalo trên điện thoại để nhắn lần đầu.`, 'info');
+      return;
+    }
+    try {
+      const conv = await electronAPI.zaloFindUser({ phone: card.phone, driverName: card.name });
+      await loadConversations();
+      open(conv.thread_id, conv.display_name || card.name);
+    } catch (e: any) {
+      addToast(e?.message || `Không tìm được Zalo của ${card.name}`, 'error');
+    }
+  };
+
+
+  const handleSendVoice = async (blob: Blob) => {
+    if (!selectedConv || selectedConv.left_at) return;
+    if (!isConnected || !electronAPI?.zaloSendVoice) {
+      throw new Error(
+        electronAPI?.zaloSendVoice
+          ? 'Zalo chưa kết nối — tin nhắn thoại CHƯA được gửi. Hãy kết nối lại rồi gửi.'
+          : 'Bản app này chưa hỗ trợ gửi tin nhắn thoại — hãy khởi động lại ứng dụng'
+      );
+    }
+    await electronAPI.zaloSendVoice({
+      threadId: selectedConv.thread_id,
+      threadType: selectedConv.thread_type,
+      data: new Uint8Array(await blob.arrayBuffer()),
+      displayName: selectedConv.display_name,
+      phone: selectedConv.phone,
+    });
+    stickToBottomRef.current = true;
+    await loadMessages(selectedConv.thread_id, selectedConv, true);
   };
 
   const zc = t.zaloChat;
@@ -1374,6 +1614,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   // In a 1:1 chat the sender is the person the chat is with.
   const senderNameOf = (m: ZaloMessage) =>
     isGroupChat ? senderDisplayName(m, openGroupMembers, t.zaloChat.groupMember) : convTitle || senderDisplayName(m, undefined, '');
+  // In a 1:1 chat every incoming message is from the person the chat is with.
+  const senderUidOf = (m: ZaloMessage) => (isGroupChat ? m.sender_id || '' : selectedConv?.thread_id || m.sender_id || '');
   /** Incoming messages get the sender's avatar (first of a run) or an empty slot to keep them aligned. */
   const renderSenderAvatar = (m: ZaloMessage, named: boolean) => {
     if (m.direction !== 'in') return null;
@@ -1381,13 +1623,18 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     const name = senderNameOf(m);
     const avatar =
       (isGroupChat ? '' : selectedConv?.avatar) || m.sender_avatar || openGroupMembers?.find((x) => x.uid === m.sender_id)?.avatar || '';
+    const uid = senderUidOf(m);
     return (
-      <div
-        className="w-7 h-7 mr-2 mt-4 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center text-[10px] font-bold text-slate-600 dark:text-slate-200"
-        title={name}
+      <button
+        type="button"
+        onClick={() => openProfile(uid, name, avatar)}
+        disabled={!uid}
+        className="w-7 h-7 mr-2 mt-4 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center text-[10px] font-bold text-slate-600 dark:text-slate-200 cursor-pointer hover:ring-2 hover:ring-blue-400 disabled:cursor-default disabled:hover:ring-0"
+        title={`Xem hồ sơ ${name}`}
+        aria-label={`Xem hồ sơ ${name}`}
       >
         {avatar ? <img src={avatar} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" /> : name.slice(0, 2).toUpperCase()}
-      </div>
+      </button>
     );
   };
   // A quoted sender Zalo sent without a name: the group's member list, else a message of theirs we have.
@@ -1406,9 +1653,15 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   };
   const renderSenderName = (m: ZaloMessage, named: boolean) =>
     named ? (
-      <span data-testid="sender-name" className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 px-1">
+      <button
+        type="button"
+        data-testid="sender-name"
+        onClick={() => openProfile(senderUidOf(m), senderNameOf(m), m.sender_avatar || '')}
+        className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 px-1 text-left cursor-pointer hover:text-blue-600 hover:underline"
+        title="Xem hồ sơ"
+      >
         {senderNameOf(m)}
-      </span>
+      </button>
     ) : null;
 
   const renderPhotoGroup = (group: ZaloMessage[], prev: ZaloMessage | null) => {
@@ -1705,8 +1958,17 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
+      {/* Pop-out window: no page toolbar (that lives in the main window), only a slim line when Zalo is not connected */}
+      {soloThreadId && (bridgeState.status !== 'connected' || bridgeState.lastError) && (
+        <div className="px-3 py-1.5 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-2 shrink-0 min-w-0">
+          <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+          <span className="truncate" title={bridgeState.lastError || ''}>
+            {bridgeState.status === 'connected' ? bridgeState.lastError : 'Zalo chưa kết nối — kết nối lại ở cửa sổ chính.'}
+          </span>
+        </div>
+      )}
       {/* Top connection bar */}
-      <div className="px-4 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+      <div className={`${soloThreadId ? 'hidden' : 'flex'} px-4 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 items-center justify-between gap-3 shrink-0`}>
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
             <MessageCircle className="w-5 h-5 text-blue-600 dark:text-blue-400" />
@@ -1883,9 +2145,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           </div>
         </div>
       ) : (
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex overflow-hidden relative">
         {/* Left: Conversation list & filters */}
-        <div className="w-80 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shrink-0">
+        <div className={`${soloThreadId ? 'hidden' : ''} w-80 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shrink-0`}>
           <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 space-y-2">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
@@ -1957,16 +2219,21 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 const title = conv.driver_name || conv.display_name || conv.thread_id;
                 // Unread rows read like Zalo's: bold name + preview, blue time, count pill, tinted row.
                 const isUnread = conv.unread_count > 0;
+                const inWindow = windowThreadIds.has(conv.thread_id);
                 return (
                   <button
                     key={conv.thread_id}
-                    onClick={() => setSelectedThreadId(conv.thread_id)}
+                    onClick={() => (inWindow ? openChatWindow(conv) : setSelectedThreadId(conv.thread_id))}
                     onContextMenu={(e) => {
                       // Our own menu instead of the app's native one (Copy/Inspect).
                       e.preventDefault();
                       setCtxMenu({ x: e.clientX, y: e.clientY, conv });
                     }}
-                    title={`${title}${conv.vehicle_plate ? ` • ${conv.vehicle_plate}` : ''} — chuột phải để gắn tài xế, ẩn...`}
+                    title={
+                      inWindow
+                        ? `${title} — đang mở ở cửa sổ chat riêng, bấm để hiện cửa sổ đó`
+                        : `${title}${conv.vehicle_plate ? ` • ${conv.vehicle_plate}` : ''} — chuột phải để gắn tài xế, ẩn...`
+                    }
                     className={`w-full text-left px-3 py-2.5 flex items-start gap-2.5 transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-blue-50/80 dark:bg-blue-950/40 border-l-2 border-blue-600'
@@ -2005,6 +2272,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 mt-0.5">
+                        {inWindow && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300">
+                            <ExternalLink className="w-2.5 h-2.5" />
+                            Cửa sổ riêng
+                          </span>
+                        )}
                         {conv.driver_id !== null && (
                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
                             <Truck className="w-2.5 h-2.5" />
@@ -2087,7 +2360,18 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate"
                       title={selectedConv.driver_name || selectedConv.display_name}
                     >
-                      {selectedConv.driver_name || selectedConv.display_name}
+                      {selectedConv.thread_type === 'group' ? (
+                        selectedConv.driver_name || selectedConv.display_name
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openProfile(selectedConv.thread_id, selectedConv.display_name, selectedConv.avatar)}
+                          className="max-w-full truncate cursor-pointer hover:text-blue-600 hover:underline"
+                          title="Xem hồ sơ Zalo"
+                        >
+                          {selectedConv.driver_name || selectedConv.display_name}
+                        </button>
+                      )}
                     </h3>
                     {selectedConv.vehicle_plate && (
                       <span className="shrink-0 px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-[11px] font-semibold">
@@ -2110,7 +2394,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       setGroupPanelOpen((v) => !v);
                       setMediaPanelOpen(false);
                     }}
-                    title={t.zaloGroup.manage}
+                    data-tip={t.zaloGroup.manage}
+                    aria-label={t.zaloGroup.manage}
                     aria-pressed={groupPanelOpen}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
                       groupPanelOpen
@@ -2127,7 +2412,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     setMediaPanelOpen((v) => !v);
                     setGroupPanelOpen(false);
                   }}
-                  title="Ảnh, file, link của cuộc trò chuyện này"
+                  data-tip="Ảnh, file, link của cuộc trò chuyện này"
+                  aria-label="Ảnh, file, link của cuộc trò chuyện này"
                   aria-pressed={mediaPanelOpen}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
                     mediaPanelOpen
@@ -2146,7 +2432,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       <button
                         onClick={() => handleUnlinkDriver(selectedConv)}
                         className="ml-0.5 p-0.5 rounded hover:bg-emerald-100 dark:hover:bg-emerald-900 cursor-pointer"
-                        title="Bỏ gắn tài xế"
+                        data-tip="Bỏ gắn tài xế"
+                        aria-label="Bỏ gắn tài xế"
                       >
                         <Unlink className="w-3.5 h-3.5" />
                       </button>
@@ -2154,7 +2441,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   ) : (
                     <button
                       onClick={() => openLinkModal(selectedConv)}
-                      title="Gắn hội thoại với tài xế"
+                      data-tip="Gắn hội thoại với tài xế"
+                      aria-label="Gắn hội thoại với tài xế"
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
                     >
                       <Link2 className="w-3.5 h-3.5" />
@@ -2163,7 +2451,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   ))}
                 <button
                   onClick={() => handleToggleWatch(selectedConv)}
-                  title={
+                  data-tip={
                     selectedConv.watch_booking
                       ? 'Đang theo dõi: tệp PDF / ảnh booking gửi vào đây được tự quét. Bấm để tắt.'
                       : 'Theo dõi booking: tự quét tệp PDF / ảnh booking gửi vào hội thoại này'
@@ -2180,14 +2468,16 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 <button
                   onClick={() => handleToggleHidden(selectedConv)}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                  title={selectedConv.hidden ? 'Đưa hội thoại trở lại danh sách' : 'Ẩn hội thoại không liên quan công việc (không tính vào số chưa đọc)'}
+                  data-tip={selectedConv.hidden ? 'Đưa hội thoại trở lại danh sách' : 'Ẩn hội thoại không liên quan công việc (không tính vào số chưa đọc)'}
+                  aria-label={selectedConv.hidden ? 'Đưa hội thoại trở lại danh sách' : 'Ẩn hội thoại không liên quan công việc (không tính vào số chưa đọc)'}
                 >
                   {selectedConv.hidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
                   <span className="hidden xl:inline">{selectedConv.hidden ? 'Hiện lại' : 'Ẩn'}</span>
                 </button>
                 <button
                   onClick={() => handleToggleAttention(selectedConv)}
-                  title={selectedConv.needs_attention ? 'Đánh dấu đã xử lý' : 'Đánh dấu chờ xử lý'}
+                  data-tip={selectedConv.needs_attention ? 'Đánh dấu đã xử lý' : 'Đánh dấu chờ xử lý'}
+                  aria-label={selectedConv.needs_attention ? 'Đánh dấu đã xử lý' : 'Đánh dấu chờ xử lý'}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
                     selectedConv.needs_attention
                       ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300'
@@ -2326,6 +2616,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         </div>
                       );
                     }
+                    const msgCard = m.msg_type === 'contact' || m.msg_type === 'location' ? parseCard(m.card_json) : null;
                     return (
                       <div key={m.id} className={`group flex ${isOut ? 'justify-end' : 'justify-start'}`}>
                         {renderSenderAvatar(m, named)}
@@ -2361,7 +2652,14 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                               />
                             </button>
                           )}
-                          {m.msg_type === 'file' && m.media_url && (
+                          {isVoiceMessage(m) && <ZaloVoiceNote src={m.media_url} isOut={isOut} />}
+                          {msgCard?.kind === 'contact' && (
+                            <ContactCardBlock card={msgCard} isOut={isOut} onMessage={openCardContact} onNotice={(t) => addToast(t, 'info')} />
+                          )}
+                          {msgCard?.kind === 'location' && (
+                            <LocationCardBlock card={msgCard} isOut={isOut} onNotice={(t) => addToast(t, 'info')} />
+                          )}
+                          {m.msg_type === 'file' && m.media_url && !isVoiceMessage(m) && (
                             <a
                               href={zaloMessageMediaUrl(m)}
                               target="_blank"
@@ -2390,7 +2688,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                             <div className={`italic ${isOut ? 'text-blue-100' : 'text-slate-400'}`}>{zc.recalledNoText}</div>
                           )}
                           {m.content &&
+                            !msgCard &&
                             !(m.msg_type === 'file' && m.media_url) &&
+                            !isVoiceMessage(m) &&
                             !(m.msg_type === 'image' && m.media_url && isPhotoPlaceholder(m.content)) && (
                             <div className={`whitespace-pre-wrap break-words leading-relaxed ${recalled ? 'line-through decoration-1' : ''}`}>
                               <MentionText
@@ -2398,6 +2698,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                                 mentionsJson={m.mentions_json}
                                 isOut={isOut}
                                 renderText={(text) => <LinkifiedText text={text} isOut={isOut} />}
+                                onMention={(uid, text) => openProfile(uid, text.replace(/^@/, ''))}
                               />
                             </div>
                           )}
@@ -2465,7 +2766,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 )}
                 {!isConnected && (
                   <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                    Zalo chưa kết nối — không gửi được tin. Bấm "Kết nối lại" hoặc đăng nhập QR ở trên.
+                    {soloThreadId
+                      ? 'Zalo chưa kết nối — không gửi được tin. Kết nối lại ở cửa sổ chính.'
+                      : 'Zalo chưa kết nối — không gửi được tin. Bấm "Kết nối lại" hoặc đăng nhập QR ở trên.'}
                   </p>
                 )}
                 {composerPlaceholders.length > 0 && (
@@ -2510,7 +2813,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     ))}
                   </div>
                 )}
-                <div className="flex items-end gap-2">
+                <div className="relative flex items-end gap-2">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -2530,7 +2833,112 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   >
                     <Paperclip className="w-4 h-4" />
                   </button>
-                  <div className="relative flex-1 flex">
+                  <button
+                    ref={expressionToggleRef}
+                    type="button"
+                    onClick={() => setExpressionOpen((v) => !v)}
+                    disabled={!!selectedConv.left_at}
+                    aria-pressed={expressionOpen}
+                    className={`p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-50 cursor-pointer shrink-0 ${
+                      expressionOpen
+                        ? 'text-blue-600 bg-blue-50 dark:bg-blue-950/40'
+                        : 'text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                    title="Biểu tượng cảm xúc và nhãn dán"
+                    aria-label="Biểu tượng cảm xúc và nhãn dán"
+                  >
+                    <SmileIcon className="w-4 h-4" />
+                  </button>
+                  {expressionOpen && (
+                    <ZaloExpressionPanel
+                      key={`expression-${selectedConv.thread_id}`}
+                      onClose={closeExpression}
+                      onPickEmoji={insertEmoji}
+                      onSendSticker={handleSendSticker}
+                      connected={isConnected}
+                      keywords={electronAPI?.zaloStickerKeywords}
+                      search={electronAPI?.zaloSearchStickers}
+                      searchGifs={electronAPI?.zaloSearchGifs}
+                      onSendGif={handleSendGif}
+                      toggleRef={expressionToggleRef}
+                    />
+                  )}
+                  <ZaloFeatureMenu
+                    disabled={sending || !!selectedConv.left_at}
+                    items={[
+                      {
+                        key: 'drawing',
+                        label: 'Vẽ hình',
+                        color: '#e91e8c',
+                        icon: <Spline className="w-4 h-4" />,
+                        onPick: () => setDrawingOpen(true),
+                      },
+                      {
+                        key: 'contact',
+                        label: 'Danh thiếp',
+                        color: '#0ea5b7',
+                        icon: <ContactIcon className="w-4 h-4" />,
+                        onPick: () => setContactPickerOpen(true),
+                      },
+                      {
+                        key: 'location',
+                        label: 'Vị trí',
+                        color: '#f26b5e',
+                        icon: <MapPin className="w-4 h-4" />,
+                        onPick: () => setLocationOpen(true),
+                      },
+                    ]}
+                  />
+                  {contactPickerOpen && (
+                    <ContactPickerModal
+                      people={cardPeople}
+                      loadFriends={loadFriends}
+                      excludeUid={selectedConv.thread_type === 'user' ? selectedConv.thread_id : undefined}
+                      onSend={handleSendCard}
+                      onClose={() => setContactPickerOpen(false)}
+                    />
+                  )}
+                  {locationOpen && (
+                    <LocationModal
+                      onSend={handleSendLocation}
+                      onClose={() => setLocationOpen(false)}
+                      canLocate={electronAPI?.platform === 'win32'}
+                    />
+                  )}
+                  {profileTarget && (
+                    <ZaloProfileCard
+                      target={profileTarget}
+                      load={isConnected && zaloUserProfile ? loadProfile : undefined}
+                      onMessage={
+                        profileTarget.uid === bridgeState.uid || (!isGroupChat && profileTarget.uid === selectedConv.thread_id)
+                          ? undefined
+                          : (p) => {
+                              setProfileTarget(null);
+                              openCardContact({ kind: 'contact', userId: p.uid, name: p.name, phone: p.phone, avatar: p.avatar });
+                            }
+                      }
+                      onNotice={(msg) => addToast(msg, 'info')}
+                      onClose={() => setProfileTarget(null)}
+                    />
+                  )}
+                  {drawingOpen && (
+                    <ZaloDrawingModal
+                      onClose={() => setDrawingOpen(false)}
+                      onDone={(file) => {
+                        setDrawingOpen(false);
+                        addAttachments([file]);
+                        requestAnimationFrame(() => composerRef.current?.focus());
+                      }}
+                    />
+                  )}
+                  <ZaloVoiceRecorder
+                    key={`voice-${selectedConv.thread_id}`}
+                    disabled={sending || !isConnected || !!selectedConv.left_at}
+                    onSend={handleSendVoice}
+                    onError={(msg) => addToast(msg, 'error')}
+                    askMicrophone={electronAPI?.askMicrophoneAccess}
+                  />
+                  <div className="relative flex-1 min-w-0 flex">
                   {mentionQuery && shortcutOptions.length === 0 && (
                     <MentionPicker
                       options={mentionList}
@@ -2541,7 +2949,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     />
                   )}
                   {shortcutOptions.length > 0 && (
-                    <ul className="absolute bottom-full left-0 mb-1 w-80 max-h-56 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-1 z-20">
+                    <ul className="absolute bottom-full left-0 mb-1 w-80 max-w-[calc(100vw-24px)] max-h-56 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-1 z-20">
                       {shortcutOptions.map((tpl, i) => (
                         <li key={tpl.id}>
                           <button
@@ -2628,7 +3036,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         ? 'Thêm lời nhắn kèm tệp (không bắt buộc)... Enter để gửi'
                         : 'Nhập tin nhắn gửi tài xế... (Enter để gửi, Shift+Enter xuống dòng)'
                     }
-                    className="flex-1 resize-none rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="flex-1 min-w-0 resize-none rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                   </div>
                   <button
@@ -2640,10 +3048,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       composerPlaceholders.length > 0 ||
                       !!selectedConv.left_at
                     }
-                    className="px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    aria-label={sending ? 'Đang gửi' : 'Gửi'}
+                    className="px-3 sm:px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                   >
-                    <Send className="w-3.5 h-3.5" />
-                    {sending ? 'Đang gửi...' : 'Gửi'}
+                    {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    {/* a narrow chat window keeps the room for typing: icon only there */}
+                    <span className="hidden sm:inline">{sending ? 'Đang gửi...' : 'Gửi'}</span>
                   </button>
                 </div>
               </div>
@@ -2652,7 +3062,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
         </div>
 
         {/* Right: Context Panel (Today's tasks & safe tips) */}
-        <div className="w-72 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shrink-0 overflow-hidden">
+        <div className={`${
+          soloThreadId
+            ? groupPanelOpen || mediaPanelOpen
+              ? 'absolute inset-y-0 right-0 z-30 w-full max-w-sm shadow-xl'
+              : 'hidden'
+            : 'w-72'
+        } border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shrink-0 overflow-hidden`}>
           {groupPanelOpen && selectedConv?.thread_type === 'group' ? (
             <ZaloGroupPanel
               conv={selectedConv}
@@ -2936,6 +3352,14 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 <button className={item} onClick={run(() => setSelectedThreadId(c.thread_id))}>
                   <MessageCircle className="w-3.5 h-3.5" /> Mở hội thoại
                 </button>
+                {electronAPI?.zaloOpenChatWindow && (
+                  <button
+                    className={item}
+                    onClick={run(() => openChatWindow(c))}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> {windowThreadIds.has(c.thread_id) ? 'Hiện cửa sổ chat' : 'Mở trong cửa sổ mới'}
+                  </button>
+                )}
                 {c.thread_type === 'user' &&
                   (c.driver_id !== null ? (
                     <>

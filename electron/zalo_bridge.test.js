@@ -208,3 +208,111 @@ test('recalled messages in a phone sync are recognised', () => {
   assert.equal(_test.isSyncedRecall({ msgType: 1, content: 'Tin nhắn đã được thu hồi' }), true);
   assert.equal(_test.isSyncedRecall({ msgType: 1, content: 'xin chào' }), false);
 });
+
+test('forwardKind: text, photo, link card and sticker forward; files, voice and recalled ones do not', () => {
+  const k = _test.forwardKind;
+  assert.equal(k({ msg_type: 'text', content: 'Xe tới cảng chưa?' }), 'text');
+  assert.equal(k({ msg_type: 'image', media_url: 'https://f21-zpc.zdn.vn/jpg/a.jpg' }), 'image');
+  assert.equal(k({ msg_type: 'image', media_url: '', content: '' }), 'image');
+  assert.equal(k({ msg_type: 'image', media_url: 'https://vnexpress.net/bai-viet.html', content: 'Tiêu đề' }), 'link');
+  assert.equal(k({ msg_type: 'sticker', content: '[^10,501^]' }), 'sticker');
+  assert.equal(k({ msg_type: 'text', content: '[^10,501^]' }), 'sticker');
+  assert.equal(k({ msg_type: 'file', media_url: 'https://f9-zpc.dlfl.vn/x/EIR.pdf', content: 'EIR.pdf' }), null);
+  assert.equal(k({ msg_type: 'voice', media_url: 'https://voice-aac-dl.zdn.vn/a.m4a' }), null);
+  assert.equal(k({ msg_type: 'text', content: 'đã thu hồi', recalled_at: '2026-12-08 10:00:00' }), null);
+});
+
+test('gifsFromGiphy: keeps https GIFs with size and preview, drops the rest', () => {
+  const list = _test.gifsFromGiphy([
+    {
+      id: 'a1',
+      original: { url: 'https://media.giphy.com/a1.gif', width: '480', height: '270' },
+      preview: { url: 'https://media.giphy.com/a1-preview.gif', width: 100, height: 56 },
+    },
+    { id: 'b2', original: { url: 'http://media.giphy.com/b2.gif', width: 1, height: 1 } },
+    { id: '', original: { url: 'https://media.giphy.com/c3.gif' } },
+    { id: 'd4', normal: { url: 'https://media.giphy.com/d4.gif', width: 200, height: 200 } },
+  ]);
+  assert.deepEqual(list, [
+    { id: 'a1', url: 'https://media.giphy.com/a1.gif', previewUrl: 'https://media.giphy.com/a1-preview.gif', width: 480, height: 270 },
+    { id: 'd4', url: 'https://media.giphy.com/d4.gif', previewUrl: 'https://media.giphy.com/d4.gif', width: 200, height: 200 },
+  ]);
+  assert.deepEqual(_test.gifsFromGiphy(null), []);
+});
+
+test('a contact card is read as a card, not as a photo of the avatar', () => {
+  const obj = {
+    action: 'recommened.user',
+    params: '7744112233',
+    title: 'Tài xế An',
+    thumb: 'https://s120-ava-talk.zadn.vn/a.jpg',
+    description: JSON.stringify({ phone: '0901234567', qrCodeUrl: 'https://qr.zalo.me/x' }),
+  };
+  const r = _test.parseObjectPayload(obj, 'chat.recommended');
+  assert.equal(r.msgType, 'contact');
+  assert.equal(r.content, 'Tài xế An');
+  assert.equal(r.mediaUrl, '');
+  assert.deepEqual(r.card, {
+    kind: 'contact',
+    userId: '7744112233',
+    name: 'Tài xế An',
+    phone: '0901234567',
+    avatar: 'https://s120-ava-talk.zadn.vn/a.jpg',
+    qr: 'https://qr.zalo.me/x',
+  });
+  assert.equal(_test.cardFromObject({ action: 'recommened.user', params: 'abc' }, null, ''), null);
+});
+
+test('a shared location keeps its coordinates', () => {
+  const obj = {
+    title: 'Cảng Cát Lái',
+    description: 'Nguyễn Thị Định, TP Thủ Đức',
+    thumb: 'https://maps.zdn.vn/static.png',
+    params: JSON.stringify({ latitude: 10.7626, longitude: 106.7921 }),
+  };
+  const r = _test.parseObjectPayload(obj, 'chat.location.new');
+  assert.equal(r.msgType, 'location');
+  assert.equal(r.content, 'Cảng Cát Lái');
+  assert.deepEqual(r.card, { kind: 'location', lat: 10.7626, lon: 106.7921, title: 'Cảng Cát Lái', desc: 'Nguyễn Thị Định, TP Thủ Đức' });
+  // the phone sync gives the type as a number: the coordinates alone say it is a location
+  assert.equal(_test.parseObjectPayload({ title: 'Kho', params: { lat: 10.8, lon: 106.6 } }, '18').msgType, 'location');
+  // out-of-range coordinates are not a location
+  assert.equal(_test.cardFromObject({ title: 'x' }, { lat: 200, lon: 5 }, 'chat.location.new'), null);
+});
+
+test('a live contact card carries card_json', () => {
+  const live = _test.parseIncomingMessage({
+    type: 0,
+    threadId: 'u1',
+    isSelf: false,
+    data: {
+      msgId: '901',
+      cliMsgId: '902',
+      uidFrom: 'u1',
+      dName: 'Khách',
+      ts: '1700000000000',
+      msgType: 'chat.recommended',
+      content: { action: 'recommened.user', params: '55566677', title: 'Điều phối Bình', thumb: '', description: '' },
+    },
+  });
+  assert.equal(live.msg_type, 'contact');
+  assert.deepEqual(JSON.parse(live.card_json), { kind: 'contact', userId: '55566677', name: 'Điều phối Bình' });
+});
+
+test('a getUserInfo answer becomes a profile, whatever key Zalo used', () => {
+  const user = {
+    userId: '7788_0', displayName: 'Mạnh Hùng', zaloName: 'Hùng', avatar: 'a.jpg', cover: 'c.jpg',
+    status: 'Tài xế cont', phoneNumber: '0909', gender: 0, sdob: '01/02/1990', isFr: 1, isBlocked: 0,
+  };
+  const want = {
+    uid: '7788', name: 'Mạnh Hùng', zaloName: 'Hùng', avatar: 'a.jpg', cover: 'c.jpg', status: 'Tài xế cont',
+    phone: '0909', gender: 'male', birthday: '01/02/1990', isFriend: true, isBlocked: false,
+  };
+  assert.deepEqual(_test.pickProfile({ changed_profiles: { '7788_0': user } }, '7788'), want);
+  assert.deepEqual(_test.pickProfile({ changed_profiles: { '7788': user } }, '7788'), want);
+  assert.deepEqual(_test.pickProfile({ changed_profiles: { x: user } }, '7788'), want);
+  assert.equal(_test.pickProfile({ changed_profiles: {} }, '7788'), null);
+  // no display name: the Zalo name; unknown gender stays empty
+  assert.equal(_test.profileFromUser('1', { zaloName: 'Lan', gender: 5 }).name, 'Lan');
+  assert.equal(_test.profileFromUser('1', { zaloName: 'Lan', gender: 5 }).gender, '');
+});

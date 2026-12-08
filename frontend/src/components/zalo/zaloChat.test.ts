@@ -114,8 +114,17 @@ describe('message menu', () => {
     expect(s.recall.hidden).toBe(true);
   });
 
-  it('photos cannot be forwarded and offline blocks Zalo actions', () => {
-    expect(menuState({ ...base, msg_type: 'image' }, true).forward.reason).toBe('forwardTextOnly');
+  it('photos, links and stickers forward; files, voice and empty photos do not', () => {
+    expect(menuState({ ...base, msg_type: 'image', media_url: 'https://f21-zpc.zdn.vn/a.jpg' }, true).forward.disabled).toBe(false);
+    expect(menuState({ ...base, msg_type: 'image', media_url: '', archive_status: 'saved' }, true).forward.disabled).toBe(false);
+    expect(menuState({ ...base, msg_type: 'image', media_url: 'https://vnexpress.net/a.html' }, true).forward.disabled).toBe(false);
+    expect(menuState({ ...base, msg_type: 'sticker', content: '[^10,501^]' }, true).forward.disabled).toBe(false);
+    expect(menuState({ ...base, msg_type: 'image', media_url: '' }, true).forward.reason).toBe('forwardTextOnly');
+    expect(menuState({ ...base, msg_type: 'file', content: 'EIR.pdf', media_url: 'https://f9.dlfl.vn/EIR.pdf' }, true).forward.reason).toBe('forwardTextOnly');
+    expect(menuState({ ...base, msg_type: 'voice', content: '[Tin nhắn thoại]', media_url: 'https://v.zdn.vn/a.m4a' }, true).forward.reason).toBe('forwardTextOnly');
+  });
+
+  it('offline blocks Zalo actions', () => {
     const off = menuState(base, false);
     expect(off.reply.reason).toBe('offline');
     expect(off.copy.disabled).toBe(false);

@@ -138,7 +138,19 @@ interface ItemState {
 export type MenuMessage = Pick<ZaloMessage, 'direction' | 'msg_type' | 'content'> & {
   cli_msg_id?: string;
   recalled_at?: string;
+  media_url?: string;
+  archive_status?: string | null;
 };
+
+const STICKER_TOKEN = /^\[\^(\d+),(\d+)\^\]$/;
+
+/** Text, a photo (Zalo link or archived copy), a link card or a sticker: what the bridge can send again. */
+export function canForward(m: MenuMessage): boolean {
+  const content = (m.content || '').trim();
+  if (STICKER_TOKEN.test(content)) return true;
+  if (m.msg_type === 'image') return !!m.media_url || m.archive_status === 'saved';
+  return (m.msg_type === 'text' || m.msg_type === 'other') && !!content;
+}
 
 /** Which message-menu items apply to a message. Copy always works; the Zalo actions need a connection and,
  *  except forwarding (sends the text anew), Zalo's client id. A recalled message can only be copied. */
@@ -152,12 +164,11 @@ export function menuState(m: MenuMessage, connected: boolean) {
     if (needsRef && !hasRef) return { disabled: true, hidden: false, reason: 'noZaloRef' };
     return { disabled: false, hidden: false, reason: '' };
   };
-  const isText = m.msg_type === 'text' && !!(m.content || '').trim();
   return {
     copy: { disabled: !(m.content || '').trim(), hidden: false, reason: '' as Reason },
     reply: zalo(true),
     react: zalo(true),
-    forward: zalo(false, isText ? '' : 'forwardTextOnly'),
+    forward: zalo(false, canForward(m) ? '' : 'forwardTextOnly'),
     recall: { ...zalo(true), hidden: m.direction !== 'out' || recalled },
   };
 }

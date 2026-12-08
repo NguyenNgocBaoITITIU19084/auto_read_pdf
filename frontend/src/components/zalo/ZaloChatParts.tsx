@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, CornerUpLeft, Forward, Phone, PhoneMissed, RotateCcw, ScanLine, Search, Users, Video, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { ZaloConversation, ZaloGroupMember, ZaloMessage, ZaloReceiptSummary } from '../../types';
+import { zaloMessageMediaUrl } from '../../services/zaloApi';
 import {
   callLabel,
   mentionSegments,
@@ -80,13 +81,38 @@ export const MentionText: React.FC<{
   mentionsJson?: string;
   isOut: boolean;
   renderText?: (text: string) => React.ReactNode;
-}> = ({ content, mentionsJson, isOut, renderText }) => {
+  /** Click on a person's @mention (not @All). */
+  onMention?: (uid: string, text: string) => void;
+}> = ({ content, mentionsJson, isOut, renderText, onMention }) => {
   const segs = mentionSegments(content, mentionsJson);
   return (
     <>
       {segs.map((s, i) =>
         s.uid !== undefined ? (
-          <span key={i} data-mention={s.uid} className={`font-semibold ${isOut ? 'text-white underline decoration-blue-200' : 'text-blue-600 dark:text-blue-400'}`}>
+          <span
+            key={i}
+            data-mention={s.uid}
+            {...(onMention && s.uid !== MENTION_ALL_UID
+              ? {
+                  role: 'button',
+                  tabIndex: 0,
+                  title: 'Xem hồ sơ',
+                  onClick: (e: React.MouseEvent) => {
+                    e.stopPropagation();
+                    onMention(s.uid!, s.text);
+                  },
+                  onKeyDown: (e: React.KeyboardEvent) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onMention(s.uid!, s.text);
+                    }
+                  },
+                }
+              : {})}
+            className={`font-semibold ${isOut ? 'text-white underline decoration-blue-200' : 'text-blue-600 dark:text-blue-400'} ${
+              onMention && s.uid !== MENTION_ALL_UID ? 'cursor-pointer hover:underline' : ''
+            }`}
+          >
             {s.text}
           </span>
         ) : (
@@ -247,7 +273,61 @@ export const ReplyBar: React.FC<{ m: ZaloMessage; onCancel: () => void }> = ({ m
   );
 };
 
-/** Pick chats to forward a text message to. */
+/** A chat's picture, or its first two letters when it has none or the link no longer loads. */
+export const ConvAvatar: React.FC<{ src?: string | null; name: string; size?: string }> = ({ src, name, size = 'w-8 h-8' }) => {
+  const [broken, setBroken] = useState(false);
+  return (
+    <span
+      className={`${size} rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-[10px] font-bold text-slate-700 dark:text-slate-200 shrink-0 overflow-hidden`}
+    >
+      {src && !broken ? (
+        <img src={src} alt="" loading="lazy" className="w-full h-full object-cover" onError={() => setBroken(true)} />
+      ) : (
+        name.trim().slice(0, 2).toUpperCase()
+      )}
+    </span>
+  );
+};
+
+const STICKER_PREVIEW = /^\[\^(\d+),(\d+)\^\]$/;
+
+/** What is being forwarded: the sticker, the photo, the link, or the text. */
+const ForwardPreview: React.FC<{ m: ZaloMessage }> = ({ m }) => {
+  const box = 'rounded-lg bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs text-slate-600 dark:text-slate-300';
+  const sticker = STICKER_PREVIEW.exec((m.content || '').trim());
+  if (sticker) {
+    return (
+      <div className={box}>
+        <img src={`https://zalo-api.zadn.vn/api/emoticon/sticker/webpc?eid=${sticker[2]}&size=130`} alt="Nhãn dán" className="h-16 w-16 object-contain" />
+      </div>
+    );
+  }
+  if (m.msg_type === 'image') {
+    const src = zaloMessageMediaUrl(m);
+    let isLink = false;
+    try {
+      isLink = !/(^|\.)(zdn\.vn|zadn\.vn|dlfl\.vn|zaloapp\.com)$/i.test(new URL(m.media_url).hostname);
+    } catch {
+      isLink = false;
+    }
+    if (isLink) {
+      return (
+        <div className={`${box} space-y-0.5`}>
+          {m.content && <div className="font-semibold line-clamp-2">{m.content}</div>}
+          <div className="text-blue-600 dark:text-blue-300 truncate">{m.media_url}</div>
+        </div>
+      );
+    }
+    return (
+      <div className={box}>
+        <img src={src} alt="Ảnh" className="max-h-28 rounded object-contain" />
+      </div>
+    );
+  }
+  return <div className={`${box} line-clamp-3 whitespace-pre-wrap`}>{m.content}</div>;
+};
+
+/** Pick chats to forward a message to (text, photo, link or sticker). */
 export const ForwardDialog: React.FC<{
   m: ZaloMessage;
   conversations: ZaloConversation[];
@@ -281,7 +361,7 @@ export const ForwardDialog: React.FC<{
           </button>
         </div>
         <div className="px-4 pt-3">
-          <div className="rounded-lg bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 line-clamp-3 whitespace-pre-wrap">{m.content}</div>
+          <ForwardPreview m={m} />
           <div className="relative mt-2">
             <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-slate-400" />
             <input
@@ -297,6 +377,7 @@ export const ForwardDialog: React.FC<{
             <li key={c.thread_id}>
               <label className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer text-xs">
                 <input type="checkbox" checked={picked.includes(c.thread_id)} onChange={() => toggle(c.thread_id)} />
+                <ConvAvatar src={c.avatar} name={c.driver_name || c.display_name || c.thread_id} />
                 <span className="flex-1 truncate text-slate-700 dark:text-slate-200">{c.driver_name || c.display_name || c.thread_id}</span>
                 {c.thread_type === 'group' && (
                   <span className="inline-flex items-center gap-0.5 text-[10px] text-slate-400">

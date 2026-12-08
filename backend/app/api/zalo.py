@@ -71,6 +71,7 @@ class MessageIn(BaseModel):
     quote_json: str = ""
     mentions_json: str = ""
     call_json: str = ""
+    card_json: str = ""
 
 
 class OutgoingMessageIn(BaseModel):
@@ -92,6 +93,7 @@ class OutgoingMessageIn(BaseModel):
     quote_json: str = ""
     mentions_json: str = ""
     call_json: str = ""
+    card_json: str = ""
 
 
 class TemplateIn(BaseModel):
@@ -231,6 +233,7 @@ class BatchMessageItemIn(BaseModel):
     quote_json: str = ""
     mentions_json: str = ""
     call_json: str = ""
+    card_json: str = ""
 
 
 @router.post("/messages/batch")

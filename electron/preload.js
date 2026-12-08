@@ -93,6 +93,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   installUpdate: () => ipcRenderer.invoke('update-install'),
 
   // --- Zalo messaging bridge ---
+  zaloOpenChatWindow: (payload) => ipcRenderer.invoke('zalo-open-chat-window', payload),
+  zaloChatWindows: () => ipcRenderer.invoke('zalo-chat-windows'),
   zaloGetState: () => ipcRenderer.invoke('zalo-get-state'),
   zaloLoginQR: () => ipcRenderer.invoke('zalo-login-qr'),
   zaloReconnect: () => ipcRenderer.invoke('zalo-reconnect'),
@@ -100,6 +102,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   zaloSendMessage: (payload) => ipcRenderer.invoke('zalo-send-message', payload),
   zaloSendBatch: (payload) => ipcRenderer.invoke('zalo-send-batch', payload),
   zaloSendFiles: (payload) => ipcRenderer.invoke('zalo-send-files', payload),
+  zaloSendVoice: (payload) => ipcRenderer.invoke('zalo-send-voice', payload),
+  zaloStickerKeywords: () => ipcRenderer.invoke('zalo-sticker-keywords'),
+  zaloSearchStickers: (payload) => ipcRenderer.invoke('zalo-search-stickers', payload),
+  zaloSearchGifs: (payload) => ipcRenderer.invoke('zalo-search-gifs', payload),
+  zaloSendGif: (payload) => ipcRenderer.invoke('zalo-send-gif', payload),
+  zaloSendCard: (payload) => ipcRenderer.invoke('zalo-send-card', payload),
+  zaloSendLocation: (payload) => ipcRenderer.invoke('zalo-send-location', payload),
+  zaloSendSticker: (payload) => ipcRenderer.invoke('zalo-send-sticker', payload),
+  askMicrophoneAccess: () => ipcRenderer.invoke('ask-microphone-access'),
+  zaloUserProfile: (payload) => ipcRenderer.invoke('zalo-user-profile', payload),
   zaloFindUser: (payload) => ipcRenderer.invoke('zalo-find-user', payload),
   zaloSyncContacts: () => ipcRenderer.invoke('zalo-sync-contacts'),
   zaloSyncMessages: (opts) => ipcRenderer.invoke('zalo-sync-messages', opts),
@@ -140,6 +152,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const listener = (_event, data) => callback(data);
     ipcRenderer.on('zalo-message-received', listener);
     return () => ipcRenderer.removeListener('zalo-message-received', listener);
+  },
+  onZaloChatWindows: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, ids) => callback(ids);
+    ipcRenderer.on('zalo-chat-windows', listener);
+    return () => ipcRenderer.removeListener('zalo-chat-windows', listener);
   },
   onZaloOpenThread: (callback) => {
     if (typeof callback !== 'function') return () => {};
