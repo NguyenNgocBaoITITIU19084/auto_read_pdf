@@ -21,6 +21,7 @@ import {
   zaloMessageMediaUrl,
 } from '../../services/zaloApi';
 import { useToast } from '../../context/ToastContext';
+import { ZaloMessageSearch } from './ZaloMessageSearch';
 import { sizeText } from '../dashboard/StorageCard';
 
 const PAGE = 60;
@@ -106,6 +107,7 @@ interface Props {
 
 /** One chat's photos, files and links, newest first, grouped by day (like Zalo's "Ảnh, file, link"). */
 export const ZaloMediaPanel: React.FC<Props> = ({ conv, onClose, onOpenPhoto }) => {
+  const [lookupOpen, setLookupOpen] = useState(false);
   const { addToast } = useToast();
   const [kind, setKind] = useState<ZaloMediaKind>('image');
   const [senders, setSenders] = useState<ZaloMediaSender[]>([]);
@@ -275,6 +277,15 @@ export const ZaloMediaPanel: React.FC<Props> = ({ conv, onClose, onOpenPhoto }) 
         <div className="flex items-center gap-1">
           <button
             type="button"
+            onClick={() => setLookupOpen(true)}
+            aria-label="Tìm mọi loại tin"
+            title="Tìm văn bản, ảnh, tệp, link, tin thoại, nhãn dán, danh thiếp, vị trí, cuộc gọi trong chat này"
+            className="p-1 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
             onClick={openFolder}
             aria-label="Mở thư mục chat này"
             title="Mở thư mục chat này trong kho Zalo"
@@ -293,6 +304,24 @@ export const ZaloMediaPanel: React.FC<Props> = ({ conv, onClose, onOpenPhoto }) 
           </button>
         </div>
       </div>
+      <button
+        type="button"
+        onClick={() => setLookupOpen(true)}
+        className="mx-3 mt-2 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+      >
+        <Search className="w-3.5 h-3.5" />
+        Tìm tin: văn bản, tin thoại, nhãn dán, danh thiếp...
+      </button>
+      {lookupOpen && (
+        <ZaloMessageSearch
+          open
+          initialThisChat
+          currentThreadId={conv.thread_id}
+          currentChatName={conv.display_name}
+          onClose={() => setLookupOpen(false)}
+          onOpenChat={() => {}}
+        />
+      )}
 
       <div className="flex border-b border-slate-200 dark:border-slate-800" role="tablist">
         {TABS.map((tab) => (

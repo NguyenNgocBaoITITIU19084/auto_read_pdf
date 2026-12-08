@@ -4,6 +4,7 @@ import os
 import re
 import json
 import sqlite3
+import unicodedata
 from datetime import datetime
 from typing import Any, Optional
 
@@ -749,6 +750,9 @@ def _upgrade_duplicate(conn: sqlite3.Connection, msg_id: str, item: dict[str, An
     status = str(item.get("status") or ("sent" if direction == "out" else "received"))
     media_url = str(item.get("media_url") or "")
     created_at = str(item.get("created_at") or "")
+    if str(item.get("msg_type") or "text") == "text" and not str(item.get("content") or "").strip() and not media_url:
+        # An empty text repeat (the phone sync of a recalled message has no text) must never wipe what was saved.
+        return False
     return conn.execute(
         """
         UPDATE zalo_messages
@@ -1226,6 +1230,92 @@ def list_messages(thread_id: str, limit: int = 50, before_id: Optional[int] = No
         _attach_senders(conn, rows)
         _attach_quotes(conn, rows)
         return rows
+
+
+_FOLD_EXTRA = str.maketrans({"đ": "d", "Đ": "d"})
+
+
+def fold_text(text: Any) -> str:
+    """Lower case without Vietnamese accents, so "Đã giao" is found by "da giao" (SQLite LIKE only folds ASCII)."""
+    s = unicodedata.normalize("NFD", str(text or "").translate(_FOLD_EXTRA))
+    return "".join(ch for ch in s if unicodedata.category(ch) != "Mn").lower()
+
+
+SEARCH_TYPES = ("text", "image", "file", "voice", "sticker", "link", "contact", "location", "call")
+
+
+def search_messages(
+    q: str = "",
+    thread_id: str = "",
+    msg_type: str = "",
+    recalled_only: bool = False,
+    date_from: str = "",
+    date_to: str = "",
+    limit: int = 100,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Every saved message of the active account, recalled ones included (marked by `recalled_at`), matching the
+    words in `q` (in the text, file name, sender or chat name, accents and case ignored) and the filters.
+    msg_type "link" is a shared web page (stored as a photo row whose link is not a Zalo file); "sticker" also
+    covers stickers stored as text. Newest first."""
+    lim = max(1, min(int(limit or 100), 500))
+    with _conn() as conn:
+        uid = _active_uid(conn)
+        if not uid:
+            return {"items": [], "total": 0}
+        conn.create_function("vn_fold", 1, fold_text, deterministic=True)
+        where = ["m.account_uid = ?"]
+        params: list[Any] = [uid]
+        if thread_id:
+            where.append("m.thread_id = ?")
+            params.append(thread_id)
+        if recalled_only:
+            where.append("m.recalled_at != ''")
+        if date_from:
+            where.append("m.created_at >= ?")
+            params.append(date_from[:10])
+        if date_to:
+            where.append("m.created_at < date(?, '+1 day')")
+            params.append(date_to[:10])
+        zalo_file = ("(m.media_url LIKE '%.zdn.vn/%' OR m.media_url LIKE '%.zadn.vn/%' OR m.media_url LIKE '%.dlfl.vn/%'"
+                     " OR m.media_url LIKE '%zaloapp.com/%')")
+        sticker = "(m.content LIKE '[^%^]')"
+        if msg_type == "link":
+            where.append(f"m.msg_type = 'image' AND m.media_url LIKE 'http%' AND NOT {zalo_file}")
+        elif msg_type == "image":
+            where.append(f"m.msg_type = 'image' AND (m.media_url = '' OR {zalo_file})")
+        elif msg_type == "sticker":
+            where.append(f"(m.msg_type = 'sticker' OR {sticker})")
+        elif msg_type == "voice":
+            where.append("(m.msg_type = 'voice' OR (m.msg_type = 'file' AND m.content = '[Tin nhắn thoại]'))")
+        elif msg_type == "text":
+            where.append(f"m.msg_type IN ('text', 'other') AND NOT {sticker}")
+        elif msg_type:
+            where.append("m.msg_type = ?")
+            params.append(msg_type)
+        for word in fold_text(q).split():
+            where.append("vn_fold(m.content || ' ' || m.sender_name || ' ' || COALESCE(c.display_name, '') "
+                         "|| ' ' || m.media_url) LIKE ?")
+            params.append(f"%{word}%")
+        sql_from = (" FROM zalo_messages m LEFT JOIN zalo_conversations c "
+                    "ON c.account_uid = m.account_uid AND c.thread_id = m.thread_id WHERE " + " AND ".join(where))
+        total = conn.execute("SELECT COUNT(*)" + sql_from, params).fetchone()[0]
+        rows = _rows(
+            conn,
+            "SELECT m.*, COALESCE(c.display_name, m.thread_id) AS conversation_name, "
+            "COALESCE(c.thread_type, 'user') AS thread_type, COALESCE(c.avatar, '') AS conversation_avatar" + sql_from
+            + " ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?;",
+            (*params, lim, max(0, int(offset or 0))),
+        )
+        _attach_senders(conn, rows)
+        own = conn.execute("SELECT avatar FROM zalo_sessions WHERE id = 1;").fetchone()
+        own_avatar = (own[0] if own else "") or ""
+        for r in rows:
+            if r.get("direction") == "out":
+                r["sender_avatar"] = own_avatar
+            elif not r.get("sender_avatar") and r.get("thread_type") != "group":
+                r["sender_avatar"] = r.get("conversation_avatar") or ""  # 1:1 chat: the other person
+        return {"items": rows, "total": total}
 
 
 def _ids_of(item: dict[str, Any], *keys: str) -> list[str]:

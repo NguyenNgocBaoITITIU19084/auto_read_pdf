@@ -173,6 +173,28 @@ def patch_conversation(thread_id: str, body: ConversationPatchIn):
     return conv
 
 
+@router.get("/messages/search")
+def search_messages(
+    q: str = Query("", max_length=200),
+    thread_id: str = Query(""),
+    msg_type: str = Query(""),
+    recalled_only: bool = Query(False),
+    date_from: str = Query(""),
+    date_to: str = Query(""),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    """Look up saved messages (recalled ones included and marked) across every chat of the active account."""
+    if msg_type and msg_type not in zalo_core.SEARCH_TYPES:
+        raise HTTPException(status_code=400, detail="Loại tin không hợp lệ")
+    res = zalo_core.search_messages(q=q, thread_id=thread_id, msg_type=msg_type, recalled_only=recalled_only,
+                                    date_from=date_from, date_to=date_to, limit=limit, offset=offset)
+    archived = zalo_archive.statuses_for([r["id"] for r in res["items"]])
+    for r in res["items"]:
+        r["archive_status"] = archived.get(r["id"])
+    return res
+
+
 @router.get("/conversations/{thread_id}/messages")
 def get_messages(
     thread_id: str,
@@ -441,6 +463,7 @@ def proxy_zalo_media(url: str = Query(...)):
 _INLINE_TYPES = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
     ".webp": "image/webp", ".bmp": "image/bmp", ".pdf": "application/pdf",
+    ".aac": "audio/aac", ".m4a": "audio/mp4", ".mp3": "audio/mpeg",
 }
 
 
