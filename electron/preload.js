@@ -93,6 +93,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   installUpdate: () => ipcRenderer.invoke('update-install'),
 
   // --- Zalo messaging bridge ---
+  zaloOpenChatWindow: (payload) => ipcRenderer.invoke('zalo-open-chat-window', payload),
   zaloGetState: () => ipcRenderer.invoke('zalo-get-state'),
   zaloLoginQR: () => ipcRenderer.invoke('zalo-login-qr'),
   zaloReconnect: () => ipcRenderer.invoke('zalo-reconnect'),
@@ -100,6 +101,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   zaloSendMessage: (payload) => ipcRenderer.invoke('zalo-send-message', payload),
   zaloSendBatch: (payload) => ipcRenderer.invoke('zalo-send-batch', payload),
   zaloSendFiles: (payload) => ipcRenderer.invoke('zalo-send-files', payload),
+  zaloSendVoice: (payload) => ipcRenderer.invoke('zalo-send-voice', payload),
+  askMicrophoneAccess: () => ipcRenderer.invoke('ask-microphone-access'),
   zaloFindUser: (payload) => ipcRenderer.invoke('zalo-find-user', payload),
   zaloSyncContacts: () => ipcRenderer.invoke('zalo-sync-contacts'),
   zaloSyncMessages: (opts) => ipcRenderer.invoke('zalo-sync-messages', opts),

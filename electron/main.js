@@ -10,6 +10,7 @@ const {
   nativeTheme,
   powerMonitor,
   shell,
+  systemPreferences,
 } = require('electron');
 const os = require('os');
 const path = require('path');
@@ -101,9 +102,79 @@ function isFromMainWindow(event) {
   return !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents;
 }
 
+// Zalo chat pop-out windows, keyed by thread id: one window per conversation.
+const chatWindows = new Map();
+// Events a pop-out needs to stay live. Not zalo-open-thread: that steers the main window only.
+const CHAT_WINDOW_CHANNELS = new Set(['zalo-status', 'zalo-message-received']);
+
+function isFromChatWindow(event) {
+  for (const w of chatWindows.values()) {
+    if (!w.isDestroyed() && event.sender === w.webContents) return true;
+  }
+  return false;
+}
+
+/** Zalo IPC is allowed from the main window and from the chat pop-outs. */
+function isFromAppWindow(event) {
+  return isFromMainWindow(event) || isFromChatWindow(event);
+}
+
 function sendToRenderer(channel, payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, payload);
+  }
+  if (CHAT_WINDOW_CHANNELS.has(channel)) {
+    for (const w of chatWindows.values()) {
+      if (!w.isDestroyed()) w.webContents.send(channel, payload);
+    }
+  }
+}
+
+function openZaloChatWindow(threadId, title) {
+  const existing = chatWindows.get(threadId);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    return;
+  }
+  const win = new BrowserWindow({
+    width: 520,
+    height: 760,
+    minWidth: 380,
+    minHeight: 480,
+    title: title ? `Zalo — ${title}` : 'Zalo',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#020617' : '#f8fafc',
+    icon: process.platform === 'darwin' ? undefined : createAppIcon(),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+    },
+  });
+  chatWindows.set(threadId, win);
+  const wc = win.webContents;
+  win.on('closed', () => {
+    if (chatWindows.get(threadId) === win) chatWindows.delete(threadId);
+  });
+  // The page sets its own <title>; keep the conversation name instead.
+  win.on('page-title-updated', (e) => e.preventDefault());
+  wc.setWindowOpenHandler(({ url }) => {
+    if (isHttpUrl(url)) shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
+  wc.on('will-navigate', (event, url) => {
+    if (isAppUrl(url)) return;
+    event.preventDefault();
+    if (isHttpUrl(url)) shell.openExternal(url).catch(() => {});
+  });
+  const query = { zaloChat: threadId };
+  if (isDev) {
+    const u = new URL(DEV_URL);
+    u.searchParams.set('zaloChat', threadId);
+    win.loadURL(u.toString()).catch(() => {});
+  } else {
+    win.loadFile(INDEX_HTML, { query }).catch(() => {});
   }
 }
 
@@ -490,100 +561,117 @@ function registerIpc() {
   });
 
   // --- Zalo bridge ---
+  ipcMain.handle('zalo-open-chat-window', async (event, payload) => {
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
+    const threadId = String(payload?.threadId || '').trim();
+    if (!threadId || threadId.length > 64) throw new Error('Invalid thread');
+    openZaloChatWindow(threadId, String(payload?.title || '').slice(0, 120));
+  });
   ipcMain.handle('zalo-get-state', (event) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.getState();
   });
   ipcMain.handle('zalo-login-qr', async (event) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.loginQR();
   });
   ipcMain.handle('zalo-reconnect', async (event) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.restoreSession();
   });
   ipcMain.handle('zalo-logout', async (event) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.logout();
   });
   ipcMain.handle('zalo-send-message', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.sendMessage(payload || {});
   });
   ipcMain.handle('zalo-send-files', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.sendFiles(payload || {});
   });
+  // Voice messages: macOS asks the user once for the microphone (Windows has no per-app prompt here).
+  ipcMain.handle('ask-microphone-access', async (event) => {
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
+    if (process.platform !== 'darwin') return true;
+    if (systemPreferences.getMediaAccessStatus('microphone') === 'granted') return true;
+    return systemPreferences.askForMediaAccess('microphone');
+  });
+  ipcMain.handle('zalo-send-voice', async (event, payload) => {
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.sendVoice(payload || {});
+  });
   ipcMain.handle('zalo-send-batch', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.sendBatch(payload || {});
   });
   ipcMain.handle('zalo-find-user', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.findUserByPhone(payload || {});
   });
   ipcMain.handle('zalo-sync-contacts', async (event) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.syncContacts();
   });
   ipcMain.handle('zalo-sync-messages', async (event, opts) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.syncMessagesFromPhone(opts || {});
   });
   ipcMain.handle('zalo-fetch-group-history', async (event, groupId) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.fetchGroupHistory(groupId);
   });
   ipcMain.handle('zalo-react', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.react(payload || {});
   });
   ipcMain.handle('zalo-recall', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.recall(payload || {});
   });
   ipcMain.handle('zalo-forward', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.forward(payload || {});
   });
   ipcMain.handle('zalo-send-seen', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.sendSeen(payload || {});
   });
   ipcMain.handle('zalo-group-members', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.getGroupMembers(payload || {});
   });
   ipcMain.handle('zalo-group-info', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.groupInfo(payload || {});
   });
   ipcMain.handle('zalo-create-group', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.createGroup(payload || {});
   });
   ipcMain.handle('zalo-rename-group', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.renameGroup(payload || {});
   });
   ipcMain.handle('zalo-add-group-members', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.addGroupMembers(payload || {});
   });
   ipcMain.handle('zalo-remove-group-members', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.removeGroupMembers(payload || {});
   });
   ipcMain.handle('zalo-set-group-deputy', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.setGroupDeputy(payload || {});
   });
   ipcMain.handle('zalo-leave-group', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.leaveGroup(payload || {});
   });
   ipcMain.handle('zalo-list-friends', async (event, payload) => {
-    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.listFriends(payload || {});
   });
 }

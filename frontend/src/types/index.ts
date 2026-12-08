@@ -557,6 +557,7 @@ export interface ElectronAPI {
   zaloRemoveGroupMembers?: (payload: { groupId: string; memberIds: string[] }) => Promise<{ errorMembers: string[] }>;
   zaloSetGroupDeputy?: (payload: { groupId: string; memberId: string; on: boolean }) => Promise<{ ok: boolean }>;
   zaloLeaveGroup?: (payload: { groupId: string }) => Promise<{ ok: boolean }>;
+  zaloOpenChatWindow?: (payload: { threadId: string; title?: string }) => Promise<void>;
   zaloListFriends?: (payload?: { refresh?: boolean }) => Promise<ZaloPerson[]>;
   zaloSendFiles?: (payload: {
     threadId: string;
@@ -566,6 +567,16 @@ export interface ElectronAPI {
     displayName?: string;
     phone?: string;
   }) => Promise<{ sent: number }>;
+  /** Send a recorded AAC (.m4a) clip as a native Zalo voice message. */
+  zaloSendVoice?: (payload: {
+    threadId: string;
+    threadType?: 'user' | 'group';
+    data: Uint8Array;
+    displayName?: string;
+    phone?: string;
+  }) => Promise<{ sent: number }>;
+  /** macOS: ask for microphone access once (true when allowed). Elsewhere always true. */
+  askMicrophoneAccess?: () => Promise<boolean>;
   zaloSendBatch?: (payload: { recipients: { threadId: string; threadType?: 'user' | 'group'; displayName?: string; phone?: string }[]; text: string; bookingNo?: string }) => Promise<{ threadId: string; ok: boolean; error?: string }[]>;
   zaloFindUser?: (payload: { phone: string; driverId?: number | null; driverName?: string }) => Promise<ZaloConversation>;
   zaloSyncContacts?: () => Promise<{ synced: number }>;
@@ -696,7 +707,7 @@ export interface ZaloMessage {
   direction: 'in' | 'out';
   sender_id: string;
   sender_name: string;
-  msg_type: 'text' | 'image' | 'file' | 'sticker' | 'call' | 'other';
+  msg_type: 'text' | 'image' | 'file' | 'sticker' | 'call' | 'voice' | 'other';
   content: string;
   media_url: string;
   booking_no: string;

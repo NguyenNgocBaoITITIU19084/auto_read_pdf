@@ -723,7 +723,7 @@ def _fill_missing_media(conn: sqlite3.Connection, msg_id: str, msg_type: str, co
         """
         UPDATE zalo_messages
         SET media_url = ?,
-            msg_type = CASE WHEN ? IN ('image', 'file') THEN ? ELSE msg_type END,
+            msg_type = CASE WHEN ? IN ('image', 'file', 'voice') THEN ? ELSE msg_type END,
             content = CASE WHEN content = '' THEN ? ELSE content END
         WHERE account_uid = ? AND msg_id = ? AND media_url = '';
         """,

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { Zalo, LoginQRCallbackEventType, ThreadType, CloseReason } = require('zca-js');
+const zaloVoice = require('./zalo_voice');
 
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
@@ -126,6 +127,10 @@ function parseObjectPayload(obj, rawMsgType = '') {
   if (call) return { msgType: 'call', mediaUrl: '', content: call.text, checksum: '', call };
 
   if (href || thumb) {
+    // A voice clip carries fileSize too, so check it before the generic file test.
+    if (mt.includes('voice') || mt.includes('audio')) {
+      return { msgType: 'voice', mediaUrl: href || thumb, content: '[Tin nhắn thoại]', checksum };
+    }
     const looksLikeFile =
       mt.includes('file') ||
       (title && !isImageUrlOrExt(href, title) && (params?.fileSize || params?.checksum || /\.\w{2,5}$/.test(title)));
@@ -136,9 +141,6 @@ function parseObjectPayload(obj, rawMsgType = '') {
         content: title || desc || 'Tệp đính kèm',
         checksum,
       };
-    }
-    if (mt.includes('voice') || mt.includes('audio')) {
-      return { msgType: 'file', mediaUrl: href || thumb, content: title || '[Tin nhắn thoại]', checksum };
     }
     if (mt.includes('video')) {
       return { msgType: 'file', mediaUrl: href || thumb, content: title || '[Video]', checksum };
@@ -1570,6 +1572,27 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     return { sent: sources.length, recorded };
   }
 
+  // A recorded clip (AAC in .m4a, from the composer) sent as a native Zalo voice message.
+  async function sendVoice({ threadId, threadType = 'user', data, displayName = '', phone = '' }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const bytes = Buffer.from(data || []);
+    const type = threadType === 'group' ? 'group' : 'user';
+    const res = await zaloVoice.sendVoice(api, { threadId: String(threadId), threadType: type, bytes });
+    const recorded = await backendRequest('POST', '/api/v1/zalo/messages/outgoing', {
+      thread_id: String(threadId),
+      msg_id: res.msgId || `local_${Date.now()}`,
+      thread_type: type,
+      display_name: displayName,
+      phone,
+      msg_type: 'voice',
+      content: '[Tin nhắn thoại]',
+      media_url: res.voiceUrl,
+      status: 'sent',
+    });
+    sendToRenderer('zalo-message-received', { conversation: { thread_id: String(threadId) } });
+    return { sent: 1, recorded };
+  }
+
   async function sendBatch({ recipients = [], text, bookingNo = '' }) {
     if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
     const results = [];
@@ -1621,6 +1644,7 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     sendMessage,
     sendBatch,
     sendFiles,
+    sendVoice,
     findUserByPhone,
     syncContacts,
     syncMessagesFromPhone,

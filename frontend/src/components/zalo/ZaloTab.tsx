@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ZaloVoiceNote, ZaloVoiceRecorder } from './ZaloVoiceRecorder';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -124,6 +125,8 @@ interface ZaloTabProps {
   draftRequest?: ZaloDraftRequest | null;
   onDraftHandled?: (id: number) => void;
   onUnreadCountChange?: (count: number) => void;
+  /** Pop-out window: show only this conversation, no list or side panel. */
+  soloThreadId?: string;
 }
 
 const FILTER_OPTIONS: { id: Exclude<ZaloFilter, 'hidden'>; label: string }[] = [
@@ -205,6 +208,10 @@ function stickerImageUrl(content: string): string {
   const m = STICKER_RE.exec((content || '').trim());
   return m ? `https://zalo-api.zadn.vn/api/emoticon/sticker/webpc?eid=${m[2]}&size=130` : '';
 }
+
+/** A Zalo voice clip with a link to play. Older rows stored it as a file named "[Tin nhắn thoại]". */
+const isVoiceMessage = (m: ZaloMessage) =>
+  !!m.media_url && (m.msg_type === 'voice' || (m.msg_type === 'file' && m.content === '[Tin nhắn thoại]'));
 
 /** Text Zalo puts on a photo that has no caption ("[Hình ảnh]"): not worth showing under the photo. */
 const isPhotoPlaceholder = (text: string) => /^\[(hình ảnh|ảnh|photo|image)\]$/i.test((text || '').trim());
@@ -330,6 +337,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   draftRequest,
   onDraftHandled,
   onUnreadCountChange,
+  soloThreadId,
 }) => {
   const { addToast } = useToast();
   const { t, collections, activeCollection } = useApp();
@@ -608,6 +616,11 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       setSelectedThreadId(initialThreadId);
     }
   }, [initialThreadId]);
+
+  // A pop-out window stays on its one conversation.
+  useEffect(() => {
+    if (soloThreadId && selectedThreadId !== soloThreadId) setSelectedThreadId(soloThreadId);
+  }, [soloThreadId, selectedThreadId]);
 
   useEffect(() => {
     if (draftRequest) {
@@ -966,6 +979,26 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     } finally {
       setSending(false);
     }
+  };
+
+  const handleSendVoice = async (blob: Blob) => {
+    if (!selectedConv || selectedConv.left_at) return;
+    if (!isConnected || !electronAPI?.zaloSendVoice) {
+      throw new Error(
+        electronAPI?.zaloSendVoice
+          ? 'Zalo chưa kết nối — tin nhắn thoại CHƯA được gửi. Hãy kết nối lại rồi gửi.'
+          : 'Bản app này chưa hỗ trợ gửi tin nhắn thoại — hãy khởi động lại ứng dụng'
+      );
+    }
+    await electronAPI.zaloSendVoice({
+      threadId: selectedConv.thread_id,
+      threadType: selectedConv.thread_type,
+      data: new Uint8Array(await blob.arrayBuffer()),
+      displayName: selectedConv.display_name,
+      phone: selectedConv.phone,
+    });
+    stickToBottomRef.current = true;
+    await loadMessages(selectedConv.thread_id, selectedConv, true);
   };
 
   const zc = t.zaloChat;
@@ -1883,9 +1916,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           </div>
         </div>
       ) : (
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex overflow-hidden relative">
         {/* Left: Conversation list & filters */}
-        <div className="w-80 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shrink-0">
+        <div className={`${soloThreadId ? 'hidden' : ''} w-80 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shrink-0`}>
           <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 space-y-2">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
@@ -2361,7 +2394,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                               />
                             </button>
                           )}
-                          {m.msg_type === 'file' && m.media_url && (
+                          {isVoiceMessage(m) && <ZaloVoiceNote src={m.media_url} isOut={isOut} />}
+                          {m.msg_type === 'file' && m.media_url && !isVoiceMessage(m) && (
                             <a
                               href={zaloMessageMediaUrl(m)}
                               target="_blank"
@@ -2391,6 +2425,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                           )}
                           {m.content &&
                             !(m.msg_type === 'file' && m.media_url) &&
+                            !isVoiceMessage(m) &&
                             !(m.msg_type === 'image' && m.media_url && isPhotoPlaceholder(m.content)) && (
                             <div className={`whitespace-pre-wrap break-words leading-relaxed ${recalled ? 'line-through decoration-1' : ''}`}>
                               <MentionText
@@ -2510,7 +2545,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     ))}
                   </div>
                 )}
-                <div className="flex items-end gap-2">
+                <div className="relative flex items-end gap-2">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -2530,6 +2565,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   >
                     <Paperclip className="w-4 h-4" />
                   </button>
+                  <ZaloVoiceRecorder
+                    key={selectedConv.thread_id}
+                    disabled={sending || !isConnected || !!selectedConv.left_at}
+                    onSend={handleSendVoice}
+                    onError={(msg) => addToast(msg, 'error')}
+                    askMicrophone={electronAPI?.askMicrophoneAccess}
+                  />
                   <div className="relative flex-1 flex">
                   {mentionQuery && shortcutOptions.length === 0 && (
                     <MentionPicker
@@ -2652,7 +2694,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
         </div>
 
         {/* Right: Context Panel (Today's tasks & safe tips) */}
-        <div className="w-72 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shrink-0 overflow-hidden">
+        <div className={`${
+          soloThreadId
+            ? groupPanelOpen || mediaPanelOpen
+              ? 'absolute inset-y-0 right-0 z-30 w-full max-w-sm shadow-xl'
+              : 'hidden'
+            : 'w-72'
+        } border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shrink-0 overflow-hidden`}>
           {groupPanelOpen && selectedConv?.thread_type === 'group' ? (
             <ZaloGroupPanel
               conv={selectedConv}
@@ -2936,6 +2984,17 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 <button className={item} onClick={run(() => setSelectedThreadId(c.thread_id))}>
                   <MessageCircle className="w-3.5 h-3.5" /> Mở hội thoại
                 </button>
+                {electronAPI?.zaloOpenChatWindow && (
+                  <button
+                    className={item}
+                    onClick={run(() => {
+                      electronAPI.zaloOpenChatWindow?.({ threadId: c.thread_id, title: c.driver_name || c.display_name || '' })
+                        .catch((err: unknown) => addToast(`Không mở được cửa sổ: ${err instanceof Error ? err.message : err}`, 'error'));
+                    })}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> Mở trong cửa sổ mới
+                  </button>
+                )}
                 {c.thread_type === 'user' &&
                   (c.driver_id !== null ? (
                     <>
