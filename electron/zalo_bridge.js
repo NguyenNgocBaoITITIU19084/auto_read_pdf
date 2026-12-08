@@ -492,6 +492,30 @@ async function forwardText(zapi, text, targets) {
   return { sent, failed };
 }
 
+// Zalo's own file/photo hosts; a link card stores the page it points to instead.
+const ZALO_FILE_HOST = /(^|\.)(zdn\.vn|zadn\.vn|dlfl\.vn|zaloapp\.com)$/i;
+const STICKER_TOKEN = /^\[\^(\d+),(\d+)\^\]$/;
+
+/** What a stored message forwards as: text, sticker, photo, link, or null when Zalo can't take it again. */
+function forwardKind(ref) {
+  if (!ref || ref.recalled_at) return null;
+  const content = String(ref.content || '').trim();
+  const url = String(ref.media_url || '');
+  if (ref.msg_type === 'sticker' || STICKER_TOKEN.test(content)) return STICKER_TOKEN.test(content) ? 'sticker' : null;
+  if (ref.msg_type === 'image') {
+    let host = '';
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      host = '';
+    }
+    if (url && /^https?:/i.test(url) && host && !ZALO_FILE_HOST.test(host)) return 'link';
+    return 'image';
+  }
+  if ((ref.msg_type === 'text' || ref.msg_type === 'other') && content) return 'text';
+  return null;
+}
+
 // A group as the panel shows it, from getGroupInfo (+ getGroupMembersInfo profiles for members not in
 // currentMems). Roles: owner = creatorId, deputy = adminIds. `missing` = uids that still need a profile.
 function groupInfoFromResponse(res, groupId, ownId, profiles = {}) {
@@ -543,7 +567,7 @@ function groupEventEffect(event, ownId) {
   return { threadId, left, name };
 }
 
-function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMainWindow, isAppFocused, Notification, log }) {
+function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sendToRenderer, showMainWindow, isAppFocused, Notification, log }) {
   const sessionFile = path.join(userDataDir, 'zalo-session.json');
   let api = null;
   let listenerConnected = false;
@@ -1355,8 +1379,66 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
   async function forward({ messageId, targets = [] }) {
     if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
     const ref = await messageRef(messageId);
-    if (ref.msg_type !== 'text' || !String(ref.content || '').trim()) throw new Error('Chỉ chuyển tiếp được tin văn bản.');
-    return forwardText(api, String(ref.content), targets);
+    const kind = forwardKind(ref);
+    if (kind === 'text') return forwardText(api, String(ref.content), targets);
+    if (!kind) throw new Error('Chưa chuyển tiếp được loại tin này (chỉ chữ, ảnh, link, nhãn dán).');
+    // Zalo's forward carries text only: a photo, link or sticker goes out again as a copy, one chat at a time.
+    let send;
+    if (kind === 'sticker') {
+      const [, , stickerId] = STICKER_TOKEN.exec(String(ref.content).trim());
+      const [detail] = await api.getStickersDetail(Number(stickerId));
+      if (!detail?.id || !detail?.type) throw new Error('Không lấy được thông tin nhãn dán từ Zalo.');
+      const sticker = { id: Number(detail.id), cateId: Number(detail.cateId), type: Number(detail.type) };
+      send = (threadId, type) => api.sendSticker(sticker, threadId, type);
+    } else if (kind === 'link') {
+      const link = String(ref.media_url);
+      send = (threadId, type) => api.sendLink({ link }, threadId, type);
+    } else {
+      const photo = await forwardPhotoBytes(ref);
+      send = (threadId, type) =>
+        api.sendMessage(
+          { msg: '', attachments: [{ data: photo.data, filename: photo.filename, metadata: { totalSize: photo.data.length } }] },
+          threadId,
+          type
+        );
+    }
+    let sent = 0;
+    let failed = 0;
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      const threadId = String(t?.threadId || '');
+      if (!threadId) continue;
+      if (i > 0) await sleep(400);
+      try {
+        await send(threadId, zType(t.threadType));
+        sent += 1;
+      } catch (e) {
+        failed += 1;
+        log(`forward ${kind} to ${threadId} failed: ${e.message}`);
+      }
+    }
+    return { sent, failed };
+  }
+
+  // A photo to forward: the archived copy when there is one (Zalo's link may have expired), else Zalo's link.
+  async function forwardPhotoBytes(ref) {
+    const sources = [];
+    if (backendOrigin) sources.push(`${backendOrigin}/api/v1/zalo/messages/${Number(ref.id)}/file`);
+    if (/^https?:/i.test(String(ref.media_url || ''))) sources.push(String(ref.media_url));
+    for (const url of sources) {
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
+        if (!res.ok) continue;
+        const data = Buffer.from(await res.arrayBuffer());
+        if (data.length === 0) continue;
+        const type = String(res.headers.get('content-type') || '');
+        const ext = /png/i.test(type) ? 'png' : /webp/i.test(type) ? 'webp' : 'jpg';
+        return { data, filename: `anh_chuyen_tiep.${ext}` };
+      } catch {
+        // try the next source
+      }
+    }
+    throw new Error('Không tải được ảnh để chuyển tiếp (link Zalo có thể đã hết hạn).');
   }
 
   // Tell Zalo we read a chat up to its newest incoming message (what Zalo Web does when a chat is opened).
@@ -1733,6 +1815,6 @@ module.exports = {
   createZaloBridge,
   _test: {
     parseObjectPayload, parseSyncedMessage, parseIncomingMessage, describeCall, normalizeMentions, buildMentions,
-    quoteFromData, undoItems, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect, isSyncedRecall,
+    quoteFromData, undoItems, forwardKind, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect, isSyncedRecall,
   },
 };

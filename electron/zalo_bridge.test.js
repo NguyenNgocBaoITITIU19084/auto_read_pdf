@@ -208,3 +208,16 @@ test('recalled messages in a phone sync are recognised', () => {
   assert.equal(_test.isSyncedRecall({ msgType: 1, content: 'Tin nhắn đã được thu hồi' }), true);
   assert.equal(_test.isSyncedRecall({ msgType: 1, content: 'xin chào' }), false);
 });
+
+test('forwardKind: text, photo, link card and sticker forward; files, voice and recalled ones do not', () => {
+  const k = _test.forwardKind;
+  assert.equal(k({ msg_type: 'text', content: 'Xe tới cảng chưa?' }), 'text');
+  assert.equal(k({ msg_type: 'image', media_url: 'https://f21-zpc.zdn.vn/jpg/a.jpg' }), 'image');
+  assert.equal(k({ msg_type: 'image', media_url: '', content: '' }), 'image');
+  assert.equal(k({ msg_type: 'image', media_url: 'https://vnexpress.net/bai-viet.html', content: 'Tiêu đề' }), 'link');
+  assert.equal(k({ msg_type: 'sticker', content: '[^10,501^]' }), 'sticker');
+  assert.equal(k({ msg_type: 'text', content: '[^10,501^]' }), 'sticker');
+  assert.equal(k({ msg_type: 'file', media_url: 'https://f9-zpc.dlfl.vn/x/EIR.pdf', content: 'EIR.pdf' }), null);
+  assert.equal(k({ msg_type: 'voice', media_url: 'https://voice-aac-dl.zdn.vn/a.m4a' }), null);
+  assert.equal(k({ msg_type: 'text', content: 'đã thu hồi', recalled_at: '2026-12-08 10:00:00' }), null);
+});

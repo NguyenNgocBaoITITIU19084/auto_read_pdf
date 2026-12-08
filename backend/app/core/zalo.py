@@ -1371,7 +1371,7 @@ def message_ref(message_id: int) -> Optional[dict[str, Any]]:
         rows = _rows(
             conn,
             "SELECT m.id, m.msg_id, m.cli_msg_id, m.zalo_msg_type, m.raw_meta, m.thread_id, m.direction, m.msg_type, "
-            "m.content, m.sender_id, m.sender_name, m.created_at, m.recalled_at, "
+            "m.content, m.media_url, m.sender_id, m.sender_name, m.created_at, m.recalled_at, "
             "COALESCE(c.thread_type, 'user') AS thread_type "
             "FROM zalo_messages m LEFT JOIN zalo_conversations c "
             "ON c.account_uid = m.account_uid AND c.thread_id = m.thread_id "

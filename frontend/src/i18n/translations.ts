@@ -1945,7 +1945,7 @@ export const translations = {
       menu: {
         reply: "Trả lời", copy: "Sao chép", forward: "Chuyển tiếp", recall: "Thu hồi", react: "Thả cảm xúc", scan: "Quét booking",
         noZaloRef: "Tin đồng bộ từ điện thoại/Zalo PC, không thao tác được trên Zalo",
-        forwardTextOnly: "Chỉ chuyển tiếp được tin văn bản",
+        forwardTextOnly: "Chỉ chuyển tiếp được chữ, ảnh, link và nhãn dán",
         offline: "Zalo chưa kết nối",
         recallConfirm: "Thu hồi tin này? Người nhận sẽ thấy tin đã bị thu hồi.",
         copied: "Đã sao chép", recalledOk: "Đã thu hồi tin nhắn", failed: "Thao tác thất bại: {error}",
@@ -3986,7 +3986,7 @@ export const translations = {
       menu: {
         reply: "Reply", copy: "Copy", forward: "Forward", recall: "Recall", react: "React", scan: "Scan booking",
         noZaloRef: "Synced from the phone/Zalo PC: cannot act on it in Zalo",
-        forwardTextOnly: "Only text messages can be forwarded",
+        forwardTextOnly: "Only text, photos, links and stickers can be forwarded",
         offline: "Zalo is not connected",
         recallConfirm: "Recall this message? The recipient will see it was recalled.",
         copied: "Copied", recalledOk: "Message recalled", failed: "Action failed: {error}",

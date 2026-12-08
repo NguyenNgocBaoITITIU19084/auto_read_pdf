@@ -16,7 +16,7 @@ const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const { fileURLToPath } = require('url');
-const { backend, backendRequest } = require('./py_manager');
+const { backend, backendRequest, BACKEND_ORIGIN } = require('./py_manager');
 const { createTrayIcon, createAppIcon } = require('./tray_icon');
 const updater = require('./updater');
 const { createNotifier } = require('./notifier');
@@ -57,6 +57,7 @@ const notifier = createNotifier({
 const zaloBridge = createZaloBridge({
   userDataDir: app.getPath('userData'),
   backendRequest,
+  backendOrigin: BACKEND_ORIGIN,
   sendToRenderer: (channel, payload) => sendToRenderer(channel, payload),
   showMainWindow: () => showMainWindow(),
   isAppFocused: () => !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()),
