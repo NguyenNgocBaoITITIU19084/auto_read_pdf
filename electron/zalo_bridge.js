@@ -1572,6 +1572,66 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     return { sent: sources.length, recorded };
   }
 
+  // --- Stickers: Zalo's suggested keywords, search by keyword, send ---
+  let stickerKeywordCache = { at: 0, list: [] };
+  async function stickerKeywords() {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    if (stickerKeywordCache.list.length && Date.now() - stickerKeywordCache.at < 3600_000) return stickerKeywordCache.list;
+    const res = await api.getStickerSuggestedKeywords();
+    const list = (res?.keywords || []).map((k) => String(k).trim()).filter(Boolean).slice(0, 24);
+    stickerKeywordCache = { at: Date.now(), list };
+    return list;
+  }
+
+  async function searchStickers({ keyword = '' } = {}) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const word = String(keyword).trim().slice(0, 50);
+    if (!word) return [];
+    let ids;
+    try {
+      // `/sticker/search` answers "not found" for everything; this is the suggest endpoint Zalo's own composer uses.
+      ids = await api.getStickers(word);
+    } catch (e) {
+      const msg = String(e?.message || e).toLowerCase();
+      if (msg.includes('không tìm thấy') || msg.includes('not found')) return [];
+      throw e;
+    }
+    const unique = [...new Set((ids || []).map(Number).filter((id) => Number.isFinite(id) && id > 0))].slice(0, 60);
+    if (unique.length === 0) return [];
+    const details = await api.getStickersDetail(unique);
+    return (details || [])
+      .map((d) => ({
+        id: Number(d.id),
+        cateId: Number(d.cateId),
+        type: Number(d.type),
+        url: String(d.stickerWebpUrl || d.stickerUrl || ''),
+        text: String(d.text || ''),
+      }))
+      .filter((s) => s.id > 0 && s.url && Number.isFinite(s.cateId) && s.type);
+  }
+
+  async function sendSticker({ threadId, threadType = 'user', sticker, displayName = '', phone = '' }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const id = Number(sticker?.id);
+    const cateId = Number(sticker?.cateId);
+    const type = Number(sticker?.type);
+    if (!(id > 0) || !Number.isFinite(cateId) || !(type > 0)) throw new Error('Nhãn dán không hợp lệ');
+    const zType = threadType === 'group' ? ThreadType.Group : ThreadType.User;
+    const res = await api.sendSticker({ id, cateId, type }, String(threadId), zType);
+    const recorded = await backendRequest('POST', '/api/v1/zalo/messages/outgoing', {
+      thread_id: String(threadId),
+      msg_id: res?.msgId ? String(res.msgId) : `local_${Date.now()}`,
+      thread_type: threadType === 'group' ? 'group' : 'user',
+      display_name: displayName,
+      phone,
+      msg_type: 'sticker',
+      content: `[^${cateId},${id}^]`,
+      status: 'sent',
+    });
+    sendToRenderer('zalo-message-received', { conversation: { thread_id: String(threadId) } });
+    return { sent: 1, recorded };
+  }
+
   // A recorded clip (AAC in .m4a, from the composer) sent as a native Zalo voice message.
   async function sendVoice({ threadId, threadType = 'user', data, displayName = '', phone = '' }) {
     if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
@@ -1645,6 +1705,9 @@ function createZaloBridge({ userDataDir, backendRequest, sendToRenderer, showMai
     sendBatch,
     sendFiles,
     sendVoice,
+    stickerKeywords,
+    searchStickers,
+    sendSticker,
     findUserByPhone,
     syncContacts,
     syncMessagesFromPhone,

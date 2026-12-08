@@ -575,6 +575,16 @@ export interface ElectronAPI {
     displayName?: string;
     phone?: string;
   }) => Promise<{ sent: number }>;
+  /** Zalo's suggested sticker keywords (cached for an hour). */
+  zaloStickerKeywords?: () => Promise<string[]>;
+  zaloSearchStickers?: (payload: { keyword: string }) => Promise<ZaloSticker[]>;
+  zaloSendSticker?: (payload: {
+    threadId: string;
+    threadType?: 'user' | 'group';
+    sticker: Pick<ZaloSticker, 'id' | 'cateId' | 'type'>;
+    displayName?: string;
+    phone?: string;
+  }) => Promise<{ sent: number }>;
   /** macOS: ask for microphone access once (true when allowed). Elsewhere always true. */
   askMicrophoneAccess?: () => Promise<boolean>;
   zaloSendBatch?: (payload: { recipients: { threadId: string; threadType?: 'user' | 'group'; displayName?: string; phone?: string }[]; text: string; bookingNo?: string }) => Promise<{ threadId: string; ok: boolean; error?: string }[]>;
@@ -698,6 +708,15 @@ export interface ZaloMediaSender {
   sender_name: string;
   is_me: boolean;
   count: number;
+}
+
+/** A Zalo sticker as search returns it; `url` is its picture. */
+export interface ZaloSticker {
+  id: number;
+  cateId: number;
+  type: number;
+  url: string;
+  text?: string;
 }
 
 export interface ZaloMessage {

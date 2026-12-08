@@ -598,6 +598,18 @@ function registerIpc() {
     if (systemPreferences.getMediaAccessStatus('microphone') === 'granted') return true;
     return systemPreferences.askForMediaAccess('microphone');
   });
+  ipcMain.handle('zalo-sticker-keywords', async (event) => {
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.stickerKeywords();
+  });
+  ipcMain.handle('zalo-search-stickers', async (event, payload) => {
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.searchStickers(payload || {});
+  });
+  ipcMain.handle('zalo-send-sticker', async (event, payload) => {
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.sendSticker(payload || {});
+  });
   ipcMain.handle('zalo-send-voice', async (event, payload) => {
     if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.sendVoice(payload || {});

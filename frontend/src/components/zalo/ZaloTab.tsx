@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ZaloVoiceNote, ZaloVoiceRecorder } from './ZaloVoiceRecorder';
+import { ZaloExpressionPanel } from './ZaloExpressionPanel';
 import {
   CheckCircle2,
   ChevronLeft,
   ClipboardList,
+  Smile as SmileIcon,
   ChevronRight,
   Clock,
   ExternalLink,
@@ -107,6 +109,7 @@ import type {
   ZaloBridgeState,
   ZaloConversation,
   ZaloMessage,
+  ZaloSticker,
   ZaloTemplate,
   ZaloUnlinkedDriver,
   ZaloGroupMember,
@@ -979,6 +982,45 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     } finally {
       setSending(false);
     }
+  };
+
+  const [expressionOpen, setExpressionOpen] = useState(false);
+  const expressionToggleRef = useRef<HTMLButtonElement>(null);
+  const closeExpression = useCallback(() => setExpressionOpen(false), []);
+
+  /** Put an emoji where the caret is in the composer, and keep typing after it. */
+  const insertEmoji = (emoji: string) => {
+    const box = composerRef.current;
+    const start = box?.selectionStart ?? composerText.length;
+    const end = box?.selectionEnd ?? composerText.length;
+    const next = composerText.slice(0, start) + emoji + composerText.slice(end);
+    setComposerText(next);
+    requestAnimationFrame(() => {
+      if (!box) return;
+      box.focus();
+      const caret = start + emoji.length;
+      box.setSelectionRange(caret, caret);
+    });
+  };
+
+  const handleSendSticker = async (sticker: ZaloSticker) => {
+    if (!selectedConv || selectedConv.left_at) return;
+    if (!isConnected || !electronAPI?.zaloSendSticker) {
+      throw new Error(
+        electronAPI?.zaloSendSticker
+          ? 'Zalo chưa kết nối — nhãn dán CHƯA được gửi.'
+          : 'Bản app này chưa hỗ trợ gửi nhãn dán — hãy khởi động lại ứng dụng'
+      );
+    }
+    await electronAPI.zaloSendSticker({
+      threadId: selectedConv.thread_id,
+      threadType: selectedConv.thread_type,
+      sticker: { id: sticker.id, cateId: sticker.cateId, type: sticker.type },
+      displayName: selectedConv.display_name,
+      phone: selectedConv.phone,
+    });
+    stickToBottomRef.current = true;
+    await loadMessages(selectedConv.thread_id, selectedConv, true);
   };
 
   const handleSendVoice = async (blob: Blob) => {
@@ -2565,8 +2607,36 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   >
                     <Paperclip className="w-4 h-4" />
                   </button>
+                  <button
+                    ref={expressionToggleRef}
+                    type="button"
+                    onClick={() => setExpressionOpen((v) => !v)}
+                    disabled={!!selectedConv.left_at}
+                    aria-pressed={expressionOpen}
+                    className={`p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-50 cursor-pointer shrink-0 ${
+                      expressionOpen
+                        ? 'text-blue-600 bg-blue-50 dark:bg-blue-950/40'
+                        : 'text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                    title="Biểu tượng cảm xúc và nhãn dán"
+                    aria-label="Biểu tượng cảm xúc và nhãn dán"
+                  >
+                    <SmileIcon className="w-4 h-4" />
+                  </button>
+                  {expressionOpen && (
+                    <ZaloExpressionPanel
+                      key={`expression-${selectedConv.thread_id}`}
+                      onClose={closeExpression}
+                      onPickEmoji={insertEmoji}
+                      onSendSticker={handleSendSticker}
+                      connected={isConnected}
+                      keywords={electronAPI?.zaloStickerKeywords}
+                      search={electronAPI?.zaloSearchStickers}
+                      toggleRef={expressionToggleRef}
+                    />
+                  )}
                   <ZaloVoiceRecorder
-                    key={selectedConv.thread_id}
+                    key={`voice-${selectedConv.thread_id}`}
                     disabled={sending || !isConnected || !!selectedConv.left_at}
                     onSend={handleSendVoice}
                     onError={(msg) => addToast(msg, 'error')}
