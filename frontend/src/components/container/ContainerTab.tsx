@@ -17,6 +17,7 @@ import {
   containerTrashApi, getSpItcCaptchaApi, SpItcCaptchaResponse,
 } from '../../services/api';
 import { tf } from '../../services/i18nFormat';
+import { ImportButton, ImportModal } from '../common/ImportModal';
 import { ExportModal } from '../common/ExportModal';
 import { CaptchaCountdown } from './CaptchaCountdown';
 import { recallSpItcCaptcha, rememberSpItcCaptcha } from './spItcCaptchaMemory';
@@ -135,6 +136,7 @@ export const ContainerTab: React.FC<ContainerTabProps> = ({ initialSearchQuery }
   const enqueueContainerImages = imageQueue.enqueue;
   const [watchlist, setWatchlist] = useState<ContainerWatchlist[]>([]);
   const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [exportScope, setExportScope] = useState<'all' | 'selected'>('all');
   const [exportRows, setExportRows] = useState<ContainerInfo[]>([]);
   const [isMoveOpen, setIsMoveOpen] = useState(false);
@@ -1071,6 +1073,9 @@ export const ContainerTab: React.FC<ContainerTabProps> = ({ initialSearchQuery }
             </button>
           </Tooltip>
 
+          <ImportButton onClick={() => setIsImportOpen(true)} disabled={!activeCollection}
+            label={t.excelImport.button} tooltip={t.excelImport.tooltip} />
+
           <Tooltip content="Xuất danh sách Container ra file Excel">
             <button
               data-tour="export"
@@ -1340,6 +1345,15 @@ export const ContainerTab: React.FC<ContainerTabProps> = ({ initialSearchQuery }
         isOpen={isWatchlistOpen}
         onClose={() => setIsWatchlistOpen(false)}
         onDataUpdated={() => loadData('refresh')}
+      />
+
+      <ImportModal
+        isOpen={isImportOpen}
+        onClose={() => setIsImportOpen(false)}
+        tab="container"
+        collectionId={activeCollection?.id}
+        collectionName={activeCollection?.name}
+        onImported={() => void loadData('refresh')}
       />
 
       <ExportModal

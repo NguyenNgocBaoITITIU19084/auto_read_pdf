@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle, ArchiveRestore, Lock, ArrowLeftRight, CheckCircle2, Copy, Eye, ListChecks, History, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Search,
   FileSpreadsheet, Info, KeyRound, Link2, Link2Off, LogOut, SlidersHorizontal, Trash2, Truck, Wrench, X,
+  Upload,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useToastActions } from '../../context/ToastContext';
@@ -19,6 +20,7 @@ import { useColumnSettings } from '../../hooks/useColumnSettings';
 import { ColumnConfigModal, type ColumnDef } from '../common/ColumnConfigModal';
 import { TRASH_KEEP_DAYS } from '../common/TrashModal';
 import { FleetTrashModal } from './FleetTrashModal';
+import { ImportModal } from '../common/ImportModal';
 import { ExportModal } from '../common/ExportModal';
 import type { ExportTab } from '../../types';
 import { useTableSort } from '../../hooks/useTableSort';
@@ -333,6 +335,7 @@ export const FleetTab: React.FC<Props> = ({ initialSearchQuery, screen = 'vehicl
 
   // ---- Excel export: every row that matches the search / filters / sort (not just this page), every column ----
   const [exportOpen, setExportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [exportRows, setExportRows] = useState<Record<string, string | number>[]>([]);
   const [exporting, setExporting] = useState(false);
   const exportTab: ExportTab = view === 'vehicles' ? (isTrucks ? 'fleet_truck' : 'fleet_vehicle')
@@ -1113,6 +1116,12 @@ export const FleetTab: React.FC<Props> = ({ initialSearchQuery, screen = 'vehicl
               className="inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-50">
               {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}<span className="hidden min-[1900px]:inline">{t.common.exportExcel}</span>
             </button>
+            {view !== 'history' && (
+              <button type="button" onClick={() => setImportOpen(true)} title={t.excelImport.tooltip} aria-label={t.excelImport.button}
+                className="inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30">
+                <Upload className="w-3.5 h-3.5" /><span className="hidden min-[1900px]:inline">{t.excelImport.button}</span>
+              </button>
+            )}
             <button type="button" onClick={() => setColumnsOpen(true)} title={f.columns.tooltip} aria-label={t.common.columnsConfig}
               className="inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800">
               <SlidersHorizontal className="w-3.5 h-3.5" /><span className="hidden min-[1900px]:inline">{t.common.columnsConfig}</span>
@@ -1192,6 +1201,9 @@ export const FleetTab: React.FC<Props> = ({ initialSearchQuery, screen = 'vehicl
       <DriverFormModal isOpen={driverForm.open} driver={driverForm.driver} vehicles={allVs}
         onClose={() => setDriverForm({ open: false, driver: null })} onSaved={reload} />
       <VehicleStatusModal vehicle={statusFor} vehicles={allVs} onClose={() => setStatusFor(null)} onSaved={reload} />
+      <ImportModal isOpen={importOpen} onClose={() => setImportOpen(false)}
+        tab={view === 'drivers' ? 'fleet_driver' : isTrucks ? 'fleet_truck' : 'fleet_vehicle'}
+        onImported={reload} />
       <ExportModal isOpen={exportOpen} onClose={() => setExportOpen(false)} data={exportRows} allColumns={exportColumns}
         tab={exportTab} filenamePrefix={exportPrefix} />
       <ColumnConfigModal isOpen={columnsOpen} onClose={() => setColumnsOpen(false)} columns={activeColumns.columns}

@@ -16,6 +16,7 @@ import {
   deleteBooking, clearBookings, deleteBookingsBatch, searchVesselsApi, updateBookingApi, getBookingTrashCount,
   getBookingStatuses, setBookingStatusApi
 } from '../../services/api';
+import { ImportButton, ImportModal } from '../common/ImportModal';
 import { ExportModal } from '../common/ExportModal';
 import { ColumnConfigModal, ColumnDef } from '../common/ColumnConfigModal';
 import { BookingDetailModal } from './BookingDetailModal';
@@ -333,6 +334,7 @@ export const BookingTab: React.FC<BookingTabProps> = ({
   // Modal states
   const [selectedBooking, setSelectedBooking] = useState<Booking | null>(null);
   const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [exportScope, setExportScope] = useState<'all' | 'selected'>('all');
   const [exportRows, setExportRows] = useState<Booking[]>([]);
   const [isColumnConfigOpen, setIsColumnConfigOpen] = useState(false);
@@ -1144,6 +1146,9 @@ export const BookingTab: React.FC<BookingTabProps> = ({
             </Tooltip>
           </div>
 
+          <ImportButton onClick={() => setIsImportOpen(true)} disabled={!activeCollection}
+            label={t.excelImport.button} tooltip={t.excelImport.tooltip} />
+
           <div data-tour="export">
             <Tooltip content="Xuất danh sách Booking ra file Excel">
               <button
@@ -1447,6 +1452,15 @@ export const BookingTab: React.FC<BookingTabProps> = ({
         booking={quickVesselBooking}
         onNavigateTab={onNavigateTab}
         onSaved={() => void pollNotifications()}
+      />
+
+      <ImportModal
+        isOpen={isImportOpen}
+        onClose={() => setIsImportOpen(false)}
+        tab="booking"
+        collectionId={activeCollection?.id}
+        collectionName={activeCollection?.name}
+        onImported={() => void loadData('refresh')}
       />
 
       <ExportModal

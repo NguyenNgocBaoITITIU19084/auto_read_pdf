@@ -17,6 +17,7 @@ import {
   vesselTrashApi,
 } from '../../services/api';
 import { tf } from '../../services/i18nFormat';
+import { ImportButton, ImportModal } from '../common/ImportModal';
 import { ExportModal } from '../common/ExportModal';
 import { ColumnConfigModal, ColumnDef } from '../common/ColumnConfigModal';
 import { BulkActionBar, BulkAction } from '../common/BulkActionBar';
@@ -83,6 +84,7 @@ export const VesselTab: React.FC<VesselTabProps> = ({ initialSearchQuery, onNavi
   const [isWatchlistOpen, setIsWatchlistOpen] = useState(false);
   const [watchlist, setWatchlist] = useState<VesselWatchlist[]>([]);
   const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [exportScope, setExportScope] = useState<'all' | 'selected'>('all');
   const [isMoveOpen, setIsMoveOpen] = useState(false);
   const [isTrashOpen, setIsTrashOpen] = useState(false);
@@ -683,6 +685,9 @@ export const VesselTab: React.FC<VesselTabProps> = ({ initialSearchQuery, onNavi
             </button>
           </Tooltip>
 
+          <ImportButton onClick={() => setIsImportOpen(true)} disabled={!activeCollection}
+            label={t.excelImport.button} tooltip={t.excelImport.tooltip} />
+
           <Tooltip content="Xuất danh sách Lịch tàu ra file Excel">
             <button
               data-tour="export"
@@ -889,6 +894,15 @@ export const VesselTab: React.FC<VesselTabProps> = ({ initialSearchQuery, onNavi
         isOpen={isWatchlistOpen}
         onClose={() => setIsWatchlistOpen(false)}
         onDataUpdated={() => loadData('refresh')}
+      />
+
+      <ImportModal
+        isOpen={isImportOpen}
+        onClose={() => setIsImportOpen(false)}
+        tab="vessel"
+        collectionId={activeCollection?.id}
+        collectionName={activeCollection?.name}
+        onImported={() => void loadData('refresh')}
       />
 
       <ExportModal

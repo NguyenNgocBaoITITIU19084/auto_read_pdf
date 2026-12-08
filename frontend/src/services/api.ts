@@ -1,6 +1,6 @@
 import axios from 'axios';
 import {
-  Collection, Booking, BookingLinks, BookingStatus, ExportColumn, ExportTab, ExportTemplate, VesselSchedule, VesselWatchlist, ContainerInfo, ContainerWatchlist, ColorRule,
+  Collection, Booking, BookingLinks, BookingStatus, ExportColumn, ExportTab, ExportTemplate, ImportTab, ImportMode, ImportPreview, ImportCommitResult, VesselSchedule, VesselWatchlist, ContainerInfo, ContainerWatchlist, ColorRule,
   AutoSyncStatus, AutoSyncMode, ImageExtractResult, ContainerImageResult, BulkEntity,
   VesselWatchlistBatchItem, ContainerWatchlistBatchItem, ResyncResult, RunSyncNowStatus,
   PageResult, ContainerPageResult, TableQuery, MobileSession, AppNotification, NotificationSettings,
@@ -537,6 +537,25 @@ export const exportExcelApi = async (data: any[], selectedColumns: string[]): Pr
 /** Rows keyed by column key; each column's header, colour and fill in order. */
 export const exportColumnsExcelApi = async (data: Record<string, unknown>[], columns: ExportColumn[], filename: string): Promise<Blob> =>
   (await apiClient.post('/export/excel', { data, columns, filename }, { responseType: 'blob', timeout: LONG_TIMEOUT })).data;
+
+/** Excel import: a blank template, a preview that writes nothing, then the commit of the previewed rows. */
+export const importExcelApi = {
+  template: async (tab: ImportTab): Promise<Blob> =>
+    (await apiClient.get(`/import/${tab}/template`, { responseType: 'blob' })).data,
+  preview: async (tab: ImportTab, file: File, mode: ImportMode, collectionId?: number | null, sheet?: string | null)
+    : Promise<ImportPreview> => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('mode', mode);
+    if (collectionId) form.append('collection_id', String(collectionId));
+    if (sheet) form.append('sheet', sheet);
+    return (await apiClient.post<ImportPreview>(`/import/${tab}/preview`, form, { timeout: LONG_TIMEOUT })).data;
+  },
+  commit: async (tab: ImportTab, rows: { row_no: number; data: Record<string, unknown> }[], mode: ImportMode,
+    collectionId?: number | null): Promise<ImportCommitResult> =>
+    (await apiClient.post<ImportCommitResult>(`/import/${tab}/commit`,
+      { rows, mode, collection_id: collectionId || null }, { timeout: LONG_TIMEOUT })).data,
+};
 
 type ExportTemplateInput = Pick<ExportTemplate, 'name' | 'filename' | 'columns'>;
 export const exportTemplatesApi = {

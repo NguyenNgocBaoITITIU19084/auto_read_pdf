@@ -1037,6 +1037,36 @@ export interface AutoImportRunResult {
 export type ExportTab = 'booking' | 'vessel' | 'container' | 'fleet_vehicle' | 'fleet_truck' | 'fleet_driver' | 'fleet_history' | 'fleet_trailer'
   | 'fleet_hitch';
 export type ExportFill = 'header' | 'column';
+
+// ---- Excel import (backend/app/services/excel_import.py) ----
+export type ImportTab = 'booking' | 'vessel' | 'container' | 'fleet_vehicle' | 'fleet_truck' | 'fleet_driver' | 'fleet_trailer';
+export type ImportMode = 'skip' | 'update' | 'overwrite';
+export type ImportRowStatus = 'new' | 'update' | 'skip' | 'error';
+export interface ImportPreviewRow {
+  row_no: number;
+  status: ImportRowStatus;
+  data: Record<string, string | number>;
+  errors: string[];
+  warnings: string[];
+  existing_id: number | null;
+}
+export interface ImportPreview {
+  tab: ImportTab;
+  sheets: string[];
+  sheet: string;
+  header_row: number;
+  columns: { header: string; key: string | null; status: 'matched' | 'ignored' | 'unknown' | 'duplicate' }[];
+  warnings: string[];
+  mode: ImportMode;
+  counts: Record<ImportRowStatus, number>;
+  rows: ImportPreviewRow[];
+}
+export interface ImportCommitResult {
+  created: number;
+  updated: number;
+  skipped: number;
+  errors: { row_no: number; message: string }[];
+}
 export type PaletteColor = 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'purple' | 'pink' | 'gray';
 /** A palette colour, or a custom one as '#RRGGBB' */
 export type ExportColor = PaletteColor | `#${string}`;
