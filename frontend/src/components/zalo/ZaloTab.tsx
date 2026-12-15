@@ -3,6 +3,7 @@ import { ZaloVoiceNote, ZaloVoiceRecorder } from './ZaloVoiceRecorder';
 import { ZaloExpressionPanel } from './ZaloExpressionPanel';
 import { ZaloDrawingModal } from './ZaloDrawingModal';
 import { ZaloFeatureMenu } from './ZaloFeatureMenu';
+import { ZaloHeaderMenu } from './ZaloHeaderMenu';
 import {
   ContactCardBlock,
   ContactPickerModal,
@@ -1986,9 +1987,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             <h2 className="text-sm font-bold text-slate-800 dark:text-slate-100">Quản lý Tin nhắn Zalo</h2>
           </div>
           {bridgeState.status === 'connected' ? (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              Đã kết nối: {bridgeState.displayName || bridgeState.uid}
+            <span
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium text-emerald-700 dark:text-emerald-300 max-w-[14rem]"
+              title={`Đã kết nối Zalo: ${bridgeState.displayName || bridgeState.uid}`}
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+              <span className="truncate">{bridgeState.displayName || bridgeState.uid}</span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
@@ -2006,7 +2010,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          {loggedIn && (<>
+          {loggedIn && (
           <button
             onClick={openAllPendingReviews}
             disabled={loadingReview}
@@ -2024,46 +2028,18 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             )}
             {(bookingSummary.in_progress > 0 || loadingReview) && <RefreshCw className="w-3 h-3 animate-spin" />}
           </button>
-          <button
-            onClick={() => setShowBookingSettings(true)}
-            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-            title="Cài đặt quét booking"
-          >
-            <Settings2 className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => {
-              setBatchSelectedIds(conversations.filter((c) => c.driver_id !== null).slice(0, 3).map((c) => c.thread_id));
-              setShowBatchModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
-            title="Gửi cùng một tin cho nhiều tài xế, lần lượt từng người"
-          >
-            <Users className="w-3.5 h-3.5" />
-            Gửi nhiều tài xế
-          </button>
-
-          {bridgeState.status === 'connected' && electronAPI?.zaloCreateGroup && (
-            <button
-              onClick={() => setCreateGroupOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
-            >
-              <Users className="w-3.5 h-3.5" />
-              {t.zaloGroup.create}
-            </button>
           )}
-
-          <button
-            onClick={() => setShowFindDriverModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            Tìm tài xế ({unlinkedDrivers.length})
-          </button>
-          </>)}
 
           {bridgeState.status === 'connected' ? (
             <>
+              <button
+                onClick={() => handleSyncMessages()}
+                disabled={syncingMessages}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingMessages ? 'animate-spin' : ''}`} />
+                {syncingMessages ? 'Đang đồng bộ tin...' : 'Đồng bộ tin nhắn'}
+              </button>
               <button
                 onClick={() => {
                   const next = !soundOn;
@@ -2080,29 +2056,6 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 }`}
               >
                 {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-              </button>
-              <button
-                onClick={handleSyncContacts}
-                disabled={syncingContacts}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncingContacts ? 'animate-spin' : ''}`} />
-                {syncingContacts ? 'Đang đồng bộ...' : 'Đồng bộ danh bạ'}
-              </button>
-              <button
-                onClick={() => handleSyncMessages()}
-                disabled={syncingMessages}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncingMessages ? 'animate-spin' : ''}`} />
-                {syncingMessages ? 'Đang đồng bộ tin...' : 'Đồng bộ tin nhắn'}
-              </button>
-              <button
-                onClick={handleLogout}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Đăng xuất
               </button>
             </>
           ) : (
@@ -2127,6 +2080,46 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             </button>
             </>
           )}
+          <ZaloHeaderMenu
+            items={[
+              ...(loggedIn
+                ? [
+                    {
+                      key: 'batch',
+                      label: 'Gửi nhiều tài xế',
+                      icon: <Users className="w-3.5 h-3.5" />,
+                      onPick: () => {
+                        setBatchSelectedIds(conversations.filter((c) => c.driver_id !== null).slice(0, 3).map((c) => c.thread_id));
+                        setShowBatchModal(true);
+                      },
+                    },
+                    ...(bridgeState.status === 'connected' && electronAPI?.zaloCreateGroup
+                      ? [{ key: 'group', label: t.zaloGroup.create, icon: <Users className="w-3.5 h-3.5" />, onPick: () => setCreateGroupOpen(true) }]
+                      : []),
+                    {
+                      key: 'find',
+                      label: `Tìm tài xế (${unlinkedDrivers.length})`,
+                      icon: <UserPlus className="w-3.5 h-3.5" />,
+                      onPick: () => setShowFindDriverModal(true),
+                    },
+                  ]
+                : []),
+              ...(bridgeState.status === 'connected' ? [{
+                key: 'contacts',
+                label: syncingContacts ? 'Đang đồng bộ danh bạ...' : 'Đồng bộ danh bạ',
+                icon: <RefreshCw className={`w-3.5 h-3.5 ${syncingContacts ? 'animate-spin' : ''}`} />,
+                onPick: handleSyncContacts,
+                disabled: syncingContacts,
+                dividerBefore: loggedIn,
+              }] : []),
+              ...(loggedIn
+                ? [{ key: 'scan', label: 'Cài đặt quét booking', icon: <Settings2 className="w-3.5 h-3.5" />, onPick: () => setShowBookingSettings(true), dividerBefore: bridgeState.status !== 'connected' }]
+                : []),
+              ...(bridgeState.status === 'connected'
+                ? [{ key: 'logout', label: 'Đăng xuất', icon: <LogOut className="w-3.5 h-3.5" />, onPick: handleLogout, danger: true, dividerBefore: true }]
+                : []),
+            ]}
+          />
         </div>
       </div>
 
