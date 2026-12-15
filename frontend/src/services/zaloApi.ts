@@ -2,6 +2,8 @@ import { apiClient } from './api';
 import type {
   ZaloBookingScan,
   ZaloConversation,
+  ZaloLabel,
+  ZaloLabelColor,
   ZaloMediaKind,
   ZaloMediaPage,
   ZaloMediaSender,
@@ -23,6 +25,8 @@ export interface ZaloConversationsResponse {
     unread_messages: number;
     hidden?: number;
     watching?: number;
+    /** Visible chats per label id. */
+    labels?: Record<string, number>;
   };
 }
 
@@ -31,8 +35,43 @@ export const getZaloSession = async () => {
   return res.data;
 };
 
-export const getZaloConversations = async (filter: ZaloFilter = 'all', q = ''): Promise<ZaloConversationsResponse> => {
-  const res = await apiClient.get<ZaloConversationsResponse>('/zalo/conversations', { params: { filter, q } });
+export const getZaloConversations = async (
+  filter: ZaloFilter = 'all',
+  q = '',
+  label: number | null = null
+): Promise<ZaloConversationsResponse> => {
+  const res = await apiClient.get<ZaloConversationsResponse>('/zalo/conversations', {
+    params: { filter, q, ...(label !== null ? { label } : {}) },
+  });
+  return res.data;
+};
+
+export const getZaloLabels = async (): Promise<ZaloLabel[]> => {
+  const res = await apiClient.get<ZaloLabel[]>('/zalo/labels');
+  return res.data;
+};
+
+export const createZaloLabel = async (name: string, color: ZaloLabelColor): Promise<ZaloLabel> => {
+  const res = await apiClient.post<ZaloLabel>('/zalo/labels', { name, color });
+  return res.data;
+};
+
+export const updateZaloLabel = async (
+  id: number,
+  payload: { name?: string; color?: ZaloLabelColor; sort?: number }
+): Promise<ZaloLabel> => {
+  const res = await apiClient.put<ZaloLabel>(`/zalo/labels/${id}`, payload);
+  return res.data;
+};
+
+export const deleteZaloLabel = async (id: number): Promise<void> => {
+  await apiClient.delete(`/zalo/labels/${id}`);
+};
+
+export const setZaloConversationLabels = async (threadId: string, labelIds: number[]): Promise<ZaloConversation> => {
+  const res = await apiClient.put<ZaloConversation>(`/zalo/conversations/${encodeURIComponent(threadId)}/labels`, {
+    label_ids: labelIds,
+  });
   return res.data;
 };
 

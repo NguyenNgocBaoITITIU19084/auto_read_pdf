@@ -40,6 +40,19 @@ DEFAULT_TEMPLATES = (
 )
 
 
+# Colours a label may take (the frontend maps each to its Tailwind shades).
+LABEL_COLORS = ("blue", "emerald", "amber", "rose", "violet", "sky", "orange", "teal", "pink", "slate")
+
+DEFAULT_LABELS = (
+    ("Khách hàng", "blue"),
+    ("Hãng tàu / Đại lý", "violet"),
+    ("Nhà xe ngoài", "orange"),
+    ("Nội bộ", "teal"),
+    ("Ưu tiên", "rose"),
+    ("Trả lời sau", "amber"),
+)
+
+
 def _conn():
     from backend.app.core.database import get_connection
     return get_connection()
@@ -237,6 +250,33 @@ def create_zalo_tables(conn: sqlite3.Connection) -> None:
             updated_at TEXT NOT NULL
         );
     """)
+
+    # Conversation labels ("Khách hàng", "Hãng tàu"...): the user's own list, shared by every account; which chat
+    # has which label belongs to the account. The presets go in only when the table is first made, so deleting
+    # them all does not bring them back.
+    labels_new = not _table_exists(conn, "zalo_labels")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS zalo_labels (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT 'slate',
+            sort INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT ''
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS zalo_conversation_labels (
+            account_uid TEXT NOT NULL DEFAULT '',
+            thread_id TEXT NOT NULL,
+            label_id INTEGER NOT NULL REFERENCES zalo_labels(id) ON DELETE CASCADE,
+            PRIMARY KEY (account_uid, thread_id, label_id)
+        );
+    """)
+    if labels_new:
+        now = _now()
+        for i, (name, color) in enumerate(DEFAULT_LABELS):
+            conn.execute("INSERT INTO zalo_labels (name, color, sort, created_at) VALUES (?, ?, ?, ?);",
+                         (name, color, i, now))
 
     existing_tpl = conn.execute("SELECT COUNT(*) FROM zalo_templates;").fetchone()[0]
     if existing_tpl == 0:
@@ -477,10 +517,12 @@ def get_conversation(thread_id: str) -> Optional[dict[str, Any]]:
         if not uid:
             return None
         rows = _rows(conn, _CONV_SELECT + " WHERE c.account_uid = ? AND c.thread_id = ?;", (uid, thread_id))
+        _attach_labels(conn, uid, rows)
         return rows[0] if rows else None
 
 
-def list_conversations(filter_by: str = "all", q: str = "", limit: int = 300) -> dict[str, Any]:
+def list_conversations(filter_by: str = "all", q: str = "", limit: int = 300,
+                       label_id: Optional[int] = None) -> dict[str, Any]:
     with _conn() as conn:
         uid = _active_uid(conn)
         all_rows = [] if not uid else _rows(
@@ -497,8 +539,13 @@ def list_conversations(filter_by: str = "all", q: str = "", limit: int = 300) ->
             """,
             (uid,),
         )
+        _attach_labels(conn, uid, all_rows)
         # Hidden chats leave every count and list except the "hidden" one, so they never raise the badge.
         visible = [r for r in all_rows if not r.get("hidden")]
+        label_counts: dict[int, int] = {}
+        for r in visible:
+            for lid in r["label_ids"]:
+                label_counts[lid] = label_counts.get(lid, 0) + 1
         counts = {
             "all": len(visible),
             "drivers": sum(1 for r in visible if r.get("driver_id") is not None),
@@ -507,6 +554,7 @@ def list_conversations(filter_by: str = "all", q: str = "", limit: int = 300) ->
             "unread_messages": sum(int(r.get("unread_count") or 0) for r in visible),
             "hidden": len(all_rows) - len(visible),
             "watching": sum(1 for r in visible if r.get("watch_booking")),
+            "labels": label_counts,
         }
 
         items = visible
@@ -520,6 +568,8 @@ def list_conversations(filter_by: str = "all", q: str = "", limit: int = 300) ->
             items = [r for r in items if (r.get("unread_count") or 0) > 0]
         elif filter_by == "pending":
             items = [r for r in items if r.get("needs_attention")]
+        if label_id is not None:
+            items = [r for r in items if label_id in r["label_ids"]]
 
         needle = str(q or "").strip().lower()
         if needle:
@@ -1543,6 +1593,96 @@ def list_unlinked_drivers() -> list[dict[str, Any]]:
             """,
             {"uid": uid},
         )
+
+
+def _attach_labels(conn: sqlite3.Connection, uid: str, rows: list[dict[str, Any]]) -> None:
+    """Give every conversation row its `label_ids` (in the labels' own order)."""
+    for r in rows:
+        r["label_ids"] = []
+    if not rows or not uid:
+        return
+    by_thread = {r["thread_id"]: r for r in rows}
+    for thread_id, label_id in conn.execute(
+        """
+        SELECT cl.thread_id, cl.label_id FROM zalo_conversation_labels cl
+        JOIN zalo_labels l ON l.id = cl.label_id
+        WHERE cl.account_uid = ?
+        ORDER BY l.sort, l.id;
+        """,
+        (uid,),
+    ):
+        row = by_thread.get(thread_id)
+        if row is not None:
+            row["label_ids"].append(label_id)
+
+
+def _clean_color(color: Optional[str]) -> str:
+    return color if color in LABEL_COLORS else "slate"
+
+
+def list_labels() -> list[dict[str, Any]]:
+    with _conn() as conn:
+        return _rows(conn, "SELECT id, name, color, sort FROM zalo_labels ORDER BY sort, id;")
+
+
+def get_label(label_id: int) -> Optional[dict[str, Any]]:
+    with _conn() as conn:
+        rows = _rows(conn, "SELECT id, name, color, sort FROM zalo_labels WHERE id = ?;", (label_id,))
+        return rows[0] if rows else None
+
+
+def create_label(name: str, color: str = "slate") -> dict[str, Any]:
+    with _conn() as conn:
+        sort = conn.execute("SELECT COALESCE(MAX(sort), -1) + 1 FROM zalo_labels;").fetchone()[0]
+        cur = conn.execute("INSERT INTO zalo_labels (name, color, sort, created_at) VALUES (?, ?, ?, ?);",
+                           (name.strip(), _clean_color(color), sort, _now()))
+        label_id = cur.lastrowid
+    return get_label(label_id)  # type: ignore[return-value]
+
+
+def update_label(label_id: int, *, name: Optional[str] = None, color: Optional[str] = None,
+                 sort: Optional[int] = None) -> Optional[dict[str, Any]]:
+    updates: list[str] = []
+    params: list[Any] = []
+    if name is not None:
+        updates.append("name = ?")
+        params.append(name.strip())
+    if color is not None:
+        updates.append("color = ?")
+        params.append(_clean_color(color))
+    if sort is not None:
+        updates.append("sort = ?")
+        params.append(sort)
+    with _conn() as conn:
+        if updates:
+            conn.execute(f"UPDATE zalo_labels SET {', '.join(updates)} WHERE id = ?;", (*params, label_id))
+    return get_label(label_id)
+
+
+def delete_label(label_id: int) -> bool:
+    with _conn() as conn:
+        # Foreign keys cascade too; done here as well so it holds on a connection without them.
+        conn.execute("DELETE FROM zalo_conversation_labels WHERE label_id = ?;", (label_id,))
+        return conn.execute("DELETE FROM zalo_labels WHERE id = ?;", (label_id,)).rowcount > 0
+
+
+def set_conversation_labels(thread_id: str, label_ids: list[int]) -> Optional[dict[str, Any]]:
+    """Replace the chat's labels with exactly `label_ids` (unknown ids are ignored). None = no such chat."""
+    with _conn() as conn:
+        uid = _active_uid(conn)
+        if not uid or not conn.execute(
+            "SELECT 1 FROM zalo_conversations WHERE account_uid = ? AND thread_id = ?;", (uid, thread_id)
+        ).fetchone():
+            return None
+        known = {row[0] for row in conn.execute("SELECT id FROM zalo_labels;")}
+        conn.execute("DELETE FROM zalo_conversation_labels WHERE account_uid = ? AND thread_id = ?;", (uid, thread_id))
+        for lid in dict.fromkeys(label_ids):
+            if lid in known:
+                conn.execute(
+                    "INSERT INTO zalo_conversation_labels (account_uid, thread_id, label_id) VALUES (?, ?, ?);",
+                    (uid, thread_id, lid),
+                )
+    return get_conversation(thread_id)
 
 
 def list_templates() -> list[dict[str, Any]]:

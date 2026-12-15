@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ZaloVoiceNote, ZaloVoiceRecorder } from './ZaloVoiceRecorder';
 import { ZaloExpressionPanel } from './ZaloExpressionPanel';
 import { ZaloDrawingModal } from './ZaloDrawingModal';
 import { ZaloFeatureMenu } from './ZaloFeatureMenu';
 import { ZaloHeaderMenu } from './ZaloHeaderMenu';
+import { LabelDot, LabelFilter, LabelManager, LabelPills } from './ZaloLabels';
 import {
   ContactCardBlock,
   ContactPickerModal,
@@ -34,6 +35,9 @@ import {
   Paperclip,
   Plus,
   Spline,
+  Tag,
+  Check,
+  Pencil,
   Contact as ContactIcon,
   MapPin,
   QrCode,
@@ -118,6 +122,11 @@ import {
   scanZaloHistory,
   scanZaloMessage,
   setZaloWatch,
+  getZaloLabels,
+  createZaloLabel,
+  updateZaloLabel,
+  deleteZaloLabel,
+  setZaloConversationLabels,
   ZaloFilter,
   ZaloHistoryCounts,
   ZaloImageScanMode,
@@ -125,6 +134,8 @@ import {
 } from '../../services/zaloApi';
 import type {
   BookingTask,
+  ZaloLabel,
+  ZaloLabelColor,
   ImageExtractEngine,
   ZaloBookingScan,
   ZaloBridgeState,
@@ -450,6 +461,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   });
   const [historyPrompt, setHistoryPrompt] = useState<{ conv: ZaloConversation; counts: ZaloHistoryCounts } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; conv: ZaloConversation } | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
+  const [ctxPos, setCtxPos] = useState<{ left: number; top: number } | null>(null);
+  const [ctxLabelsOpen, setCtxLabelsOpen] = useState(false);
+  const [labels, setLabels] = useState<ZaloLabel[]>([]);
+  const [labelFilter, setLabelFilter] = useState<number | null>(null);
+  const [labelCounts, setLabelCounts] = useState<Record<string, number>>({});
+  const [showLabelManager, setShowLabelManager] = useState(false);
   // Right-click menu of a message, the message being replied to / forwarded, and where our last message stands.
   const [msgMenu, setMsgMenu] = useState<{ x: number; y: number; m: ZaloMessage } | null>(null);
   const [replyTo, setReplyTo] = useState<ZaloMessage | null>(null);
@@ -516,14 +534,16 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
 
   const loadConversations = useCallback(async () => {
     try {
-      const res = await getZaloConversations(filter, search);
+      const res = await getZaloConversations(filter, search, labelFilter);
       setConversations(res.items);
-      setCounts({ ...res.counts, hidden: res.counts.hidden || 0, watching: res.counts.watching || 0 });
+      const { labels: perLabel, ...rest } = res.counts;
+      setCounts({ ...rest, hidden: rest.hidden || 0, watching: rest.watching || 0 });
+      setLabelCounts(perLabel || {});
       onUnreadCountChange?.(res.counts.unread_messages);
     } catch {
       // ignore transient fetch errors
     }
-  }, [filter, search, onUnreadCountChange]);
+  }, [filter, search, labelFilter, onUnreadCountChange]);
 
   // `silent` refreshes an already open chat (new message arrived) without the loading placeholder.
   const loadMessages = useCallback(
@@ -1374,6 +1394,70 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     if (conv.thread_id === selectedThreadIdRef.current) setSelectedConvSnapshot(conv);
   };
 
+  const loadLabels = useCallback(async () => {
+    try {
+      setLabels(await getZaloLabels());
+    } catch {
+      // backend busy; the list stays as it was
+    }
+  }, []);
+
+  useEffect(() => {
+    if (loggedIn) void loadLabels();
+  }, [loggedIn, loadLabels]);
+
+  // A label filter pointing at a deleted label falls back to every label.
+  useEffect(() => {
+    if (labelFilter !== null && labels.length && !labels.some((l) => l.id === labelFilter)) setLabelFilter(null);
+  }, [labels, labelFilter]);
+
+  const handleToggleLabel = async (target: ZaloConversation, labelId: number) => {
+    const current = target.label_ids || [];
+    const next = current.includes(labelId) ? current.filter((id) => id !== labelId) : [...current, labelId];
+    try {
+      const conv = await setZaloConversationLabels(target.thread_id, next);
+      afterConvPatch(conv);
+      // The open menu keeps showing this chat: give it the new labels so the ticks follow.
+      setCtxMenu((m) => (m && m.conv.thread_id === conv.thread_id ? { ...m, conv } : m));
+      await loadConversations();
+    } catch {
+      addToast('Không gắn được nhãn', 'error');
+    }
+  };
+
+  const handleCreateLabel = async (name: string, color: ZaloLabelColor) => {
+    try {
+      await createZaloLabel(name, color);
+      await loadLabels();
+    } catch {
+      addToast('Không tạo được nhãn', 'error');
+    }
+  };
+
+  const handleUpdateLabel = async (id: number, payload: { name?: string; color?: ZaloLabelColor }) => {
+    try {
+      await updateZaloLabel(id, payload);
+      await loadLabels();
+    } catch {
+      addToast('Không sửa được nhãn', 'error');
+    }
+  };
+
+  const handleDeleteLabel = async (label: ZaloLabel) => {
+    const n = labelCounts[String(label.id)] || 0;
+    const msg = n > 0
+      ? `Xoá nhãn "${label.name}"? ${n} hội thoại đang gắn nhãn này sẽ bị gỡ nhãn (tin nhắn không bị ảnh hưởng).`
+      : `Xoá nhãn "${label.name}"?`;
+    if (!window.confirm(msg)) return;
+    try {
+      await deleteZaloLabel(label.id);
+      await loadLabels();
+      await loadConversations();
+    } catch {
+      addToast('Không xoá được nhãn', 'error');
+    }
+  };
+
   const openLinkModal = async (conv: ZaloConversation) => {
     setLinkSearch('');
     setLinkTarget(conv);
@@ -1894,19 +1978,38 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     if (!ctxMenu) return;
     const close = () => setCtxMenu(null);
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    // Scrolling the label list inside the menu keeps it open; scrolling anything else closes it.
+    const onScroll = (e: Event) => {
+      if (!ctxMenuRef.current?.contains(e.target as Node)) close();
+    };
     window.addEventListener('click', close);
     window.addEventListener('blur', close);
     window.addEventListener('resize', close);
     window.addEventListener('keydown', onKey);
-    document.addEventListener('scroll', close, true);
+    document.addEventListener('scroll', onScroll, true);
     return () => {
       window.removeEventListener('click', close);
       window.removeEventListener('blur', close);
       window.removeEventListener('resize', close);
       window.removeEventListener('keydown', onKey);
-      document.removeEventListener('scroll', close, true);
+      document.removeEventListener('scroll', onScroll, true);
     };
   }, [ctxMenu]);
+
+  // A new right-click: close the label flyout and measure the menu so it never runs off the window.
+  const ctxKey = ctxMenu ? `${ctxMenu.x},${ctxMenu.y},${ctxMenu.conv.thread_id}` : '';
+  useEffect(() => {
+    setCtxLabelsOpen(false);
+    setCtxPos(null);
+  }, [ctxKey]);
+  useLayoutEffect(() => {
+    if (!ctxMenu || ctxPos || !ctxMenuRef.current) return;
+    const { offsetWidth: w, offsetHeight: h } = ctxMenuRef.current;
+    setCtxPos({
+      left: Math.max(4, Math.min(ctxMenu.x, window.innerWidth - w - 8)),
+      top: Math.max(4, Math.min(ctxMenu.y, window.innerHeight - h - 8)),
+    });
+  }, [ctxMenu, ctxPos]);
 
   const handleFindDriverZalo = async (d: ZaloUnlinkedDriver) => {
     if (!electronAPI?.zaloFindUser || bridgeState.status !== 'connected') {
@@ -2222,6 +2325,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   </button>
                 );
               })}
+              <LabelFilter
+                labels={labels}
+                counts={labelCounts}
+                value={labelFilter}
+                onChange={setLabelFilter}
+                onManage={() => setShowLabelManager(true)}
+              />
             </div>
             {filter === 'hidden' ? (
               <button
@@ -2334,6 +2444,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                             Chờ xử lý
                           </span>
                         ) : null}
+                        <LabelPills ids={conv.label_ids} labels={labels} />
                       </div>
                       <p
                         className={`text-[11px] truncate mt-1 ${
@@ -3225,6 +3336,16 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       <ImageBookingModal isOpen={reviewOpen} onClose={closeReview} focusItemId={reviewFocusId} />
 
       {/* Booking scan settings */}
+      {showLabelManager && (
+        <LabelManager
+          labels={labels}
+          counts={labelCounts}
+          onCreate={handleCreateLabel}
+          onUpdate={handleUpdateLabel}
+          onDelete={handleDeleteLabel}
+          onClose={() => setShowLabelManager(false)}
+        />
+      )}
       {showBookingSettings && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setShowBookingSettings(false)}>
           <div
@@ -3366,8 +3487,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       )}
       {ctxMenu && (
         <div
+          ref={ctxMenuRef}
           className="fixed z-[70] w-56 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl text-xs"
-          style={{ left: Math.min(ctxMenu.x, window.innerWidth - 232), top: Math.min(ctxMenu.y, window.innerHeight - 230) }}
+          style={ctxPos ?? { left: ctxMenu.x, top: ctxMenu.y, visibility: 'hidden' }}
           onClick={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
           role="menu"
@@ -3421,6 +3543,56 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 <button className={item} onClick={run(() => handleToggleWatch(c))}>
                   <ClipboardList className="w-3.5 h-3.5" /> {c.watch_booking ? 'Tắt theo dõi booking' : 'Theo dõi booking'}
                 </button>
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                <div
+                  className="relative"
+                  onMouseEnter={() => setCtxLabelsOpen(true)}
+                  onMouseLeave={() => setCtxLabelsOpen(false)}
+                >
+                  <button
+                    className={`${item} ${ctxLabelsOpen ? 'bg-slate-100 dark:bg-slate-800' : ''}`}
+                    onClick={() => setCtxLabelsOpen((v) => !v)}
+                    aria-haspopup="menu"
+                    aria-expanded={ctxLabelsOpen}
+                  >
+                    <Tag className="w-3.5 h-3.5" />
+                    <span className="flex-1">Gắn nhãn</span>
+                    {(c.label_ids?.length || 0) > 0 && <span className="text-[10px] text-slate-400">{c.label_ids!.length}</span>}
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                  </button>
+                  {ctxLabelsOpen && (
+                    <div
+                      role="menu"
+                      className={`absolute top-0 w-52 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl ${
+                        (ctxPos?.left ?? ctxMenu.x) + 224 + 208 > window.innerWidth ? 'right-full' : 'left-full'
+                      }`}
+                    >
+                      <div className="max-h-64 overflow-y-auto">
+                        {labels.map((l) => {
+                          const on = (c.label_ids || []).includes(l.id);
+                          return (
+                            <button
+                              key={l.id}
+                              role="menuitemcheckbox"
+                              aria-checked={on}
+                              className={item}
+                              onClick={() => void handleToggleLabel(c, l.id)}
+                            >
+                              <span className="w-3.5 shrink-0">{on && <Check className="w-3.5 h-3.5 text-blue-600" />}</span>
+                              <LabelDot color={l.color} />
+                              <span className="flex-1 truncate">{l.name}</span>
+                            </button>
+                          );
+                        })}
+                        {labels.length === 0 && <p className="px-3 py-1.5 text-[11px] text-slate-400">Chưa có nhãn nào.</p>}
+                      </div>
+                      <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                      <button className={item} onClick={run(() => setShowLabelManager(true))}>
+                        <Pencil className="w-3.5 h-3.5" /> Quản lý nhãn...
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                 <button className={item} onClick={run(() => handleToggleHidden(c))}>
                   {c.hidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}

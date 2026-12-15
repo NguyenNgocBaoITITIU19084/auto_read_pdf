@@ -656,10 +656,22 @@ export interface ZaloConversation {
   watch_booking?: number;
   /** When we left / were removed from this group ('' = still in it). */
   left_at?: string;
+  /** The user's labels on this chat (ids from GET /zalo/labels), in the labels' order. */
+  label_ids?: number[];
   last_message_preview: string;
   last_message_at: string;
   last_direction: string;
   updated_at: string;
+}
+
+export type ZaloLabelColor = 'blue' | 'emerald' | 'amber' | 'rose' | 'violet' | 'sky' | 'orange' | 'teal' | 'pink' | 'slate';
+
+/** A conversation label the user made ("Khách hàng", "Hãng tàu"...). */
+export interface ZaloLabel {
+  id: number;
+  name: string;
+  color: ZaloLabelColor;
+  sort: number;
 }
 
 export type ZaloArchiveStatus = 'pending' | 'saved' | 'failed' | 'expired' | 'skipped';

@@ -96,6 +96,21 @@ class OutgoingMessageIn(BaseModel):
     card_json: str = ""
 
 
+class LabelIn(BaseModel):
+    name: str
+    color: str = "slate"
+
+
+class LabelPatchIn(BaseModel):
+    name: Optional[str] = None
+    color: Optional[str] = None
+    sort: Optional[int] = None
+
+
+class ConversationLabelsIn(BaseModel):
+    label_ids: list[int]
+
+
 class TemplateIn(BaseModel):
     name: str
     shortcut: str = ""
@@ -131,8 +146,9 @@ def list_conversations(
     filter: str = Query("all", pattern="^(all|drivers|unread|pending|hidden|watching)$"),
     q: str = Query(""),
     limit: int = Query(300, ge=1, le=500),
+    label: Optional[int] = Query(None),
 ):
-    return zalo_core.list_conversations(filter_by=filter, q=q, limit=limit)
+    return zalo_core.list_conversations(filter_by=filter, q=q, limit=limit, label_id=label)
 
 
 @router.post("/conversations")
@@ -353,6 +369,43 @@ def list_link_candidates():
 @router.get("/drivers/unlinked")
 def list_unlinked_drivers():
     return zalo_core.list_unlinked_drivers()
+
+
+@router.get("/labels")
+def list_labels():
+    return zalo_core.list_labels()
+
+
+@router.post("/labels")
+def create_label(body: LabelIn):
+    if not body.name.strip():
+        raise HTTPException(status_code=400, detail="Tên nhãn không được để trống")
+    return zalo_core.create_label(body.name, body.color)
+
+
+@router.put("/labels/{label_id}")
+def update_label(label_id: int, body: LabelPatchIn):
+    if body.name is not None and not body.name.strip():
+        raise HTTPException(status_code=400, detail="Tên nhãn không được để trống")
+    label = zalo_core.update_label(label_id, **body.model_dump())
+    if not label:
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhãn")
+    return label
+
+
+@router.delete("/labels/{label_id}")
+def delete_label(label_id: int):
+    if not zalo_core.delete_label(label_id):
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhãn")
+    return {"ok": True}
+
+
+@router.put("/conversations/{thread_id}/labels")
+def set_conversation_labels(thread_id: str, body: ConversationLabelsIn):
+    conv = zalo_core.set_conversation_labels(thread_id, body.label_ids)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hội thoại")
+    return conv
 
 
 @router.get("/templates")
