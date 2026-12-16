@@ -6,6 +6,7 @@ import re
 from typing import Any, Optional
 
 from backend.app.core import database as db
+from backend.app.core import zalo as zalo_core
 
 KINDS = ("image", "file", "link")
 MAX_LIMIT = 200
@@ -111,6 +112,7 @@ def list_media(thread_id: str, kind: str, sender_id: Optional[str] = None, q: st
             """,
             (*args, lim),
         )
+        zalo_core._attach_senders(conn, rows)  # phone-synced messages carry no name: look it up like the chat does
     items = [item for row in rows for item in _items(row, kind)]
     return {"items": items, "next_before_id": rows[-1]["id"] if len(rows) == lim else None}
 
@@ -134,4 +136,10 @@ def list_senders(thread_id: str) -> list[dict[str, Any]]:
             """,
             (uid, thread_id, *params),
         )
-    return [{**r, "is_me": bool(r["is_me"])} for r in rows]
+        # Phone-synced messages carry no sender name: look it up the way the chat itself does.
+        named = [{**r, "direction": "out" if r["is_me"] else "in"} for r in rows]
+        zalo_core._attach_senders(conn, named)
+    return [
+        {"sender_id": r["sender_id"], "sender_name": r["sender_name"], "is_me": bool(r["is_me"]), "count": r["count"]}
+        for r in named
+    ]

@@ -304,14 +304,6 @@ export const ZaloMediaPanel: React.FC<Props> = ({ conv, onClose, onOpenPhoto }) 
           </button>
         </div>
       </div>
-      <button
-        type="button"
-        onClick={() => setLookupOpen(true)}
-        className="mx-3 mt-2 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-      >
-        <Search className="w-3.5 h-3.5" />
-        Tìm tin: văn bản, tin thoại, nhãn dán, danh thiếp...
-      </button>
       {lookupOpen && (
         <ZaloMessageSearch
           open
