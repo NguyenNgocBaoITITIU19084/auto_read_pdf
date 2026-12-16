@@ -178,6 +178,14 @@ def mark_read(thread_id: str):
     return conv
 
 
+@router.post("/conversations/{thread_id}/unread")
+def mark_unread(thread_id: str):
+    conv = zalo_core.mark_conversation_unread(thread_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hội thoại")
+    return conv
+
+
 @router.patch("/conversations/{thread_id}")
 def patch_conversation(thread_id: str, body: ConversationPatchIn):
     try:

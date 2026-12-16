@@ -85,6 +85,11 @@ export const markZaloConversationRead = async (threadId: string): Promise<ZaloCo
   return res.data;
 };
 
+export const markZaloConversationUnread = async (threadId: string): Promise<ZaloConversation> => {
+  const res = await apiClient.post<ZaloConversation>(`/zalo/conversations/${encodeURIComponent(threadId)}/unread`);
+  return res.data;
+};
+
 export const patchZaloConversation = async (
   threadId: string,
   payload: {

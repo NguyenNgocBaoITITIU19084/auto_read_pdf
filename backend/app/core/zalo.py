@@ -714,6 +714,16 @@ def mark_conversation_read(thread_id: str) -> Optional[dict[str, Any]]:
     return get_conversation(thread_id)
 
 
+def mark_conversation_unread(thread_id: str) -> Optional[dict[str, Any]]:
+    """Flag a read chat as unread again (count 1, like Zalo's own "mark unread"); a chat already unread keeps its count."""
+    with _conn() as conn:
+        conn.execute(
+            "UPDATE zalo_conversations SET unread_count = 1 WHERE account_uid = ? AND thread_id = ? AND unread_count = 0;",
+            (_active_uid(conn), thread_id),
+        )
+    return get_conversation(thread_id)
+
+
 def update_conversation(
     thread_id: str,
     *,

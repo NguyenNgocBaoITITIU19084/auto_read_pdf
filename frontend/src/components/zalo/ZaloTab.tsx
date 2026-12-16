@@ -117,6 +117,7 @@ import {
   getZaloTemplates,
   getZaloUnlinkedDrivers,
   markZaloConversationRead,
+  markZaloConversationUnread,
   patchZaloConversation,
   saveZaloBookingSettings,
   scanZaloHistory,
@@ -641,6 +642,32 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   };
 
   // Latest loaders for the long-lived Electron event subscriptions below.
+  // Rows whose chat just received a message flash for a moment. The first load only records where things stand.
+  const lastSeenAtRef = useRef<Record<string, string> | null>(null);
+  const [freshThreadIds, setFreshThreadIds] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    const prev = lastSeenAtRef.current;
+    const next: Record<string, string> = { ...(prev || {}) };
+    const fresh: string[] = [];
+    for (const c of conversations) {
+      const before = prev?.[c.thread_id];
+      if (before !== undefined && c.last_message_at && c.last_message_at !== before && c.last_direction === 'in') {
+        fresh.push(c.thread_id);
+      }
+      next[c.thread_id] = c.last_message_at || '';
+    }
+    lastSeenAtRef.current = next;
+    if (fresh.length === 0) return;
+    setFreshThreadIds((s) => new Set([...s, ...fresh]));
+    window.setTimeout(() => {
+      setFreshThreadIds((s) => {
+        const left = new Set(s);
+        fresh.forEach((id) => left.delete(id));
+        return left;
+      });
+    }, 2300);
+  }, [conversations]);
+
   const loadConversationsRef = useRef(loadConversations);
   loadConversationsRef.current = loadConversations;
   const loadMessagesRef = useRef(loadMessages);
@@ -1536,6 +1563,17 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     }
   };
 
+  const handleMarkUnread = async (target: ZaloConversation) => {
+    // Close it first if open: an open chat reads whatever is in it.
+    if (target.thread_id === selectedThreadIdRef.current) setSelectedThreadId('');
+    try {
+      await markZaloConversationUnread(target.thread_id);
+      await loadConversations();
+    } catch {
+      addToast('Không đánh dấu chưa đọc được', 'error');
+    }
+  };
+
   // ---- Booking watch ------------------------------------------------------------------------------
   useEffect(() => {
     getZaloBookingSettings().then(setBookingSettings).catch(() => {});
@@ -2368,6 +2406,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 // Unread rows read like Zalo's: bold name + preview, blue time, count pill, tinted row.
                 const isUnread = conv.unread_count > 0;
                 const inWindow = windowThreadIds.has(conv.thread_id);
+                const isFresh = freshThreadIds.has(conv.thread_id) && !isSelected;
                 return (
                   <button
                     key={conv.thread_id}
@@ -2388,7 +2427,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         : isUnread
                         ? 'bg-sky-50/70 dark:bg-sky-950/20 hover:bg-sky-100/70 dark:hover:bg-sky-950/40 border-l-2 border-sky-500'
                         : 'hover:bg-slate-50 dark:hover:bg-slate-800/40 border-l-2 border-transparent'
-                    }`}
+                    } ${isFresh ? 'animate-conv-flash' : ''}`}
                   >
                     <div className="w-9 h-9 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0 overflow-hidden">
                       {conv.avatar ? (
@@ -2413,7 +2452,11 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                             </span>
                           )}
                           {isUnread && (
-                            <span className="min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full text-[10px] font-bold bg-rose-500 text-white">
+                            <span
+                              className={`min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full text-[10px] font-bold bg-rose-500 text-white ${
+                                isFresh ? 'animate-badge-pop' : ''
+                              }`}
+                            >
                               {conv.unread_count > 99 ? '99+' : conv.unread_count}
                             </span>
                           )}
@@ -3561,9 +3604,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       <Link2 className="w-3.5 h-3.5" /> Gắn với tài xế
                     </button>
                   ))}
-                {c.unread_count > 0 && (
+                {c.unread_count > 0 ? (
                   <button className={item} onClick={run(() => handleMarkRead(c))}>
                     <CheckCircle2 className="w-3.5 h-3.5" /> Đánh dấu đã đọc
+                  </button>
+                ) : (
+                  <button className={item} onClick={run(() => handleMarkUnread(c))}>
+                    <MessageCircle className="w-3.5 h-3.5" /> Đánh dấu chưa đọc
                   </button>
                 )}
                 <button className={item} onClick={run(() => handleToggleAttention(c))}>

@@ -70,6 +70,15 @@ def test_zalo_incoming_auto_matches_driver_and_deduplicates(client):
     assert read_res.status_code == 200
     assert read_res.json()["unread_count"] == 0
 
+    # Mark unread again: back to 1, counted in the unread filter; a second call leaves it at 1
+    unread_res = client.post("/api/v1/zalo/conversations/uid_driver_a/unread")
+    assert unread_res.status_code == 200
+    assert unread_res.json()["unread_count"] == 1
+    assert client.post("/api/v1/zalo/conversations/uid_driver_a/unread").json()["unread_count"] == 1
+    assert client.get("/api/v1/zalo/conversations?filter=unread").json()["counts"]["unread"] == 1
+    assert client.post("/api/v1/zalo/conversations/no_such_thread/unread").status_code == 404
+    client.post("/api/v1/zalo/conversations/uid_driver_a/read")
+
     patch_res = client.patch("/api/v1/zalo/conversations/uid_driver_a", json={"needs_attention": False})
     assert patch_res.status_code == 200
     assert patch_res.json()["needs_attention"] == 0

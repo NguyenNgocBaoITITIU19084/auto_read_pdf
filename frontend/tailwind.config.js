@@ -18,9 +18,20 @@ export default {
           '25%': { transform: 'rotate(6deg)' },
           '30%': { transform: 'rotate(-3deg)' },
         },
+        // A chat row that just got a new message glows twice, its unread count pops
+        'conv-flash': {
+          '0%': { boxShadow: 'inset 0 0 0 9999px rgba(14, 165, 233, 0.28)' },
+          '100%': { boxShadow: 'inset 0 0 0 9999px rgba(14, 165, 233, 0)' },
+        },
+        'badge-pop': {
+          '0%, 100%': { transform: 'scale(1)' },
+          '40%': { transform: 'scale(1.4)' },
+        },
       },
       animation: {
         'bell-ring': 'bell-ring 2.5s ease-in-out infinite',
+        'conv-flash': 'conv-flash 1.1s ease-out 2',
+        'badge-pop': 'badge-pop 0.45s ease-out 2',
       },
       colors: {
         primary: {
