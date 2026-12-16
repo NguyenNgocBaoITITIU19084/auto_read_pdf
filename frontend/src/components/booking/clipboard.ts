@@ -171,3 +171,41 @@ export async function readClipboardImageFile(): Promise<File | null> {
   }
   return null;
 }
+
+/**
+ * Puts the image at `url` on the system clipboard. Electron fetches it in the main process (no CORS, PNG/JPEG);
+ * otherwise, or for other formats, the page fetches it and re-encodes it as PNG for the Clipboard API.
+ * Returns false instead of throwing.
+ */
+export async function copyImageToClipboard(url: string): Promise<boolean> {
+  const bridge = window.electronAPI?.copyImageToClipboard;
+  if (typeof bridge === 'function') {
+    try {
+      if (await bridge(url)) return true;
+    } catch (e) {
+      console.warn('electronAPI.copyImageToClipboard failed, trying navigator.clipboard', e);
+    }
+  }
+  try {
+    const clip = navigator.clipboard as Clipboard | undefined;
+    if (!clip || typeof clip.write !== 'function' || typeof ClipboardItem === 'undefined') return false;
+    const res = await fetch(url, { referrerPolicy: 'no-referrer' });
+    if (!res.ok) return false;
+    let blob = await res.blob();
+    if (blob.type !== 'image/png') {
+      const bmp = await createImageBitmap(blob);
+      const canvas = document.createElement('canvas');
+      canvas.width = bmp.width;
+      canvas.height = bmp.height;
+      canvas.getContext('2d')?.drawImage(bmp, 0, 0);
+      const png = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, 'image/png'));
+      if (!png) return false;
+      blob = png;
+    }
+    await clip.write([new ClipboardItem({ 'image/png': blob })]);
+    return true;
+  } catch (e) {
+    console.warn('copyImageToClipboard failed', e);
+    return false;
+  }
+}

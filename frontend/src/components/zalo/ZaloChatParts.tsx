@@ -1,7 +1,7 @@
 // Pieces of the Zalo chat: call bubble, quote, mentions, recalled tag, read receipt, the message menu,
 // the reply bar, the forward dialog and the @mention picker.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, CornerUpLeft, Forward, Fuel, Phone, PhoneMissed, RotateCcw, ScanLine, Search, Users, Video, X } from 'lucide-react';
+import { Copy, CornerUpLeft, Forward, Fuel, Image as ImageIcon, Phone, PhoneMissed, RotateCcw, ScanLine, Search, Users, Video, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { ZaloConversation, ZaloGroupMember, ZaloMessage, ZaloReceiptSummary } from '../../types';
 import { zaloMessageMediaUrl } from '../../services/zaloApi';
@@ -211,7 +211,7 @@ export const ReceiptLine: React.FC<{
 
 const SEEN_FACES = 5;
 
-export type MessageAction = 'reply' | 'copy' | 'forward' | 'recall' | 'scan' | 'fuel' | { react: string };
+export type MessageAction = 'reply' | 'copy' | 'copyImage' | 'forward' | 'recall' | 'scan' | 'fuel' | { react: string };
 
 /** Right-click menu of one message. */
 export const MessageMenu: React.FC<{
@@ -223,9 +223,11 @@ export const MessageMenu: React.FC<{
   canScan?: boolean;
   /** A text or photo that can be read into the fuel log (works in any chat, watched or not). */
   canFuel?: boolean;
+  /** A photo to put on the clipboard (works offline and on recalled photos). */
+  canCopyImage?: boolean;
   onAction: (action: MessageAction) => void;
   onClose: () => void;
-}> = ({ m, x, y, connected, canScan = false, canFuel = false, onAction, onClose }) => {
+}> = ({ m, x, y, connected, canScan = false, canFuel = false, canCopyImage = false, onAction, onClose }) => {
   const { t } = useApp();
   const ref = useRef<HTMLDivElement | null>(null);
   const state = menuState(m, connected);
@@ -294,6 +296,20 @@ export const MessageMenu: React.FC<{
       </div>
       {item('reply', CornerUpLeft)}
       {item('copy', Copy)}
+      {canCopyImage && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onAction('copyImage');
+            onClose();
+          }}
+          className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          <ImageIcon className="w-3.5 h-3.5" />
+          {t.zaloChat.menu.copyImage}
+        </button>
+      )}
       {canScan && (
         <button
           type="button"

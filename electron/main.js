@@ -7,7 +7,9 @@ const {
   clipboard,
   dialog,
   ipcMain,
+  nativeImage,
   nativeTheme,
+  net,
   powerMonitor,
   shell,
   systemPreferences,
@@ -499,6 +501,23 @@ function registerIpc() {
       defaultPath: typeof defaultPath === 'string' && defaultPath ? defaultPath : undefined,
     });
     return result.canceled || !result.filePaths.length ? null : result.filePaths[0];
+  });
+
+  // A chat photo onto the clipboard, fetched here so Zalo's CDN needs no CORS. PNG/JPEG only (nativeImage).
+  ipcMain.handle('copy-image-to-clipboard', async (event, url) => {
+    if (!isFromMainWindow(event)) return false;
+    const target = String(url || '');
+    if (!isHttpUrl(target)) return false;
+    try {
+      const res = await net.fetch(target);
+      if (!res.ok) return false;
+      const img = nativeImage.createFromBuffer(Buffer.from(await res.arrayBuffer()));
+      if (img.isEmpty()) return false;
+      clipboard.writeImage(img);
+      return true;
+    } catch {
+      return false;
+    }
   });
 
   ipcMain.handle('read-clipboard-image', (event) => {

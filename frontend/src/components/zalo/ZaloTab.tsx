@@ -102,6 +102,7 @@ import {
   shortcutMatches,
   taskPlaceholderValues,
 } from './zaloTemplates';
+import { copyImageToClipboard } from '../booking/clipboard';
 import {
   dismissZaloScan,
   getZaloBookingFile,
@@ -1345,6 +1346,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       } catch (e) {
         failToast(e);
       }
+    } else if (action === 'copyImage') {
+      const ok = await copyImageToClipboard(new URL(zaloMessageMediaUrl(m), window.location.href).href);
+      addToast(ok ? zc.menu.imageCopied : zc.menu.imageCopyFailed, ok ? 'success' : 'error');
     } else if (action === 'reply') {
       setReplyTo(m);
       composerRef.current?.focus();
@@ -1735,6 +1739,11 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     }
   };
 
+  /** Scans the photos one after another (the backend reads one file at a time anyway). */
+  const scanPhotos = async (list: ZaloMessage[]) => {
+    for (const m of list) await handleScanMessage(m);
+  };
+
   const reviewCollection = () => {
     const colId = bookingSettings.collection_id ?? activeCollection?.id ?? null;
     return collections.find((c) => c.id === colId) || null;
@@ -1931,6 +1940,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     const n = group.length;
     const cols = n === 2 || n === 4 ? 2 : 3;
     const tile = n === 2 ? 160 : n === 4 ? 140 : 116;
+    // Photos set aside for a manual scan share one button instead of one line each.
+    const waiting = group.filter((m) => m.booking_scan?.status === 'manual');
     return (
       <div key={`g${first.id}`} className={`group flex ${isOut ? 'justify-end' : 'justify-start'}`}>
         {renderSenderAvatar(first, named)}
@@ -1965,7 +1976,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     className="w-full h-full object-cover"
                   />
                 </button>
-                {!m.booking_scan && isBookingCandidate(m) && (
+                {(!m.booking_scan || m.booking_scan.status === 'manual') && isBookingCandidate(m) && (
                   <button
                     type="button"
                     onClick={() => handleScanMessage(m)}
@@ -1979,7 +1990,23 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             ))}
           </div>
           <ReactionBar reactions={mergeReactions(group)} isOut={isOut} />
-          {group.map((m) => (m.booking_scan ? <React.Fragment key={m.id}>{renderBookingScan(m, isOut)}</React.Fragment> : null))}
+          {waiting.length > 0 && (
+            <div className={`flex ${isOut ? 'justify-end' : 'justify-start'} mt-0.5`}>
+              <button
+                type="button"
+                onClick={() => void scanPhotos(waiting)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
+                title="Quét booking từng ảnh trong nhóm (hoặc rê chuột lên một ảnh để quét riêng ảnh đó)"
+              >
+                <ScanLine className="w-3 h-3" /> Quét booking{waiting.length > 1 ? ` (${waiting.length} ảnh)` : ''}
+              </button>
+            </div>
+          )}
+          {group.map((m) =>
+            m.booking_scan && m.booking_scan.status !== 'manual' ? (
+              <React.Fragment key={m.id}>{renderBookingScan(m, isOut)}</React.Fragment>
+            ) : null
+          )}
           <span className="text-[10px] text-slate-400 mt-0.5">
             {n} ảnh • {formatZaloDateTime(last.created_at)}
           </span>
@@ -3674,6 +3701,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           y={msgMenu.y}
           connected={isConnected}
           canScan={isBookingCandidate(msgMenu.m)}
+          canCopyImage={messageHasImage(msgMenu.m)}
           canFuel={(msgMenu.m.msg_type === 'text' && !!msgMenu.m.content?.trim()) || messageHasImage(msgMenu.m)}
           onAction={(action) => void handleMessageAction(msgMenu.m, action)}
           onClose={() => setMsgMenu(null)}

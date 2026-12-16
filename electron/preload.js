@@ -23,6 +23,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** PNG data URL of the image currently on the clipboard, or null. */
   readClipboardImage: () => ipcRenderer.invoke('read-clipboard-image'),
 
+  /** Copy the image at an http(s) URL to the clipboard → true when done (false: not PNG/JPEG or not reachable). */
+  copyImageToClipboard: (url) => ipcRenderer.invoke('copy-image-to-clipboard', String(url || '')),
+
   /** Tell main whether auto-sync is on (closing the window then hides to tray). */
   setAutoSyncActive: (active) => {
     ipcRenderer.send('set-auto-sync-active', !!active);

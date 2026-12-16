@@ -164,6 +164,20 @@ describe('MessageMenu scan', () => {
   });
 });
 
+describe('MessageMenu copy image', () => {
+  it('copies a photo, even offline', () => {
+    const onAction = vi.fn();
+    render(<MessageMenu m={msg({ msg_type: 'image', media_url: 'u' })} x={0} y={0} connected={false} canCopyImage onAction={onAction} onClose={() => {}} />);
+    fireEvent.click(screen.getByText('Sao chép ảnh'));
+    expect(onAction).toHaveBeenCalledWith('copyImage');
+  });
+
+  it('is not offered for plain text', () => {
+    render(<MessageMenu m={msg()} x={0} y={0} connected onAction={() => {}} onClose={() => {}} />);
+    expect(screen.queryByText('Sao chép ảnh')).toBeNull();
+  });
+});
+
 describe('MessageMenu fuel', () => {
   it('reads a message into the fuel log, even offline', () => {
     const onAction = vi.fn();
