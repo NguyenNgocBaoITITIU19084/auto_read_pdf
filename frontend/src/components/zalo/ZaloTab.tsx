@@ -17,11 +17,13 @@ import {
 import { ZaloProfileCard, type ProfileTarget } from './ZaloProfileCard';
 import { BookingDetailModal } from '../booking/BookingDetailModal';
 import { ZaloConvAvatar } from './ZaloGroupAvatar';
+import { IconTip } from './IconTip';
 import type { TabId } from '../common/Tabs';
 import {
   CheckCircle2,
   ChevronLeft,
   ClipboardList,
+  Fuel,
   Smile as SmileIcon,
   ChevronRight,
   Clock,
@@ -61,7 +63,7 @@ import { useToast } from '../../context/ToastContext';
 import { useApp } from '../../context/AppContext';
 import { useImageQueue } from '../../context/ImageQueueContext';
 import { ImageBookingModal } from '../booking/ImageBookingModal';
-import { getBookingTasksApi, getZaloArchiveApi } from '../../services/api';
+import { getBookingTasksApi, getZaloArchiveApi, setFuelWatchApi } from '../../services/api';
 import { ZaloTemplateManager, type TemplateSelection } from './ZaloTemplateManager';
 import { BookingFillSearch } from './BookingFillSearch';
 import { ZaloMediaPanel } from './ZaloMediaPanel';
@@ -162,8 +164,23 @@ export interface ZaloDraftRequest {
   bookingNo?: string;
 }
 
+/** Open a chat scrolled to one message (the proof of a fuel fill); `nonce` makes the same message open again. */
+export interface ZaloFocusRequest {
+  threadId: string;
+  messageId: number;
+  /** the message's time: older pages are loaded by time, and synced history can have ids out of time order */
+  createdAt?: string;
+  nonce: number;
+}
+
+/** How many pages of older messages to load while looking for a message to open */
+const FOCUS_MAX_PAGES = 40;
+
 interface ZaloTabProps {
   initialThreadId?: string;
+  focusMessage?: ZaloFocusRequest | null;
+  /** the focus request was taken: the parent drops it so coming back to the tab does not jump again */
+  onFocusHandled?: () => void;
   draftRequest?: ZaloDraftRequest | null;
   onDraftHandled?: (id: number) => void;
   onUnreadCountChange?: (count: number) => void;
@@ -378,6 +395,8 @@ function formatZaloDateTime(iso?: string, shortOnly = false): string {
 
 export const ZaloTab: React.FC<ZaloTabProps> = ({
   initialThreadId,
+  focusMessage,
+  onFocusHandled,
   draftRequest,
   onDraftHandled,
   onUnreadCountChange,
@@ -708,6 +727,18 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       setSelectedThreadId(initialThreadId);
     }
   }, [initialThreadId]);
+
+  // Open a chat at one message: select the chat, load older pages until the message is there, then scroll to it.
+  const focusRef = useRef<{ threadId: string; messageId: number; createdAt: string; pages: number } | null>(null);
+  useEffect(() => {
+    if (!focusMessage) return;
+    focusRef.current = {
+      threadId: focusMessage.threadId, messageId: focusMessage.messageId, createdAt: focusMessage.createdAt || '', pages: 0,
+    };
+    setSelectedThreadId(focusMessage.threadId);
+    onFocusHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusMessage]);
 
   // Conversations that have their own chat window open (main window only): marked in the list, and a click
   // brings that window forward instead of opening the conversation here as well.
@@ -1635,6 +1666,25 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     }
   };
 
+  /** Fuel reports (số lít, số phiếu, số xe, ODO) typed in this chat go to the Đổ dầu tab; its older messages are
+   *  read at once when it is turned on. */
+  const handleToggleFuelWatch = async (target: ZaloConversation) => {
+    const on = !target.watch_fuel;
+    try {
+      const res = await setFuelWatchApi(target.thread_id, on);
+      if (res.conversation) afterConvPatch(res.conversation);
+      await loadConversations();
+      addToast(
+        on
+          ? `Đang theo dõi đổ dầu trong "${target.display_name}"${res.added ? `: đã đọc ${res.added} lần đổ dầu từ tin cũ` : ''}`
+          : `Đã tắt theo dõi đổ dầu "${target.display_name}"`,
+        on ? 'success' : 'info',
+      );
+    } catch {
+      addToast('Không cập nhật được theo dõi đổ dầu', 'error');
+    }
+  };
+
   const handleScanHistory = async (days: number | null) => {
     const target = historyPrompt?.conv;
     setHistoryPrompt(null);
@@ -1797,16 +1847,40 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     return msg ? { name: member?.name || msg.sender_name, avatar: member?.avatar || msg.sender_avatar || '' } : member;
   };
   /** Scroll to a message on screen and flash it; say so when it is not loaded. */
-  const jumpToMessage = (id: number) => {
+  // `instant`: from far away (a fuel fill's proof). A long smooth scroll starts at the bottom, where the chat
+  // still counts as pinned to the newest message, and a new message or a photo loading pulls it back down.
+  const jumpToMessage = (id: number, instant = false) => {
     const el = document.getElementById(`zmsg-${id}`);
     if (!el) {
       addToast(t.zaloChat.quotedNotLoaded, 'info');
       return;
     }
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (instant) stickToBottomRef.current = false;
+    el.scrollIntoView({ behavior: instant ? 'auto' : 'smooth', block: 'center' });
     el.classList.add('ring-2', 'ring-amber-400', 'ring-offset-2');
-    setTimeout(() => el.classList.remove('ring-2', 'ring-amber-400', 'ring-offset-2'), 1600);
+    setTimeout(() => el.classList.remove('ring-2', 'ring-amber-400', 'ring-offset-2'), instant ? 4000 : 1600);
   };
+  useEffect(() => {
+    const want = focusRef.current;
+    if (!want || loadingMessages || loadingOlder || selectedThreadId !== want.threadId) return;
+    if (!messages.length || messages[0].thread_id !== want.threadId) return;
+    if (messages.some((m) => m.id === want.messageId)) {
+      focusRef.current = null;
+      stickToBottomRef.current = false;
+      // after the page has painted the message
+      window.setTimeout(() => jumpToMessage(want.messageId, true), 150);
+      return;
+    }
+    if (hasOlder && want.pages < FOCUS_MAX_PAGES && (!want.createdAt || messages[0].created_at >= want.createdAt)) {
+      want.pages += 1;
+      void loadOlderMessages();
+      return;
+    }
+    focusRef.current = null;
+    addToast('Không tìm thấy tin nhắn này trong cuộc trò chuyện (có thể đã bị xoá hoặc chưa đồng bộ)', 'info');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, loadingMessages, loadingOlder, hasOlder, selectedThreadId]);
+
   const renderSenderName = (m: ZaloMessage, named: boolean) =>
     named ? (
       <button
@@ -2489,13 +2563,20 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                           </span>
                         )}
                         {conv.watch_booking ? (
-                          <span
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300"
-                            title="Đang theo dõi booking"
+                          <IconTip
+                            tip="Đang theo dõi booking: tệp PDF / ảnh booking gửi vào hội thoại này được tự đọc"
+                            className="inline-flex items-center justify-center w-5 h-5 rounded bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300"
                           >
-                            <ClipboardList className="w-2.5 h-2.5" />
-                            Theo dõi
-                          </span>
+                            <ClipboardList className="w-3 h-3" />
+                          </IconTip>
+                        ) : null}
+                        {conv.watch_fuel ? (
+                          <IconTip
+                            tip="Đang theo dõi đổ dầu: tin báo số lít, số phiếu, số xe, ODO trong hội thoại này tự vào tab Đổ dầu"
+                            className="inline-flex items-center justify-center w-5 h-5 rounded bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300"
+                          >
+                            <Fuel className="w-3 h-3" />
+                          </IconTip>
                         ) : null}
                         {conv.needs_attention ? (
                           <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-600 dark:text-amber-400 font-medium">
@@ -2669,6 +2750,24 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 >
                   <ClipboardList className="w-3.5 h-3.5" />
                   <span className="hidden xl:inline">{selectedConv.watch_booking ? 'Đang theo dõi' : 'Theo dõi'}</span>
+                </button>
+                <button
+                  onClick={() => handleToggleFuelWatch(selectedConv)}
+                  data-tip={
+                    selectedConv.watch_fuel
+                      ? 'Đang theo dõi đổ dầu: tin báo số lít, số phiếu, số xe, ODO trong hội thoại này vào tab Đổ dầu. Bấm để tắt.'
+                      : 'Theo dõi đổ dầu: tin báo số lít, số phiếu, số xe, ODO trong hội thoại này tự vào tab Đổ dầu'
+                  }
+                  aria-label={selectedConv.watch_fuel ? 'Tắt theo dõi đổ dầu' : 'Theo dõi đổ dầu'}
+                  aria-pressed={!!selectedConv.watch_fuel}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                    selectedConv.watch_fuel
+                      ? 'bg-amber-100 text-amber-700 hover:bg-amber-200 dark:bg-amber-950/60 dark:text-amber-300'
+                      : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Fuel className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">{selectedConv.watch_fuel ? 'Đang theo dõi dầu' : 'Đổ dầu'}</span>
                 </button>
                 <button
                   onClick={() => handleToggleHidden(selectedConv)}
@@ -3667,6 +3766,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 </button>
                 <button className={item} onClick={run(() => handleToggleWatch(c))}>
                   <ClipboardList className="w-3.5 h-3.5" /> {c.watch_booking ? 'Tắt theo dõi booking' : 'Theo dõi booking'}
+                </button>
+                <button className={item} onClick={run(() => handleToggleFuelWatch(c))}>
+                  <Fuel className="w-3.5 h-3.5" /> {c.watch_fuel ? 'Tắt theo dõi đổ dầu' : 'Theo dõi đổ dầu'}
                 </button>
                 <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                 <div

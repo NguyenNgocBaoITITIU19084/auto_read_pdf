@@ -654,6 +654,8 @@ export interface ZaloConversation {
   hidden?: number;
   /** 1 = booking files sent here are read into the review queue. */
   watch_booking?: number;
+  /** 1 = fuel reports typed here go to the Đổ dầu tab */
+  watch_fuel?: number;
   /** When we left / were removed from this group ('' = still in it). */
   left_at?: string;
   /** The user's labels on this chat (ids from GET /zalo/labels), in the labels' order. */
@@ -1136,7 +1138,7 @@ export interface AutoImportRunResult {
 // ---------------------------------------------------------------------------
 /** Whose saved export templates: a tab, or one of the fleet tab's three tables */
 export type ExportTab = 'booking' | 'vessel' | 'container' | 'fleet_vehicle' | 'fleet_truck' | 'fleet_driver' | 'fleet_history' | 'fleet_trailer'
-  | 'fleet_hitch';
+  | 'fleet_hitch' | 'fuel_log' | 'fuel_stats';
 export type ExportFill = 'header' | 'column';
 
 // ---- Excel import (backend/app/services/excel_import.py) ----
@@ -1401,4 +1403,106 @@ export interface HitchResult extends FleetTrailer {
   replaced: string;
   /** the tractor the trailer came off ('' = none) */
   from_plate: string;
+}
+
+// ---------------------------------------------------------------------------
+// Fuel log (sổ đổ dầu): reports read from watched Zalo chats or typed by hand
+// ---------------------------------------------------------------------------
+export type FuelWarning = 'missing_liters' | 'missing_ticket' | 'missing_plate' | 'missing_odo' | 'unknown_plate'
+  | 'odo_backwards' | 'duplicate_ticket' | 'recalled' | 'unusual_consumption';
+export type FuelStatus = 'new' | 'confirmed' | 'dismissed';
+export interface FuelEntry {
+  id: number;
+  message_id: number | null;
+  thread_id: string;
+  thread_name: string;
+  sender_name: string;
+  /** Vietnam wall clock, 'YYYY-MM-DD HH:MM:SS' */
+  fuel_at: string;
+  liters: number | null;
+  ticket_no: string;
+  /** as typed */
+  plate: string;
+  odo: number | null;
+  raw_text: string;
+  note: string;
+  /** zalo = typed in a chat, zalo_photo = read from a run of photos */
+  source: 'zalo' | 'zalo_photo' | 'manual';
+  status: FuelStatus;
+  /** the Zalo messages it was read from (zalo_messages ids), oldest first */
+  evidence: number[];
+  vehicle_id: number | null;
+  /** the fleet truck it matched ('' = none) */
+  vehicle_plate: string;
+  /** the matched plate, or the typed one */
+  truck: string;
+  prev_odo: number | null;
+  interval_km: number | null;
+  l_per_100km: number | null;
+  warnings: FuelWarning[];
+  needs_review: boolean;
+}
+export interface FuelEntriesResponse {
+  items: FuelEntry[];
+  counts: { all: number; review: number; dismissed: number };
+  /** photos of watched chats: being read, read and waiting for their run to end, unreadable */
+  photos?: { reading: number; waiting: number; unread: number };
+}
+export interface FuelPhotoRead {
+  kind?: string;
+  plate?: string;
+  liters?: number | null;
+  ticket_no?: string;
+  odo?: number | null;
+  at?: string;
+}
+/** One message a fuel row was read from */
+export interface FuelEvidence {
+  id: number;
+  account_uid: string;
+  thread_id: string;
+  sender_name: string;
+  msg_type: string;
+  content: string;
+  media_url: string;
+  created_at: string;
+  recalled_at: string;
+  /** '' when the photo is not in the Zalo archive */
+  archive_status: ZaloArchiveStatus | '';
+  photo_status: string;
+  /** 'ocr' | 'gemini' | '' */
+  engine: string;
+  error: string;
+  read: FuelPhotoRead;
+  kind_label: string;
+}
+export interface FuelStatRow {
+  truck: string;
+  /** 'YYYY-MM'; '' on a whole-range line */
+  month: string;
+  fills: number;
+  liters: number;
+  km: number;
+  l_per_100km: number | null;
+  odo_min?: number | null;
+  odo_max?: number | null;
+}
+export interface FuelStats {
+  by_month: FuelStatRow[];
+  by_truck: FuelStatRow[];
+  total: FuelStatRow;
+}
+export interface FuelWatchedThread {
+  thread_id: string;
+  display_name: string;
+  thread_type: string;
+  avatar: string;
+}
+export interface FuelEntryInput {
+  fuel_at?: string;
+  liters?: number | string | null;
+  ticket_no?: string;
+  plate?: string;
+  odo?: number | string | null;
+  note?: string;
 }

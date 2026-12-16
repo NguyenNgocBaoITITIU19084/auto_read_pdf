@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from fastapi.responses import FileResponse
 
+from backend.app.core import fuel
 from backend.app.core import zalo as zalo_core
 from backend.app.services import storage, zalo_archive, zalo_booking, zalo_media, zalo_pc_import
 
@@ -250,6 +251,8 @@ def _after_record(res: dict) -> dict:
                 logger.warning(f"Zalo archive: could not queue message {msg.get('id')}: {e}")
         # A booking file in a watched chat (sent by anyone, the user included) goes to the scan queue
         zalo_booking.on_message(msg, res.get("conversation"))
+        # A fuel report typed in a chat watched for fuel goes to the fuel log
+        fuel.on_message(msg, res.get("conversation"))
     return res
 
 
@@ -293,6 +296,11 @@ def record_messages_batch(items: list[BatchMessageItemIn]):
             zalo_archive.wake()  # its sweep picks up the new rows
         except Exception as e:
             logger.warning(f"Zalo archive: could not wake the worker: {e}")
+        # a history sync may carry fuel reports of a watched chat; never fail the intake over it
+        try:
+            fuel.sweep()
+        except Exception as e:
+            logger.warning(f"Fuel log: could not read the synced messages: {e}")
     return {"inserted": inserted}
 
 
