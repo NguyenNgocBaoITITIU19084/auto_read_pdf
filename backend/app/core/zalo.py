@@ -188,6 +188,12 @@ def create_zalo_tables(conn: sqlite3.Connection) -> None:
     if "left_at" not in _columns(conn, "zalo_conversations"):
         # When we left (or were removed from) a group: its history stays, sending is closed.
         conn.execute("ALTER TABLE zalo_conversations ADD COLUMN left_at TEXT NOT NULL DEFAULT '';")
+    conv_cols = _columns(conn, "zalo_conversations")
+    if "member_count" not in conv_cols:
+        # A group's size and a few members' avatars (JSON list), for the Zalo-style stacked group picture.
+        conn.execute("ALTER TABLE zalo_conversations ADD COLUMN member_count INTEGER NOT NULL DEFAULT 0;")
+    if "member_avatars" not in conv_cols:
+        conn.execute("ALTER TABLE zalo_conversations ADD COLUMN member_avatars TEXT NOT NULL DEFAULT '';")
     msg_cols = _columns(conn, "zalo_messages")
     for col in _META_COLS + ("recalled_at",):
         if col not in msg_cols:
@@ -529,7 +535,43 @@ def get_conversation(thread_id: str) -> Optional[dict[str, Any]]:
             return None
         rows = _rows(conn, _CONV_SELECT + " WHERE c.account_uid = ? AND c.thread_id = ?;", (uid, thread_id))
         _attach_labels(conn, uid, rows)
+        _attach_group_faces(conn, uid, rows)
         return rows[0] if rows else None
+
+
+def _attach_group_faces(conn: sqlite3.Connection, uid: str, rows: list[dict[str, Any]]) -> None:
+    """Give each group without its own picture `member_avatars`: a few members' avatar URLs for the stacked
+    picture Zalo draws. Those Zalo listed with the group come first; else the people who wrote in it last."""
+    need: list[str] = []
+    for r in rows:
+        faces = _json_or_empty(r.get("member_avatars") or "")
+        r["member_avatars"] = faces if isinstance(faces, list) else []
+        r["member_count"] = int(r.get("member_count") or 0)
+        if r.get("thread_type") == "group" and not r.get("avatar") and len(r["member_avatars"]) < 3:
+            need.append(r["thread_id"])
+    if not need:
+        return
+    marks = ",".join("?" * len(need))
+    writers: dict[str, list[str]] = {}
+    for tid, sid in conn.execute(
+        f"SELECT thread_id, sender_id FROM zalo_messages WHERE account_uid = ? AND direction = 'in' "
+        f"AND sender_id != '' AND thread_id IN ({marks}) GROUP BY thread_id, sender_id "
+        f"ORDER BY MAX(created_at) DESC;",
+        (uid, *need),
+    ):
+        writers.setdefault(tid, []).append(sid)
+    _, avatars = _people(conn, sorted({s for ids in writers.values() for s in ids}))
+    for r in rows:
+        if r["thread_id"] not in writers:
+            continue
+        faces = list(r["member_avatars"])
+        for sid in writers[r["thread_id"]]:
+            a = avatars.get(sid)
+            if a and a not in faces:
+                faces.append(a)
+            if len(faces) >= 3:
+                break
+        r["member_avatars"] = faces
 
 
 def list_conversations(filter_by: str = "all", q: str = "", limit: int = 300,
@@ -551,6 +593,7 @@ def list_conversations(filter_by: str = "all", q: str = "", limit: int = 300,
             (uid,),
         )
         _attach_labels(conn, uid, all_rows)
+        _attach_group_faces(conn, uid, all_rows)
         # Hidden chats leave every count and list except the "hidden" one, so they never raise the badge.
         visible = [r for r in all_rows if not r.get("hidden")]
         label_counts: dict[int, int] = {}
@@ -669,6 +712,9 @@ def upsert_conversations_batch(items: list[dict[str, Any]]) -> int:
             display_name = str(item.get("display_name") or "").strip()
             avatar = str(item.get("avatar") or "").strip()
             phone = str(item.get("phone") or "").strip()
+            member_count = int(item.get("member_count") or 0)
+            faces = [str(a) for a in (item.get("member_avatars") or []) if str(a or "").startswith("http")][:4]
+            member_avatars = json.dumps(faces) if faces else ""
             existing = _rows(conn, "SELECT driver_id FROM zalo_conversations WHERE account_uid = ? AND thread_id = ?;",
                              (uid, thread_id))
             driver_id = item.get("driver_id")
@@ -686,19 +732,24 @@ def upsert_conversations_batch(items: list[dict[str, Any]]) -> int:
                         avatar = COALESCE(NULLIF(?, ''), avatar),
                         phone = COALESCE(NULLIF(?, ''), phone),
                         driver_id = ?,
+                        member_count = CASE WHEN ? > 0 THEN ? ELSE member_count END,
+                        member_avatars = COALESCE(NULLIF(?, ''), member_avatars),
                         updated_at = ?
                     WHERE account_uid = ? AND thread_id = ?;
                     """,
-                    (thread_type, display_name, avatar, phone, driver_id, now, uid, thread_id),
+                    (thread_type, display_name, avatar, phone, driver_id, member_count, member_count, member_avatars,
+                     now, uid, thread_id),
                 )
             else:
                 conn.execute(
                     """
                     INSERT INTO zalo_conversations
-                        (account_uid, thread_id, thread_type, display_name, avatar, phone, driver_id, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                        (account_uid, thread_id, thread_type, display_name, avatar, phone, driver_id, member_count,
+                         member_avatars, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
-                    (uid, thread_id, thread_type, display_name or thread_id, avatar, phone, driver_id, now),
+                    (uid, thread_id, thread_type, display_name or thread_id, avatar, phone, driver_id, member_count,
+                     member_avatars, now),
                 )
             count += 1
     return count

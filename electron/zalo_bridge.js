@@ -1047,6 +1047,12 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
               display_name: String(g?.name || `Nhóm ${gid}`),
               avatar: String(g?.avt || g?.fullAvt || ''),
               phone: '',
+              // for the stacked picture of a group without its own: its size and a few members' faces
+              member_count: Number(g?.totalMember || (g?.memVerList || []).length || 0),
+              member_avatars: (g?.currentMems || [])
+                .map((m) => String(m?.avatar || ''))
+                .filter((a) => /^https:\/\//i.test(a))
+                .slice(0, 4),
             });
           }
         }

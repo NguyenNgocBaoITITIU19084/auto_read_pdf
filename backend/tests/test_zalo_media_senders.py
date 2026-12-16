@@ -80,3 +80,21 @@ def test_saved_member_faces_show_on_messages_and_readers(client):
     client.post("/api/v1/zalo/receipts", json=[{"thread_id": GROUP, "uid": "uid_lan", "kind": "seen", "msg_ids": ["p_out"]}])
     receipt = client.get(f"/api/v1/zalo/conversations/{GROUP}/receipts").json()
     assert receipt["seen_users"] == [{"uid": "uid_lan", "name": "Lan Anh", "avatar": "https://s120.zadn.vn/lan.jpg"}]
+
+
+def test_group_without_a_picture_gets_member_faces(client):
+    # synced from Zalo with its size and some members' faces
+    client.post(
+        "/api/v1/zalo/conversations/batch",
+        json=[{"thread_id": "grp_faces", "thread_type": "group", "display_name": "Nhóm mặt",
+               "member_count": 6, "member_avatars": ["https://a/1", "not-a-url", "https://a/2"]}],
+    )
+    conv = client.get("/api/v1/zalo/conversations/grp_faces").json()
+    assert conv["member_count"] == 6
+    assert conv["member_avatars"][:2] == ["https://a/1", "https://a/2"]
+
+    # a group Zalo gave no faces for borrows those of the people who wrote in it
+    client.post("/api/v1/zalo/people", json=[{"uid": "uid_hoa", "name": "Hoa", "avatar": "https://a/hoa"}])
+    _incoming(client, "f1", "uid_hoa", "Hoa", content="xin chào")
+    group = client.get(f"/api/v1/zalo/conversations/{GROUP}").json()
+    assert "https://a/hoa" in group["member_avatars"]

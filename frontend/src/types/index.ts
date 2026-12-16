@@ -662,6 +662,10 @@ export interface ZaloConversation {
   last_message_at: string;
   last_direction: string;
   updated_at: string;
+  /** Groups: how many members Zalo reported (0 = unknown) */
+  member_count?: number;
+  /** Groups without their own picture: a few members' avatar URLs for the stacked picture */
+  member_avatars?: string[];
 }
 
 export type ZaloLabelColor = 'blue' | 'emerald' | 'amber' | 'rose' | 'violet' | 'sky' | 'orange' | 'teal' | 'pink' | 'slate';

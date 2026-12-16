@@ -16,6 +16,7 @@ import {
 } from './ZaloCards';
 import { ZaloProfileCard, type ProfileTarget } from './ZaloProfileCard';
 import { BookingDetailModal } from '../booking/BookingDetailModal';
+import { ZaloConvAvatar } from './ZaloGroupAvatar';
 import type { TabId } from '../common/Tabs';
 import {
   CheckCircle2,
@@ -2447,13 +2448,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         : 'hover:bg-slate-50 dark:hover:bg-slate-800/40 border-l-2 border-transparent'
                     } ${isFresh ? 'animate-conv-flash' : ''}`}
                   >
-                    <div className="w-9 h-9 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0 overflow-hidden">
-                      {conv.avatar ? (
-                        <img src={conv.avatar} alt="" className="w-full h-full object-cover" />
-                      ) : (
-                        title.slice(0, 2).toUpperCase()
-                      )}
-                    </div>
+                    <ZaloConvAvatar conv={conv} title={title} />
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-1">
                         <span

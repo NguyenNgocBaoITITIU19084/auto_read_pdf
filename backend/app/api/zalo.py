@@ -37,6 +37,9 @@ class ConversationUpsertIn(BaseModel):
     avatar: str = ""
     phone: str = ""
     driver_id: Optional[int] = None
+    # groups: how many members, and a few members' avatar URLs (Zalo-style stacked picture)
+    member_count: int = 0
+    member_avatars: list[str] = []
 
 
 class ConversationPatchIn(BaseModel):
