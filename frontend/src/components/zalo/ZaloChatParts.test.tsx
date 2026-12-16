@@ -164,6 +164,20 @@ describe('MessageMenu scan', () => {
   });
 });
 
+describe('MessageMenu fuel', () => {
+  it('reads a message into the fuel log, even offline', () => {
+    const onAction = vi.fn();
+    render(<MessageMenu m={msg()} x={0} y={0} connected={false} canFuel onAction={onAction} onClose={() => {}} />);
+    fireEvent.click(screen.getByText('Đọc vào sổ đổ dầu'));
+    expect(onAction).toHaveBeenCalledWith('fuel');
+  });
+
+  it('is not offered when the message has nothing to read', () => {
+    render(<MessageMenu m={msg()} x={0} y={0} connected onAction={() => {}} onClose={() => {}} />);
+    expect(screen.queryByText('Đọc vào sổ đổ dầu')).toBeNull();
+  });
+});
+
 describe('ForwardDialog', () => {
   it('forwards to the picked chats', () => {
     const convs = [

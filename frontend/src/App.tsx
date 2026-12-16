@@ -12,7 +12,7 @@ import { useNotifications } from './context/NotificationsContext';
 import { getZaloConversations } from './services/zaloApi';
 import { getGmailUnreadCount } from './services/gmailApi';
 import { getOutlookUnreadCount } from './services/outlookApi';
-import type { ZaloDraftRequest } from './components/zalo/ZaloTab';
+import type { ZaloDraftRequest, ZaloFocusRequest } from './components/zalo/ZaloTab';
 import { ChatDrawer } from './components/chat/ChatDrawer';
 import type { ChatAction } from './types/chat';
 
@@ -23,6 +23,7 @@ const ContainerTab = lazy(() => import('./components/container/ContainerTab').th
 const TasksTab = lazy(() => import('./components/tasks/TasksTab').then((m) => ({ default: m.TasksTab })));
 const FleetTab = lazy(() => import('./components/fleet/FleetTab').then((m) => ({ default: m.FleetTab })));
 const TrailerTab = lazy(() => import('./components/fleet/TrailerTab').then((m) => ({ default: m.TrailerTab })));
+const FuelTab = lazy(() => import('./components/fleet/FuelTab').then((m) => ({ default: m.FuelTab })));
 const ZaloTab = lazy(() => import('./components/zalo/ZaloTab').then((m) => ({ default: m.ZaloTab })));
 const GmailTab = lazy(() => import('./components/gmail/GmailTab').then((m) => ({ default: m.GmailTab })));
 const OutlookTab = lazy(() => import('./components/outlook/OutlookTab').then((m) => ({ default: m.OutlookTab })));
@@ -47,6 +48,7 @@ export const App: React.FC = () => {
   const [gmailUnreadCount, setGmailUnreadCount] = useState(0);
   const [outlookUnreadCount, setOutlookUnreadCount] = useState(0);
   const [zaloThreadId, setZaloThreadId] = useState<string | undefined>(undefined);
+  const [zaloFocus, setZaloFocus] = useState<ZaloFocusRequest | null>(null);
   const [zaloDraft, setZaloDraft] = useState<ZaloDraftRequest | null>(null);
 
   // A photo arriving from a paired phone should surface on the Booking tab, the same way a
@@ -61,6 +63,7 @@ export const App: React.FC = () => {
     if (tab === 'tasks') void import('./components/tasks/TasksTab');
     if (tab === 'fleet' || tab === 'trucks' || tab === 'drivers') void import('./components/fleet/FleetTab');
     if (tab === 'trailers') void import('./components/fleet/TrailerTab');
+    if (tab === 'fuel') void import('./components/fleet/FuelTab');
     if (tab === 'zalo') void import('./components/zalo/ZaloTab');
     if (tab === 'gmail') void import('./components/gmail/GmailTab');
     if (tab === 'outlook') void import('./components/outlook/OutlookTab');
@@ -208,9 +211,17 @@ export const App: React.FC = () => {
           {activeTab === 'trucks' && <FleetTab screen="trucks" initialSearchQuery={drilldownKeywords.trucks} />}
           {activeTab === 'drivers' && <FleetTab screen="drivers" initialSearchQuery={drilldownKeywords.drivers} />}
           {activeTab === 'trailers' && <TrailerTab initialSearchQuery={drilldownKeywords.trailers} />}
+          {activeTab === 'fuel' && (
+            <FuelTab onOpenInZalo={(threadId, messageId, createdAt) => {
+              setZaloFocus({ threadId, messageId, createdAt, nonce: Date.now() });
+              setActiveTab('zalo');
+            }} />
+          )}
           {activeTab === 'zalo' && (
             <ZaloTab
               initialThreadId={zaloThreadId}
+              focusMessage={zaloFocus}
+              onFocusHandled={() => setZaloFocus(null)}
               draftRequest={zaloDraft}
               onDraftHandled={(id) => setZaloDraft((prev) => (prev && prev.id === id ? null : prev))}
               onUnreadCountChange={setZaloUnreadCount}

@@ -536,7 +536,20 @@ def get_conversation(thread_id: str) -> Optional[dict[str, Any]]:
         rows = _rows(conn, _CONV_SELECT + " WHERE c.account_uid = ? AND c.thread_id = ?;", (uid, thread_id))
         _attach_labels(conn, uid, rows)
         _attach_group_faces(conn, uid, rows)
+        _attach_fuel_watch(conn, uid, rows)
         return rows[0] if rows else None
+
+
+def _attach_fuel_watch(conn: sqlite3.Connection, uid: str, rows: list[dict[str, Any]]) -> None:
+    """`watch_fuel` (0/1): the chat is read for fuel reports (core/fuel.py keeps that list in system_settings)."""
+    try:
+        row = conn.execute("SELECT value FROM system_settings WHERE key = 'fuel_watch_threads';").fetchone()
+        items = json.loads(row[0]) if row and row[0] else []
+    except (sqlite3.Error, ValueError):
+        items = []
+    watched = {i.get("thread_id") for i in items if isinstance(i, dict) and i.get("account_uid", "") == uid}
+    for r in rows:
+        r["watch_fuel"] = 1 if r.get("thread_id") in watched else 0
 
 
 def _attach_group_faces(conn: sqlite3.Connection, uid: str, rows: list[dict[str, Any]]) -> None:
@@ -594,6 +607,7 @@ def list_conversations(filter_by: str = "all", q: str = "", limit: int = 300,
         )
         _attach_labels(conn, uid, all_rows)
         _attach_group_faces(conn, uid, all_rows)
+        _attach_fuel_watch(conn, uid, all_rows)
         # Hidden chats leave every count and list except the "hidden" one, so they never raise the badge.
         visible = [r for r in all_rows if not r.get("hidden")]
         label_counts: dict[int, int] = {}

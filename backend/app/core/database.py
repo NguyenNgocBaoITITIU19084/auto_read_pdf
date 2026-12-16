@@ -605,6 +605,10 @@ def init_db():
         from backend.app.core.fleet import create_fleet_tables
         create_fleet_tables(conn)
 
+        # Fuel log read from watched Zalo chats (backend/app/core/fuel.py)
+        from backend.app.core.fuel import create_fuel_tables
+        create_fuel_tables(conn)
+
         # Zalo messaging tables (conversations, messages, templates, session)
         from backend.app.core.zalo import create_zalo_tables
         create_zalo_tables(conn)
@@ -2528,7 +2532,7 @@ def _trim_notifications(conn: sqlite3.Connection, now: datetime) -> None:
 # ---------------------------------------------------------------------------
 # Each table keeps its own saved export templates (the fleet tabs have six tables)
 EXPORT_TABS = ("booking", "vessel", "container", "fleet_vehicle", "fleet_truck", "fleet_driver", "fleet_history", "fleet_trailer",
-               "fleet_hitch")
+               "fleet_hitch", "fuel_log", "fuel_stats")
 EXPORT_NAME_MAX = 80
 
 

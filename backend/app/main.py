@@ -40,6 +40,7 @@ from backend.app.api.system import router as system_router
 from backend.app.api.notifications import router as notifications_router
 from backend.app.api.auto_import import router as auto_import_router
 from backend.app.api.fleet import router as fleet_router
+from backend.app.api.fuel import router as fuel_router
 from backend.app.api.zalo import router as zalo_router
 from backend.app.api.gmail import router as gmail_router
 from backend.app.api.outlook import router as outlook_router
@@ -60,6 +61,9 @@ async def lifespan(app: FastAPI):
     zalo_archive.wake()
     from backend.app.services import zalo_pc_import
     zalo_pc_import.resume()
+    # Fuel report photos left half read by the last run (services/fuel_photos.py)
+    from backend.app.services import fuel_photos
+    fuel_photos.resume()
     # Restore persisted auto-sync schedule (first run is delayed so startup stays fast)
     await restore_auto_sync()
     # Daily log retention (deletes/trims logs older than 3 days); first run is delayed too
@@ -113,6 +117,7 @@ app.include_router(system_router, prefix="/api/v1")
 app.include_router(notifications_router, prefix="/api/v1")
 app.include_router(auto_import_router, prefix="/api/v1")
 app.include_router(fleet_router, prefix="/api/v1")
+app.include_router(fuel_router, prefix="/api/v1")
 app.include_router(zalo_router, prefix="/api/v1")
 app.include_router(gmail_router, prefix="/api/v1")
 app.include_router(outlook_router, prefix="/api/v1")
