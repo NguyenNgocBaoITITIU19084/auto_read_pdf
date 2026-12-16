@@ -213,6 +213,17 @@ def create_zalo_tables(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (account_uid, thread_id, uid)
         );
     """)
+    # Names / avatars of Zalo users met in group member lists, so group chats show faces offline too.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS zalo_people (
+            account_uid TEXT NOT NULL DEFAULT '',
+            uid TEXT NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            avatar TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (account_uid, uid)
+        );
+    """)
 
     # One row per message with a file: the booking read from it and where it stands (services/zalo_booking.py).
     conn.execute("""
@@ -1192,6 +1203,20 @@ def _attach_senders(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> Non
     ids = sorted({r["sender_id"] for r in rows if r.get("direction") == "in" and r.get("sender_id")})
     if not ids:
         return
+    names, avatars = _people(conn, ids)
+    for r in rows:
+        sid = r.get("sender_id") or ""
+        if r.get("direction") != "in" or not sid:
+            continue
+        if not r.get("sender_name"):
+            r["sender_name"] = names.get(sid, "")
+        r["sender_avatar"] = avatars.get(sid, "")
+
+
+def _people(conn: sqlite3.Connection, ids: list[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Names and avatars of Zalo users by uid, from what the app has seen of them (see _attach_senders)."""
+    if not ids:
+        return {}, {}
     uid = _active_uid(conn)
     marks = ",".join("?" * len(ids))
     names: dict[str, str] = {}
@@ -1216,13 +1241,40 @@ def _attach_senders(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> Non
         f"SELECT uid, name FROM zalo_receipts WHERE account_uid = ? AND name != '' AND uid IN ({marks});", (uid, *ids)
     ):
         names.setdefault(rid, name)
-    for r in rows:
-        sid = r.get("sender_id") or ""
-        if r.get("direction") != "in" or not sid:
-            continue
-        if not r.get("sender_name"):
-            r["sender_name"] = names.get(sid, "")
-        r["sender_avatar"] = avatars.get(sid, "")
+    for pid, name, avatar in conn.execute(
+        f"SELECT uid, name, avatar FROM zalo_people WHERE account_uid = ? AND uid IN ({marks});", (uid, *ids)
+    ):
+        if name:
+            names.setdefault(pid, name)
+        if avatar:
+            avatars.setdefault(pid, avatar)
+    return names, avatars
+
+
+def save_people(items: list[dict[str, Any]]) -> int:
+    """Remember the name / avatar of Zalo users (a group's member list). A blank value keeps what was known."""
+    now = _now()
+    saved = 0
+    with _conn() as conn:
+        uid = _active_uid(conn)
+        if not uid:
+            return 0
+        for item in items:
+            pid = str(item.get("uid") or "").strip()
+            name = str(item.get("name") or "").strip()
+            avatar = str(item.get("avatar") or "").strip()
+            if not pid or pid == uid or not (name or avatar):
+                continue
+            conn.execute(
+                "INSERT INTO zalo_people (account_uid, uid, name, avatar, updated_at) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(account_uid, uid) DO UPDATE SET "
+                "name = CASE WHEN excluded.name != '' THEN excluded.name ELSE name END, "
+                "avatar = CASE WHEN excluded.avatar != '' THEN excluded.avatar ELSE avatar END, "
+                "updated_at = excluded.updated_at;",
+                (uid, pid, name, avatar, now),
+            )
+            saved += 1
+    return saved
 
 
 def _attach_quotes(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
@@ -1488,10 +1540,10 @@ def receipt_summary(thread_id: str) -> dict[str, Any]:
             (uid, thread_id),
         ).fetchone()
         if not last:
-            return {"last_out_id": None, "status": "", "seen_by": []}
+            return {"last_out_id": None, "status": "", "seen_by": [], "seen_users": []}
         mark = (last[1], last[0])
         delivered = False
-        seen_by: list[str] = []
+        seen: list[tuple[str, str]] = []
         for reader, name, d_id, s_id in conn.execute(
             "SELECT uid, name, delivered_id, seen_id FROM zalo_receipts WHERE account_uid = ? AND thread_id = ?;",
             (uid, thread_id),
@@ -1500,13 +1552,21 @@ def receipt_summary(thread_id: str) -> dict[str, Any]:
                 continue
             s_pos = _position(conn, s_id)
             if s_pos and s_pos >= mark:
-                seen_by.append(name or reader)
+                seen.append((reader, name))
                 continue
             d_pos = _position(conn, d_id)
             if d_pos and d_pos >= mark:
                 delivered = True
-        status = "seen" if seen_by else "delivered" if delivered else "sent"
-        return {"last_out_id": last[0], "status": status, "seen_by": seen_by}
+        status = "seen" if seen else "delivered" if delivered else "sent"
+        # Receipts usually come without a name: look each reader up like a message sender.
+        names, avatars = _people(conn, [r for r, _ in seen])
+        users = [{"uid": r, "name": n or names.get(r, ""), "avatar": avatars.get(r, "")} for r, n in seen]
+        return {
+            "last_out_id": last[0],
+            "status": status,
+            "seen_by": [u["name"] or u["uid"] for u in users],
+            "seen_users": users,
+        }
 
 
 def _json_or_empty(raw: str) -> Any:

@@ -214,6 +214,7 @@ export const App: React.FC = () => {
               draftRequest={zaloDraft}
               onDraftHandled={(id) => setZaloDraft((prev) => (prev && prev.id === id ? null : prev))}
               onUnreadCountChange={setZaloUnreadCount}
+              onNavigateTab={handleNavigateTab}
             />
           )}
           {activeTab === 'gmail' && <GmailTab onUnreadCountChange={setGmailUnreadCount} />}

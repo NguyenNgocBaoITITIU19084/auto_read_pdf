@@ -44,3 +44,39 @@ def test_unnamed_photo_sender_takes_the_name_from_their_other_messages(client):
 
     items = client.get(f"/api/v1/zalo/conversations/{GROUP}/media?kind=image").json()["items"]
     assert [i["sender_name"] for i in items] == ["Kim Ngân"]
+
+
+def test_group_reader_without_a_name_is_named_in_the_receipt(client):
+    _incoming(client, "r1", "uid_kim", "Kim Ngân", content="chào anh")
+    out = client.post(
+        "/api/v1/zalo/messages/outgoing",
+        json={"thread_id": GROUP, "msg_id": "r_out", "content": "Dạ team nhận thông tin ạ", "status": "sent"},
+    )
+    assert out.status_code == 200
+    # Zalo's seen report carries only the reader's uid
+    client.post("/api/v1/zalo/receipts", json=[{"thread_id": GROUP, "uid": "uid_kim", "kind": "seen", "msg_ids": ["r_out"]}])
+
+    receipt = client.get(f"/api/v1/zalo/conversations/{GROUP}/receipts").json()
+    assert receipt["status"] == "seen"
+    assert receipt["seen_by"] == ["Kim Ngân"]
+    assert receipt["seen_users"] == [{"uid": "uid_kim", "name": "Kim Ngân", "avatar": ""}]
+
+
+def test_saved_member_faces_show_on_messages_and_readers(client):
+    _incoming(client, "p1", "uid_lan", "", content="em gửi ảnh")
+    saved = client.post(
+        "/api/v1/zalo/people",
+        json=[{"uid": "uid_lan", "name": "Lan", "avatar": "https://s120.zadn.vn/lan.jpg"}, {"uid": "", "name": "x"}],
+    )
+    assert saved.json() == {"saved": 1}
+    # a later list without the avatar keeps the one we know
+    client.post("/api/v1/zalo/people", json=[{"uid": "uid_lan", "name": "Lan Anh", "avatar": ""}])
+
+    msgs = client.get(f"/api/v1/zalo/conversations/{GROUP}/messages").json()
+    lan = [m for m in msgs if m["sender_id"] == "uid_lan"][0]
+    assert (lan["sender_name"], lan["sender_avatar"]) == ("Lan Anh", "https://s120.zadn.vn/lan.jpg")
+
+    client.post("/api/v1/zalo/messages/outgoing", json={"thread_id": GROUP, "msg_id": "p_out", "content": "ok", "status": "sent"})
+    client.post("/api/v1/zalo/receipts", json=[{"thread_id": GROUP, "uid": "uid_lan", "kind": "seen", "msg_ids": ["p_out"]}])
+    receipt = client.get(f"/api/v1/zalo/conversations/{GROUP}/receipts").json()
+    assert receipt["seen_users"] == [{"uid": "uid_lan", "name": "Lan Anh", "avatar": "https://s120.zadn.vn/lan.jpg"}]

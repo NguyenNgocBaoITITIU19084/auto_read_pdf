@@ -136,23 +136,65 @@ export const RecalledTag: React.FC<{ isOut: boolean }> = ({ isOut }) => {
   );
 };
 
-/** "Đã gửi / Đã nhận / Đã xem" under our last message; in a group, hover lists who saw it. */
-export const ReceiptLine: React.FC<{ receipt: ZaloReceiptSummary | null; isGroup: boolean }> = ({ receipt, isGroup }) => {
+/** "Đã gửi / Đã nhận / Đã xem" under our last message; in a group, the faces of who saw it (names on hover). */
+export const ReceiptLine: React.FC<{
+  receipt: ZaloReceiptSummary | null;
+  isGroup: boolean;
+  /** Name / avatar the chat already knows for a uid (group member list), used when the receipt has none. */
+  resolve?: (uid: string) => { name?: string; avatar?: string } | undefined;
+}> = ({ receipt, isGroup, resolve }) => {
   const { t } = useApp();
   if (!receipt || !receipt.status) return null;
   const label = t.zaloChat.receipt[receipt.status];
-  const title = receipt.status === 'seen' && receipt.seen_by.length ? fill(t.zaloChat.receipt.seenBy, { names: receipt.seen_by.join(', ') }) : undefined;
+  const seers =
+    receipt.status !== 'seen'
+      ? []
+      : receipt.seen_users?.length
+      ? receipt.seen_users.map((u) => {
+          const known = resolve?.(u.uid);
+          return { uid: u.uid, name: u.name || known?.name || '', avatar: u.avatar || known?.avatar || '' };
+        })
+      : receipt.seen_by.map((n) => {
+          const known = resolve?.(n);
+          return { uid: n, name: known?.name || n, avatar: known?.avatar || '' };
+        });
+  const names = seers.map((s) => s.name || 'Thành viên');
+  const title = names.length ? fill(t.zaloChat.receipt.seenBy, { names: names.join(', ') }) : undefined;
+  const shown = seers.slice(0, SEEN_FACES);
   return (
     <span
       data-testid="receipt-line"
       title={title}
-      className={`text-[10px] mt-0.5 ${receipt.status === 'seen' ? 'text-blue-500 font-semibold' : 'text-slate-400'}`}
+      className={`text-[10px] mt-0.5 inline-flex items-center gap-1 ${receipt.status === 'seen' ? 'text-blue-500 font-semibold' : 'text-slate-400'}`}
     >
       {label}
-      {isGroup && receipt.status === 'seen' && receipt.seen_by.length > 0 && ` · ${receipt.seen_by.length}`}
+      {isGroup && seers.length > 0 && (
+        <span className="inline-flex items-center -space-x-1" aria-label={title}>
+          {shown.map((s) => (
+            <span
+              key={s.uid}
+              className="w-4 h-4 rounded-full ring-1 ring-white dark:ring-slate-900 bg-slate-300 dark:bg-slate-600 overflow-hidden inline-flex items-center justify-center text-[7px] font-bold text-white"
+            >
+              {s.avatar ? (
+                <img src={s.avatar} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+              ) : (
+                (s.name || '?').trim().slice(0, 1).toUpperCase()
+              )}
+            </span>
+          ))}
+          {seers.length > shown.length && (
+            <span className="w-4 h-4 rounded-full ring-1 ring-white dark:ring-slate-900 bg-slate-200 dark:bg-slate-700 inline-flex items-center justify-center text-[7px] font-bold text-slate-600 dark:text-slate-200">
+              +{seers.length - shown.length}
+            </span>
+          )}
+        </span>
+      )}
+      {isGroup && seers.length === 1 && <span className="font-normal text-slate-500 dark:text-slate-400 truncate max-w-[10rem]">{names[0]}</span>}
     </span>
   );
 };
+
+const SEEN_FACES = 5;
 
 export type MessageAction = 'reply' | 'copy' | 'forward' | 'recall' | 'scan' | { react: string };
 

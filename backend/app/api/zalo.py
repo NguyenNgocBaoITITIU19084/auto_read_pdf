@@ -354,6 +354,17 @@ class ReceiptIn(BaseModel):
     msg_ids: list[str] = []
 
 
+class PersonIn(BaseModel):
+    uid: str
+    name: str = ""
+    avatar: str = ""
+
+
+@router.post("/people")
+def save_people(items: list[PersonIn]):
+    return {"saved": zalo_core.save_people([i.model_dump() for i in items])}
+
+
 @router.post("/receipts")
 def record_receipts(items: list[ReceiptIn]):
     return {"changed": zalo_core.record_receipts([i.model_dump() for i in items])}

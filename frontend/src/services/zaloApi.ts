@@ -85,6 +85,11 @@ export const markZaloConversationRead = async (threadId: string): Promise<ZaloCo
   return res.data;
 };
 
+/** Remember group members' names / avatars so group chats show faces offline too. */
+export const saveZaloPeople = async (people: { uid: string; name: string; avatar: string }[]): Promise<void> => {
+  if (people.length) await apiClient.post('/zalo/people', people);
+};
+
 export const markZaloConversationUnread = async (threadId: string): Promise<ZaloConversation> => {
   const res = await apiClient.post<ZaloConversation>(`/zalo/conversations/${encodeURIComponent(threadId)}/unread`);
   return res.data;

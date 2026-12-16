@@ -15,6 +15,8 @@ import {
   type SavedPlace,
 } from './ZaloCards';
 import { ZaloProfileCard, type ProfileTarget } from './ZaloProfileCard';
+import { BookingDetailModal } from '../booking/BookingDetailModal';
+import type { TabId } from '../common/Tabs';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -118,6 +120,7 @@ import {
   getZaloUnlinkedDrivers,
   markZaloConversationRead,
   markZaloConversationUnread,
+  saveZaloPeople,
   patchZaloConversation,
   saveZaloBookingSettings,
   scanZaloHistory,
@@ -165,6 +168,8 @@ interface ZaloTabProps {
   onUnreadCountChange?: (count: number) => void;
   /** Pop-out window: show only this conversation, no list or side panel. */
   soloThreadId?: string;
+  /** Lets the booking detail opened from "Việc hôm nay" jump to the Vessels tab */
+  onNavigateTab?: (tab: TabId, query?: string) => void;
 }
 
 const FILTER_OPTIONS: { id: Exclude<ZaloFilter, 'hidden'>; label: string }[] = [
@@ -376,6 +381,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   onDraftHandled,
   onUnreadCountChange,
   soloThreadId,
+  onNavigateTab,
 }) => {
   const { addToast } = useToast();
   const { t, collections, activeCollection } = useApp();
@@ -510,6 +516,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const [syncProgressText, setSyncProgressText] = useState('');
 
   const [todayTasks, setTodayTasks] = useState<BookingTask[]>([]);
+  // The booking a "Việc hôm nay" card was clicked for: shown whole in the booking detail modal
+  const [taskDetail, setTaskDetail] = useState<BookingTask | null>(null);
   const messagesBoxRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef<ZaloMessage[]>([]);
   messagesRef.current = messages;
@@ -1347,6 +1355,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       try {
         const list = await electronAPI.zaloGroupMembers({ groupId });
         if (selectedThreadIdRef.current === groupId) setGroupMembers({ groupId, list });
+        // kept in the database: the faces stay after a restart and while Zalo is offline
+        saveZaloPeople(list.map((x) => ({ uid: x.uid, name: x.name || '', avatar: x.avatar || '' }))).catch(() => {});
       } catch {
         // the picker still offers "@Tất cả"
       } finally {
@@ -1356,13 +1366,14 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     [electronAPI, groupMembers, membersLoading]
   );
 
-  // Senders without a name in the open group: the member list from Zalo names them.
+  // Senders / readers without a name or face in the open group: the member list from Zalo gives both.
   useEffect(() => {
     if (selectedConv?.thread_type !== 'group' || bridgeState.status !== 'connected') return;
-    if (messages.some((m) => m.direction === 'in' && !m.sender_name && m.sender_id)) {
-      void ensureGroupMembers(selectedConv.thread_id);
-    }
-  }, [messages, selectedConv, bridgeState.status, ensureGroupMembers]);
+    const missing =
+      messages.some((m) => m.direction === 'in' && m.sender_id && (!m.sender_name || !m.sender_avatar)) ||
+      (receipt?.seen_users || []).some((u) => !u.name || !u.avatar);
+    if (missing) void ensureGroupMembers(selectedConv.thread_id);
+  }, [messages, receipt, selectedConv, bridgeState.status, ensureGroupMembers]);
 
   const mentionList = useMemo(
     () =>
@@ -1777,6 +1788,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   // A quoted sender Zalo sent without a name: the group's member list, else a message of theirs we have.
   const quotedNameOf = (uid: string) =>
     openGroupMembers?.find((x) => x.uid === uid)?.name || messages.find((x) => x.sender_id === uid && x.sender_name)?.sender_name || '';
+  // Name / avatar of a uid for the "Đã xem" faces: the group's member list, else a message of theirs on screen.
+  const knownPerson = (uid: string) => {
+    const member = openGroupMembers?.find((x) => x.uid === uid);
+    if (member?.name && member.avatar) return member;
+    const msg = messages.find((x) => x.sender_id === uid && x.sender_name);
+    return msg ? { name: member?.name || msg.sender_name, avatar: member?.avatar || msg.sender_avatar || '' } : member;
+  };
   /** Scroll to a message on screen and flash it; say so when it is not loaded. */
   const jumpToMessage = (id: number) => {
     const el = document.getElementById(`zmsg-${id}`);
@@ -1863,7 +1881,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           </span>
           {group.some((m) => m.recalled_at) && <RecalledTag isOut={false} />}
           {isOut && receipt && group.some((m) => m.id === receipt.last_out_id) && (
-            <ReceiptLine receipt={receipt} isGroup={selectedConv?.thread_type === 'group'} />
+            <ReceiptLine receipt={receipt} isGroup={selectedConv?.thread_type === 'group'} resolve={knownPerson} />
           )}
         </div>
       </div>
@@ -2763,7 +2781,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     const recalled = !!m.recalled_at;
                     const receiptLine =
                       isOut && receipt?.last_out_id === m.id ? (
-                        <ReceiptLine receipt={receipt} isGroup={selectedConv?.thread_type === 'group'} />
+                        <ReceiptLine receipt={receipt} isGroup={selectedConv?.thread_type === 'group'} resolve={knownPerson} />
                       ) : null;
                     if (m.msg_type === 'call') {
                       return (
@@ -3342,14 +3360,27 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
               todayTasks.map((task) => (
                 <div
                   key={task.id}
-                  className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-1"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setTaskDetail(task)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setTaskDetail(task);
+                    }
+                  }}
+                  title="Bấm để xem toàn bộ thông tin booking"
+                  className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-1 cursor-pointer hover:border-blue-400 hover:bg-blue-50/50 dark:hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
                       {task['Booking No']}
                     </span>
                     <button
-                      onClick={() => insertTaskIntoComposer(task)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        insertTaskIntoComposer(task);
+                      }}
                       disabled={!selectedConv}
                       className="text-[10px] font-semibold text-blue-600 hover:underline disabled:opacity-40 cursor-pointer"
                     >
@@ -3374,6 +3405,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
         </div>
       </div>
       )}
+
+      <BookingDetailModal
+        isOpen={!!taskDetail}
+        onClose={() => setTaskDetail(null)}
+        booking={taskDetail}
+        onNavigateTab={onNavigateTab}
+      />
 
       {/* Scan older files when a chat starts being watched */}
       {historyPrompt && (

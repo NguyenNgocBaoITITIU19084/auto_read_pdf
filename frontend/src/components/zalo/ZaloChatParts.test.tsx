@@ -99,8 +99,21 @@ describe('quote, mentions, recalled, receipt', () => {
   it('shows seen with names in a group', () => {
     render(<ReceiptLine receipt={{ last_out_id: 1, status: 'seen', seen_by: ['An', 'Bình'] }} isGroup />);
     const el = screen.getByTestId('receipt-line');
-    expect(el.textContent).toBe('Đã xem · 2');
+    expect(el.textContent).toBe('Đã xemAB');
     expect(el.getAttribute('title')).toBe('Đã xem: An, Bình');
+  });
+
+  it('names a lone reader and fills a missing name from the group members', () => {
+    render(
+      <ReceiptLine
+        receipt={{ last_out_id: 1, status: 'seen', seen_by: ['u1'], seen_users: [{ uid: 'u1', name: '', avatar: '' }] }}
+        isGroup
+        resolve={(uid) => (uid === 'u1' ? { name: 'Kim Ngân', avatar: '' } : undefined)}
+      />
+    );
+    const el = screen.getByTestId('receipt-line');
+    expect(el.textContent).toBe('Đã xemKKim Ngân');
+    expect(el.getAttribute('title')).toBe('Đã xem: Kim Ngân');
   });
 
   it('shows nothing without an outgoing message', () => {

@@ -808,6 +808,8 @@ export interface ZaloReceiptSummary {
   last_out_id: number | null;
   status: '' | 'sent' | 'delivered' | 'seen';
   seen_by: string[];
+  /** Who saw it, with the name / avatar the app knows ('' when it knows none). */
+  seen_users?: { uid: string; name: string; avatar: string }[];
 }
 
 export interface ZaloGroupMember {
