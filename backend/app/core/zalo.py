@@ -662,8 +662,14 @@ def upsert_conversation(
     avatar: str = "",
     phone: str = "",
     driver_id: Optional[int] = None,
+    member_count: int = 0,
+    member_avatars: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     now = _now()
+    # groups: kept as the batch upsert keeps them (a count of 0 / no faces leaves what is stored)
+    count = int(member_count or 0)
+    faces = [str(a) for a in (member_avatars or []) if str(a or "").startswith("http")][:4]
+    faces_json = json.dumps(faces) if faces else ""
     with _conn() as conn:
         uid = _active_uid(conn)
         existing = _rows(conn, "SELECT * FROM zalo_conversations WHERE account_uid = ? AND thread_id = ?;", (uid, thread_id))
@@ -683,6 +689,8 @@ def upsert_conversation(
                     avatar = COALESCE(NULLIF(?, ''), avatar),
                     phone = COALESCE(NULLIF(?, ''), phone),
                     driver_id = ?,
+                    member_count = CASE WHEN ? > 0 THEN ? ELSE member_count END,
+                    member_avatars = COALESCE(NULLIF(?, ''), member_avatars),
                     updated_at = ?
                 WHERE account_uid = ? AND thread_id = ?;
                 """,
@@ -692,6 +700,9 @@ def upsert_conversation(
                     avatar,
                     phone,
                     resolved_driver_id,
+                    count,
+                    count,
+                    faces_json,
                     now,
                     uid,
                     thread_id,
@@ -701,11 +712,12 @@ def upsert_conversation(
             conn.execute(
                 """
                 INSERT INTO zalo_conversations
-                    (account_uid, thread_id, thread_type, display_name, avatar, phone, driver_id, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                    (account_uid, thread_id, thread_type, display_name, avatar, phone, driver_id, member_count,
+                     member_avatars, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (uid, thread_id, thread_type or "user", display_name or thread_id, avatar, phone,
-                 resolved_driver_id, now),
+                 resolved_driver_id, count, faces_json, now),
             )
     return get_conversation(thread_id)  # type: ignore[return-value]
 

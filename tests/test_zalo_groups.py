@@ -38,3 +38,17 @@ def test_left_route(zdb):
     listed = {c["thread_id"]: c for c in client.get("/api/v1/zalo/conversations").json()["items"]}
     assert listed["g2"]["left_at"]
     assert client.post("/api/v1/zalo/conversations/zz/left", json={"left": True}).status_code == 404
+
+
+def test_upsert_route_keeps_group_faces(zdb):
+    """POST /conversations takes the group's member count and faces (it used to fail with 500 on them)."""
+    from backend.app.main import app
+    client = TestClient(app)
+    faces = ["https://a/1.jpg", "https://a/2.jpg", "https://a/3.jpg"]
+    r = client.post("/api/v1/zalo/conversations",
+                    json={"thread_id": "g3", "thread_type": "group", "display_name": "N", "member_count": 7, "member_avatars": faces})
+    assert r.status_code == 200
+    assert r.json()["member_count"] == 7 and r.json()["member_avatars"] == faces
+    # an update without them keeps what is stored
+    r = client.post("/api/v1/zalo/conversations", json={"thread_id": "g3", "thread_type": "group", "display_name": "N2"})
+    assert r.json()["member_count"] == 7 and r.json()["member_avatars"] == faces
