@@ -91,7 +91,7 @@ def test_flags_and_review(client):
     stray = next(i for i in data["items"] if i["odo"] == 7000)
     client.post(f"/api/v1/fuel/entries/{stray['id']}/status", json={"status": "dismissed"})
     counts = _entries(client)["counts"]
-    assert counts == {"all": 2, "review": 0, "dismissed": 1}
+    assert counts == {"all": 2, "waiting": 0, "review": 0, "confirmed": 1, "dismissed": 1}
 
 
 def test_recalled_message_is_flagged(client):

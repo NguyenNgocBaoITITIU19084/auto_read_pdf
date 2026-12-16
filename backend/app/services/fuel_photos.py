@@ -128,6 +128,37 @@ def kick() -> int:
     return len(ids)
 
 
+def run_around(conn, msg: dict) -> list[dict]:
+    """The photos the same person sent in a row around this one (no gap over RUN_GAP_MINUTES), in send order."""
+    sender = msg.get("sender_id") or msg.get("sender_name") or ""
+    cols = "id, account_uid, thread_id, sender_id, sender_name, msg_type, content, media_url, created_at"
+    rows = _rows(conn, f"""
+        SELECT {cols} FROM zalo_messages
+        WHERE account_uid = ? AND thread_id = ? AND msg_type = 'image' AND COALESCE(NULLIF(sender_id, ''), sender_name) = ?
+          AND created_at BETWEEN datetime(?, '-6 hours') AND datetime(?, '+6 hours')
+        ORDER BY created_at, id;
+    """, (msg.get("account_uid") or "", msg.get("thread_id") or "", sender, msg["created_at"], msg["created_at"]))
+    at = next((i for i, r in enumerate(rows) if r["id"] == msg["id"]), None)
+    if at is None:
+        return [msg]
+    lo = hi = at
+    while lo > 0 and _minutes(rows[lo - 1]["created_at"], rows[lo]["created_at"]) <= RUN_GAP_MINUTES:
+        lo -= 1
+    while hi < len(rows) - 1 and _minutes(rows[hi]["created_at"], rows[hi + 1]["created_at"]) <= RUN_GAP_MINUTES:
+        hi += 1
+    return rows[lo:hi + 1]
+
+
+def reset_for_reread(conn, message_id: int) -> bool:
+    """A photo already handled without becoming part of a row (unreadable, or judged not part of a fill) is read
+    again. A photo that is proof of a row is left alone."""
+    cur = conn.execute(
+        "UPDATE fuel_photos SET status = 'queued', assembled = 0, error = '', updated_at = ? "
+        "WHERE message_id = ? AND entry_id IS NULL AND status IN (?, ?, ?);",
+        (now_vn_str(), message_id, DONE, UNREAD, ERROR))
+    return bool(cur.rowcount)
+
+
 def requeue_failed() -> int:
     """The "read again" button: photos nobody could read (or that failed to download) are read again."""
     with db.get_connection() as conn:

@@ -63,7 +63,7 @@ import { useToast } from '../../context/ToastContext';
 import { useApp } from '../../context/AppContext';
 import { useImageQueue } from '../../context/ImageQueueContext';
 import { ImageBookingModal } from '../booking/ImageBookingModal';
-import { getBookingTasksApi, getZaloArchiveApi, setFuelWatchApi } from '../../services/api';
+import { getBookingTasksApi, getZaloArchiveApi, readFuelMessageApi, setFuelWatchApi } from '../../services/api';
 import { ZaloTemplateManager, type TemplateSelection } from './ZaloTemplateManager';
 import { BookingFillSearch } from './BookingFillSearch';
 import { ZaloMediaPanel } from './ZaloMediaPanel';
@@ -1342,6 +1342,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       composerRef.current?.focus();
     } else if (action === 'scan') {
       await handleScanMessage(m);
+    } else if (action === 'fuel') {
+      await handleReadFuel(m);
     } else if (action === 'forward') {
       setForwardFor(m);
     } else if (action === 'recall') {
@@ -1694,6 +1696,25 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       addToast(`Đang quét ${res.queued} tệp cũ trong "${target.display_name}"`, 'info');
     } catch {
       addToast('Không quét được tệp cũ', 'error');
+    }
+  };
+
+  /** Right-click "Đọc vào sổ đổ dầu": this message (a photo: its whole run) into the fuel log, in any chat. */
+  const handleReadFuel = async (m: ZaloMessage) => {
+    try {
+      const r = await readFuelMessageApi(m.id);
+      if (r.status === 'exists') addToast('Tin này đã có trong sổ đổ dầu (tab Đổ dầu)', 'info');
+      else if (r.status === 'nothing') addToast('Không thấy số lít, số phiếu, số xe hay ODO trong tin này', 'info');
+      else if (r.status === 'added') {
+        const p = r.parsed;
+        const bits = [p?.plate, p?.liters != null ? `${p.liters} lít` : '', p?.ticket_no ? `phiếu ${p.ticket_no}` : '',
+          p?.odo != null ? `ODO ${p.odo}` : ''].filter(Boolean).join(', ');
+        addToast(`Đã thêm vào sổ đổ dầu${bits ? `: ${bits}` : ''}`, 'success');
+      } else {
+        addToast(`Đang đọc ${r.photos} ảnh gửi liền nhau, vài phút nữa xem ở tab Đổ dầu`, 'success');
+      }
+    } catch (e: any) {
+      addToast(e?.response?.data?.detail || 'Không đọc được tin này vào sổ đổ dầu', 'error');
     }
   };
 
@@ -3645,6 +3666,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           y={msgMenu.y}
           connected={isConnected}
           canScan={isBookingCandidate(msgMenu.m)}
+          canFuel={(msgMenu.m.msg_type === 'text' && !!msgMenu.m.content?.trim()) || messageHasImage(msgMenu.m)}
           onAction={(action) => void handleMessageAction(msgMenu.m, action)}
           onClose={() => setMsgMenu(null)}
         />

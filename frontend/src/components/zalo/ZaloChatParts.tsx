@@ -1,7 +1,7 @@
 // Pieces of the Zalo chat: call bubble, quote, mentions, recalled tag, read receipt, the message menu,
 // the reply bar, the forward dialog and the @mention picker.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, CornerUpLeft, Forward, Phone, PhoneMissed, RotateCcw, ScanLine, Search, Users, Video, X } from 'lucide-react';
+import { Copy, CornerUpLeft, Forward, Fuel, Phone, PhoneMissed, RotateCcw, ScanLine, Search, Users, Video, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { ZaloConversation, ZaloGroupMember, ZaloMessage, ZaloReceiptSummary } from '../../types';
 import { zaloMessageMediaUrl } from '../../services/zaloApi';
@@ -211,7 +211,7 @@ export const ReceiptLine: React.FC<{
 
 const SEEN_FACES = 5;
 
-export type MessageAction = 'reply' | 'copy' | 'forward' | 'recall' | 'scan' | { react: string };
+export type MessageAction = 'reply' | 'copy' | 'forward' | 'recall' | 'scan' | 'fuel' | { react: string };
 
 /** Right-click menu of one message. */
 export const MessageMenu: React.FC<{
@@ -221,9 +221,11 @@ export const MessageMenu: React.FC<{
   connected: boolean;
   /** A photo or PDF that can be read for a booking (works offline: the file is in the archive). */
   canScan?: boolean;
+  /** A text or photo that can be read into the fuel log (works in any chat, watched or not). */
+  canFuel?: boolean;
   onAction: (action: MessageAction) => void;
   onClose: () => void;
-}> = ({ m, x, y, connected, canScan = false, onAction, onClose }) => {
+}> = ({ m, x, y, connected, canScan = false, canFuel = false, onAction, onClose }) => {
   const { t } = useApp();
   const ref = useRef<HTMLDivElement | null>(null);
   const state = menuState(m, connected);
@@ -304,6 +306,21 @@ export const MessageMenu: React.FC<{
         >
           <ScanLine className="w-3.5 h-3.5" />
           {t.zaloChat.menu.scan}
+        </button>
+      )}
+      {canFuel && (
+        <button
+          type="button"
+          role="menuitem"
+          title={t.zaloChat.menu.fuelHint}
+          onClick={() => {
+            onAction('fuel');
+            onClose();
+          }}
+          className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          <Fuel className="w-3.5 h-3.5 text-amber-500" />
+          {t.zaloChat.menu.fuel}
         </button>
       )}
       {item('forward', Forward)}

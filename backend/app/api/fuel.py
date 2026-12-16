@@ -47,7 +47,7 @@ def _run(fn, *args):
 
 @router.get("/entries")
 def list_entries(date_from: str = Query(""), date_to: str = Query(""), view: str = Query("all")):
-    if view not in ("all", "review", "dismissed"):
+    if view not in ("all", "waiting", "review", "confirmed", "dismissed"):
         raise HTTPException(status_code=400, detail="view không hợp lệ")
     res = fuel.list_entries(*_range(date_from, date_to), view)
     res["photos"] = fuel_photos.summary()
@@ -67,6 +67,12 @@ def update_entry(entry_id: int, body: EntryIn):
 @router.post("/entries/{entry_id}/status")
 def set_status(entry_id: int, body: StatusIn):
     return _run(fuel.set_status, entry_id, body.status)
+
+
+@router.post("/messages/{message_id}/read")
+def read_message(message_id: int):
+    """Right-click "read into the fuel log" on a Zalo message."""
+    return _run(fuel.read_message, message_id)
 
 
 @router.get("/entries/{entry_id}/evidence")

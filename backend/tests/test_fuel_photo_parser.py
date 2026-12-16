@@ -117,3 +117,38 @@ def test_run_of_photos_for_three_trucks():
 def test_run_without_any_plate_is_one_fill():
     fills = assemble([_p(1, PUMP), _p(2, DASH)])
     assert len(fills) == 1 and fills[0]["plate"] == "" and fills[0]["liters"] == 400.0 and fills[0]["odo"] == 54381
+
+
+# the rigid trucks' fuel app (2026-12-16, xe tải 51C43129): its form carries the ticket code with a dash
+TRUCK_FORM = """Thông tin đổ dầu
+Mã phiếu: CD-2612183
+Ngày lập phiếu: 16/12/2026 lúc
+Cây xăng *
+CÂY DẦU TRASAS
+Nhiên liệu *
+DẦU DO 0.5%
+Số xe *
+51C43129
+Nhập số lượng *
+50
+Nhập số KM hiện tại *
+446,086
+Chứng từ *
+Đóng
+Lưu"""
+
+
+def test_truck_form_gives_its_dashed_ticket_code():
+    r = read_photo_text(TRUCK_FORM)
+    assert (r["kind"], r["ticket_no"], r["plate"], r["liters"], r["odo"]) == (
+        "form", "CD-2612183", "51C43129", 50.0, 446086)
+
+
+def test_dashed_ticket_code_on_a_ticket_screen():
+    r = read_photo_text("TẠO PHIẾU THÀNH CÔNG\nMã phiếu CD-2612183\nSố xe 51C-431.29\nSố lượng 50 Lít")
+    assert (r["kind"], r["ticket_no"], r["liters"]) == ("ticket", "CD-2612183", 50.0)
+
+
+def test_ticket_key_ignores_how_it_was_typed():
+    from backend.app.services.fuel_photo_parser import ticket_key
+    assert ticket_key("cd 2612183") == ticket_key("CD-2612183") == "CD2612183"

@@ -122,8 +122,9 @@ def parse_fuel_message(text: str) -> dict:
             take(m)
 
     ticket = ""
-    m = _TICKET.search(work)
-    if m and re.search(r"\d", m.group(1)):
+    # "hình phiếu kèm ODO, Mã phiếu CD-2612183": the first "phiếu" followed by a code with digits
+    m = next((t for t in _TICKET.finditer(work) if re.search(r"\d", t.group(1))), None)
+    if m:
         ticket = m.group(1).strip(".-/").upper()
         take(m)
 

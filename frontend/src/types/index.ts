@@ -1409,8 +1409,28 @@ export interface HitchResult extends FleetTrailer {
 // Fuel log (sổ đổ dầu): reports read from watched Zalo chats or typed by hand
 // ---------------------------------------------------------------------------
 export type FuelWarning = 'missing_liters' | 'missing_ticket' | 'missing_plate' | 'missing_odo' | 'unknown_plate'
-  | 'odo_backwards' | 'duplicate_ticket' | 'recalled' | 'unusual_consumption';
+  | 'odo_backwards' | 'duplicate_ticket' | 'recalled' | 'unusual_consumption' | 'liters_mismatch' | 'odo_mismatch'
+  | 'guard_late';
 export type FuelStatus = 'new' | 'confirmed' | 'dismissed';
+/** waiting = the dispatcher's ticket is in, the guard has not reported the fill yet */
+export type FuelStage = 'waiting' | 'filled';
+export type FuelProofSlot = 'ticket' | 'plate' | 'pump' | 'odo';
+/** The photo standing for one slot of a fill's proof, with what was read from it */
+export interface FuelProofPhoto {
+  message_id: number;
+  media_url: string;
+  archive_status: ZaloArchiveStatus | '';
+  /** ticket | form | plate | pump | odometer */
+  kind: string;
+  plate: string;
+  liters: number | null;
+  ticket_no: string;
+  odo: number | null;
+}
+export type FuelProof = Partial<Record<FuelProofSlot, FuelProofPhoto>> & {
+  /** a typed message that is part of the row */
+  text?: number;
+};
 export interface FuelEntry {
   id: number;
   message_id: number | null;
@@ -1441,10 +1461,17 @@ export interface FuelEntry {
   l_per_100km: number | null;
   warnings: FuelWarning[];
   needs_review: boolean;
+  proof: FuelProof;
+  stage: FuelStage;
+  /** 'tractor' (đầu kéo) | 'truck' (xe tải) | '' (not in the fleet) */
+  vehicle_category: string;
 }
+export type FuelView = 'all' | 'waiting' | 'review' | 'confirmed' | 'dismissed';
 export interface FuelEntriesResponse {
   items: FuelEntry[];
-  counts: { all: number; review: number; dismissed: number };
+  counts: Record<FuelView, number>;
+  /** the period's fills (tickets still waiting and dismissed rows left out) */
+  totals?: { fills: number; liters: number; trucks: number };
   /** photos of watched chats: being read, read and waiting for their run to end, unreadable */
   photos?: { reading: number; waiting: number; unread: number };
 }

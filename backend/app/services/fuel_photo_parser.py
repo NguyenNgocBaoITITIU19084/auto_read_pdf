@@ -25,7 +25,8 @@ KIND_LABELS = {
     "plate": "Ảnh biển số", "other": "Ảnh",
 }
 
-_TICKET_CODE = re.compile(r"(?<![a-z0-9])([a-z]{2,4}\d{6,})(?![a-z0-9])")
+# FLM000043044 (container trucks' app) or CD-2612183 (rigid trucks' app)
+_TICKET_CODE = re.compile(r"(?<![a-z0-9])([a-z]{2,4})(-?)(\d{6,})(?![a-z0-9])")
 _DATE_TIME = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})\D{0,12}?(\d{1,2})[:h](\d{2})")
 _LITERS = re.compile(r"(\d[\d.,]*)\s*(?:lit|lít|ltr|l)(?![a-z%])")
 _ODO = re.compile(r"(?<![a-z])(?:odo|o\.d\.o)\s*[:\-]?\s*(\d[\d.,\s]{2,10}\d)\s*(?:km)?")
@@ -33,6 +34,16 @@ _KM_NUM = re.compile(r"(\d{1,3}(?:[.,\s]\d{3})+|\d{4,7})\s*km")
 _DECIMAL = re.compile(r"(?<![\d.,])(\d{1,5}[.,]\d{2})(?![\d])")
 _GROUPED = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+|\d{4,7})(?![\d.,])")
 _SMALL = re.compile(r"(?m)^\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*$")
+
+
+def ticket_code(m: re.Match) -> str:
+    """'flm000043044' -> 'FLM000043044', 'cd-2612183' -> 'CD-2612183'."""
+    return f"{m.group(1)}{m.group(2)}{m.group(3)}".upper()
+
+
+def ticket_key(ticket: str) -> str:
+    """The same ticket however it was typed: 'cd 2612183', 'CD-2612183' -> 'CD2612183'."""
+    return re.sub(r"[^A-Z0-9]", "", (ticket or "").upper())
 
 
 def _plates(text: str) -> list[str]:
@@ -59,15 +70,22 @@ def read_photo_text(text: str) -> dict:
     for p in _PLATE_RE.finditer(bare):
         bare = bare.replace(p.group(0), " ")
 
-    if "phieu" in f and _TICKET_CODE.search(f):
+    code = _TICKET_CODE.search(f) if "phieu" in f else None
+    if code:
+        # the ticket code's digits are no litres, km or ODO
+        bare = bare.replace(code.group(0), " ")
+    is_form = "km hien tai" in f or "so km" in f or ("nhap so" in f and "km" in f)
+    if code and not is_form:
         out["kind"] = "ticket"
-        out["ticket_no"] = _TICKET_CODE.search(f).group(1).upper()
+        out["ticket_no"] = ticket_code(code)
         out["at"] = _when(f)
         out["plate"] = plates[0] if plates else ""
         m = _LITERS.search(bare.replace("0.5%", " "))
         out["liters"] = parse_liters(m.group(1)) if m else None
-    elif "km hien tai" in f or "so km" in f or ("nhap so" in f and "km" in f):
+    elif is_form:
+        # the fuel app's form: the rigid trucks' one also carries the ticket code ("Mã phiếu: CD-2612183")
         out["kind"] = "form"
+        out["ticket_no"] = ticket_code(code) if code else ""
         out["plate"] = plates[0] if plates else ""
         nums = [g for g in _GROUPED.findall(bare)]
         if nums:

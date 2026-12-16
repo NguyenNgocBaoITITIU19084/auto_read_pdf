@@ -63,3 +63,11 @@ def test_chat_is_not_a_report():
     assert not looks_like_fuel_report(parse_fuel_message("Xe 51C12345 vào cổng lúc 8h"))
     assert not looks_like_fuel_report(parse_fuel_message("anh ơi mai có hàng không"))
     assert looks_like_fuel_report(parse_fuel_message("51C12345 đổ 200 lít"))
+
+
+def test_ticket_after_an_earlier_word_phieu():
+    # the dispatcher's note of 2026-12-16: the first "phiếu" is followed by a word, the code comes later
+    from backend.app.services.fuel_parser import parse_fuel_message
+    r = parse_fuel_message("như này là xe tải, hình phiếu kèm ODO\nMã phiếu CD-2612183")
+    assert (r["ticket_no"], r["odo"], r["liters"]) == ("CD-2612183", None, None)
+    assert parse_fuel_message("thông thường điều phối/qly sẽ gửi hình phiếu lên trc (hoặc gửi riêng)")["fields"] == 0
