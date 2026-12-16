@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Layers, Loader2, Plus, Settings2 } from 'lucide-react';
+import { Anchor, Download, Layers, Loader2, Plus, Settings2 } from 'lucide-react';
 import { Modal } from './Modal';
 import { useApp } from '../../context/AppContext';
 import { useConfirm } from '../../hooks/useConfirm';
-import { exportColumnsExcelApi, exportTemplatesApi } from '../../services/api';
+import {
+  exportColumnsExcelApi, exportTemplatesApi, exportPortTemplateApi, getPortTemplatesApi, previewPortTemplateApi, PortTemplate,
+} from '../../services/api';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { tf } from '../../services/i18nFormat';
 import type { ExportColumn, ExportTab, ExportTemplate } from '../../types';
 import { TabColumn, buildDraft, buildExportRows, draftToColumns, resolveFilename } from './exportTemplates';
@@ -21,21 +24,37 @@ interface ExportModalProps {
   filenamePrefix?: string;
   /** Fills {collection} in file names */
   collectionName?: string;
+  /** Also offer the ports' container-registration sheets (rows must carry their booking `id`) */
+  portTemplates?: boolean;
 }
+
+const PORT_INPUT = 'w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500';
 
 /** Rows shown in the preview before exporting */
 const PREVIEW_ROWS = 10;
 
-/** A saved template's id, or 'all' for the built-in "every column" one */
-type Choice = number | 'all';
+/** A saved template's id, 'all' for the built-in "every column" one, or a port sheet ("port:cat_lai") */
+type Choice = number | 'all' | `port:${string}`;
 
 const lastTemplateKey = (tab: ExportTab) => `export_template_${tab}`;
 const readLast = (tab: ExportTab): Choice => {
   try {
     const v = localStorage.getItem(lastTemplateKey(tab));
+    if (v?.startsWith('port:')) return v as Choice;
     return v && /^\d+$/.test(v) ? Number(v) : 'all';
   } catch {
     return 'all';
+  }
+};
+
+/** Goods name and owner / phone the port sheets repeat on every row: remembered between exports */
+const PORT_FIELDS_KEY = 'port_template_fields';
+const readPortFields = (): { goods: string; owner: string } => {
+  try {
+    const v = JSON.parse(localStorage.getItem(PORT_FIELDS_KEY) || '{}');
+    return { goods: String(v?.goods || ''), owner: String(v?.owner || '') };
+  } catch {
+    return { goods: '', owner: '' };
   }
 };
 const writeLast = (tab: ExportTab, choice: Choice) => {
@@ -48,7 +67,7 @@ const writeLast = (tab: ExportTab, choice: Choice) => {
 
 /** Export dialog: pick a template, name the file, export. Templates are made and edited in their own window. */
 export const ExportModal: React.FC<ExportModalProps> = ({
-  isOpen, onClose, data, allColumns, tab, filenamePrefix = 'export_data', collectionName,
+  isOpen, onClose, data, allColumns, tab, filenamePrefix = 'export_data', collectionName, portTemplates = false,
 }) => {
   const { t, addToast } = useApp();
   const e = t.exportManager;
@@ -61,21 +80,34 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [manager, setManager] = useState<ManagerSelection | null>(null);
 
+  const [ports, setPorts] = useState<PortTemplate[]>([]);
+  const [goods, setGoods] = useState('');
+  const [owner, setOwner] = useState('');
+  const [portPreview, setPortPreview] = useState<{ headers: string[]; rows: string[][]; total: number } | null>(null);
+
   const chosen = typeof choice === 'number' ? templates.find((x) => x.id === choice) || null : null;
-  const select = (next: Choice, list = templates) => {
+  const port = typeof choice === 'string' && choice.startsWith('port:') ? ports.find((p) => `port:${p.id}` === choice) || null : null;
+  const select = (next: Choice, list = templates, portList = ports) => {
     const template = typeof next === 'number' ? list.find((x) => x.id === next) || null : null;
-    setChoice(template ? next : 'all');
-    setFileName(template?.filename || builtInFilename);
+    const nextPort = typeof next === 'string' ? portList.find((p) => `port:${p.id}` === next) || null : null;
+    setChoice(template || nextPort ? next : 'all');
+    setFileName(template?.filename || (nextPort ? `${nextPort.id.toUpperCase()}_{date}` : builtInFilename));
   };
 
   useEffect(() => {
     if (!isOpen) return;
     let alive = true;
-    exportTemplatesApi.list(tab)
-      .then((list) => {
+    if (portTemplates) {
+      const fields = readPortFields();
+      setGoods(fields.goods);
+      setOwner(fields.owner);
+    }
+    Promise.all([exportTemplatesApi.list(tab), portTemplates ? getPortTemplatesApi().catch(() => []) : Promise.resolve([])])
+      .then(([list, portList]) => {
         if (!alive) return;
         setTemplates(list);
-        select(readLast(tab), list);
+        setPorts(portList);
+        select(readLast(tab), list, portList);
       })
       .catch(() => {
         if (!alive) return;
@@ -87,6 +119,26 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, tab]);
+
+  // A port sheet is built by the server (one row per container): preview what it will write
+  const ids = useMemo(() => data.map((r) => r?.id).filter((id): id is number => typeof id === 'number'), [data]);
+  const portRequest = useDebouncedValue(port ? JSON.stringify({ template: port.id, ids, goods, owner }) : '', 300);
+  useEffect(() => {
+    if (!isOpen || !portRequest) return setPortPreview(null);
+    let alive = true;
+    previewPortTemplateApi(JSON.parse(portRequest), PREVIEW_ROWS)
+      .then((res) => alive && setPortPreview(res))
+      .catch((err) => alive && addToast(errorText(err, t.common.error), 'error'));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, portRequest]);
+  const portColumns = useMemo(
+    () => (portPreview?.headers || []).map((h, i) => ({ key: String(i), header: h, label: h, color: null, fill: 'header' as const, included: true })),
+    [portPreview],
+  );
+  const portRows = useMemo(() => (portPreview?.rows || []).map((r) => Object.fromEntries(r.map((v, i) => [String(i), v]))), [portPreview]);
 
   /** The chosen template's columns with their headers (blank = the table's label). */
   const columns: ExportColumn[] = useMemo(() => {
@@ -113,7 +165,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     const file = resolveFilename(fileName, { collection: collectionName, fallback: filenamePrefix });
     setBusy(true);
     try {
-      const blob = await exportColumnsExcelApi(buildExportRows(data, columns), columns, file);
+      const blob = port
+        ? await exportPortTemplateApi({ template: port.id, ids, goods, owner }, file)
+        : await exportColumnsExcelApi(buildExportRows(data, columns), columns, file);
+      if (port) {
+        try {
+          localStorage.setItem(PORT_FIELDS_KEY, JSON.stringify({ goods, owner }));
+        } catch { /* only a convenience */ }
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -212,6 +271,32 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   {e.noTemplatesHint}
                 </p>
               )}
+              {ports.length > 0 && (
+                <p className="pt-2 px-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{e.portTemplates}</p>
+              )}
+              {ports.map((p) => {
+                const active = choice === `port:${p.id}`;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => select(`port:${p.id}`)}
+                    className={`w-full text-left rounded-lg px-2.5 py-2 transition-colors ${
+                      active
+                        ? 'border border-primary-200 dark:border-primary-800 bg-primary-50 dark:bg-primary-950/50'
+                        : 'border border-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <span className={`flex items-center gap-1.5 text-xs font-semibold ${active ? 'text-primary-700 dark:text-primary-300' : 'text-slate-700 dark:text-slate-200'}`}>
+                      <Anchor className="w-3.5 h-3.5" />
+                      {p.label}
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-slate-500 dark:text-slate-400">{e.portTemplateHint}</span>
+                  </button>
+                );
+              })}
             </div>
           </aside>
 
@@ -220,12 +305,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{e.filePreview}</span>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {tf(e.filePreviewInfo, { shown: Math.min(PREVIEW_ROWS, data.length), rows: data.length, columns: previewColumns.length })}
+                {port
+                  ? tf(e.filePreviewInfo, { shown: portRows.length, rows: portPreview?.total ?? 0, columns: portColumns.length })
+                  : tf(e.filePreviewInfo, { shown: Math.min(PREVIEW_ROWS, data.length), rows: data.length, columns: previewColumns.length })}
               </span>
             </div>
             <div className="flex-1 min-h-0 flex flex-col">
-              <Preview columns={previewColumns} data={data} emptyText={e.noColumns} rows={PREVIEW_ROWS} className="flex-1 min-h-0" />
+              {port
+                ? <Preview columns={portColumns} data={portRows} emptyText={e.loadingPreview} rows={PREVIEW_ROWS} className="flex-1 min-h-0" raw />
+                : <Preview columns={previewColumns} data={data} emptyText={e.noColumns} rows={PREVIEW_ROWS} className="flex-1 min-h-0" />}
             </div>
+
+            {port && (
+              <div className="shrink-0 grid grid-cols-2 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <label className="block">
+                  <span className="block mb-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">{e.portGoods}</span>
+                  <input value={goods} onChange={(ev) => setGoods(ev.target.value)} className={PORT_INPUT} />
+                </label>
+                <label className="block">
+                  <span className="block mb-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">{e.portOwner}</span>
+                  <input value={owner} onChange={(ev) => setOwner(ev.target.value)} className={PORT_INPUT} />
+                </label>
+              </div>
+            )}
 
             <div className="shrink-0 pt-3 border-t border-slate-100 dark:border-slate-800">
               <FilenameField
@@ -239,7 +341,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
             <div className="shrink-0 flex items-center justify-between gap-3">
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {tf(e.rows, { count: data.length })} · {tf(e.columnsCount, { count: columns.length })}
+                {port
+                  ? `${tf(e.rows, { count: portPreview?.total ?? 0 })} · ${tf(e.portBookings, { count: ids.length })}`
+                  : `${tf(e.rows, { count: data.length })} · ${tf(e.columnsCount, { count: columns.length })}`}
               </span>
               <span className="flex items-center gap-2">
                 <button
@@ -252,7 +356,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <button
                   type="button"
                   onClick={() => void doExport()}
-                  disabled={busy || columns.length === 0 || data.length === 0}
+                  disabled={busy || data.length === 0 || (port ? ids.length === 0 : columns.length === 0)}
                   className="flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white shadow-sm"
                 >
                   {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}

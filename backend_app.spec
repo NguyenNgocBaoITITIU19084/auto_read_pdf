@@ -18,6 +18,9 @@ for _collect in (lambda: copy_metadata('APScheduler', recursive=True), lambda: c
     except Exception as _e:  # package missing -> warn instead of breaking the build
         print(f'WARNING: backend_app.spec data collection skipped: {_e}')
 
+# Port container-registration templates (bookings → EIR sheet)
+extra_datas += [('backend/app/resources/port_templates/*.xlsx', 'backend/app/resources/port_templates')]
+
 a = Analysis(
     ['backend/app/main.py'],
     pathex=[project_root],

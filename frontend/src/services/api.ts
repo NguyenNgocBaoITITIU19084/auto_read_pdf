@@ -150,6 +150,18 @@ export const setBookingStatusApi = async (ids: number[], status: BookingStatus):
 export const getBookingsByIds = async (ids: number[]): Promise<Booking[]> =>
   (await apiClient.post<Booking[]>('/bookings/by-ids', { ids }, { timeout: LONG_TIMEOUT })).data;
 
+export interface PortTemplate { id: string; label: string }
+export const getPortTemplatesApi = async (): Promise<PortTemplate[]> =>
+  (await apiClient.get<PortTemplate[]>('/bookings/port-templates')).data;
+
+export interface PortTemplateRequest { template: string; ids: number[]; goods: string; owner: string }
+/** The sheet's headers, its first rows and its row count (one per container). */
+export const previewPortTemplateApi = async (req: PortTemplateRequest, limit = 10): Promise<{ headers: string[]; rows: string[][]; total: number }> =>
+  (await apiClient.post(`/bookings/port-template-preview?limit=${limit}`, req, { timeout: LONG_TIMEOUT })).data;
+/** The port's container-registration sheet for these bookings, one row per container. */
+export const exportPortTemplateApi = async (req: PortTemplateRequest, filename: string): Promise<Blob> =>
+  (await apiClient.post('/bookings/export-port-template', { ...req, filename }, { responseType: 'blob', timeout: LONG_TIMEOUT })).data;
+
 /**
  * Extract booking fields from an image. Returns the full result
  * `{data, engine_used, warnings}` so callers can surface engine failures.

@@ -1471,6 +1471,7 @@ export const BookingTab: React.FC<BookingTabProps> = ({
         filenamePrefix={exportScope === 'selected' ? 'bookings_selected' : 'bookings'}
         tab="booking"
         collectionName={activeCollection?.name}
+        portTemplates
       />
 
       <MoveToCollectionModal

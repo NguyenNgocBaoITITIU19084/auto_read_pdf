@@ -649,11 +649,13 @@ export const Preview: React.FC<{
   rows?: number;
   /** Size of the scroll box */
   className?: string;
-}> = ({ columns, data, emptyText, rows: rowCount = PREVIEW_ROWS, className = 'max-h-32' }) => {
+  /** Show the cells as given (a blank stays blank) instead of as the table export writes them */
+  raw?: boolean;
+}> = ({ columns, data, emptyText, rows: rowCount = PREVIEW_ROWS, className = 'max-h-32', raw = false }) => {
   if (columns.length === 0) {
     return <p className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 px-3 py-3 text-center text-xs text-slate-500">{emptyText}</p>;
   }
-  const rows = buildExportRows(data.slice(0, rowCount), columns);
+  const rows = raw ? data.slice(0, rowCount) : buildExportRows(data.slice(0, rowCount), columns);
   return (
     <div className={`overflow-auto rounded-lg border border-slate-200 dark:border-slate-700 ${className}`}>
       <table className="text-[11px] border-collapse">

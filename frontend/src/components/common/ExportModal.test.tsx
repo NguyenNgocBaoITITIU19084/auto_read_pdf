@@ -8,13 +8,17 @@ vi.mock('../../context/AppContext', () => ({ useApp: () => ({ t: translations.vi
 const confirm = vi.fn();
 vi.mock('../../hooks/useConfirm', () => ({ useConfirm: () => confirm }));
 
-const { api, exportApi } = vi.hoisted(() => ({
+const { api, exportApi, portApi } = vi.hoisted(() => ({
   api: { list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn() },
   exportApi: vi.fn(),
+  portApi: { list: vi.fn(), preview: vi.fn(), export: vi.fn() },
 }));
 vi.mock('../../services/api', () => ({
   exportTemplatesApi: api,
   exportColumnsExcelApi: (...a: unknown[]) => exportApi(...a),
+  getPortTemplatesApi: (...a: unknown[]) => portApi.list(...a),
+  previewPortTemplateApi: (...a: unknown[]) => portApi.preview(...a),
+  exportPortTemplateApi: (...a: unknown[]) => portApi.export(...a),
 }));
 
 import { ExportModal } from './ExportModal';
@@ -44,6 +48,9 @@ beforeEach(() => {
   Object.values(api).forEach((f) => f.mockReset());
   api.list.mockResolvedValue([PLAN]);
   exportApi.mockReset().mockResolvedValue(new Blob(['x']));
+  portApi.list.mockReset().mockResolvedValue([{ id: 'cat_lai', label: 'Cát Lái (CTL)' }]);
+  portApi.preview.mockReset().mockResolvedValue({ headers: ['STT', 'SO_BOOK'], rows: [['1', 'BK1'], ['2', 'BK1']], total: 3 });
+  portApi.export.mockReset().mockResolvedValue(new Blob(['x']));
   (URL as any).createObjectURL = vi.fn(() => 'blob:x');
   (URL as any).revokeObjectURL = vi.fn();
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});   // no jsdom navigation
@@ -149,5 +156,29 @@ describe('ExportModal (quick export)', () => {
     await screen.findByText('Dài');
     const line = within(radio('Dài')).getByTitle(/^Cột 1, Cột 2, .*Cột 12$/);
     expect(line.className).toContain('truncate');
+  });
+
+  it('offers the port sheets only when asked', async () => {
+    open();
+    await screen.findByText('Đội xe');
+    expect(screen.queryByText('Cát Lái (CTL)')).toBeNull();
+  });
+
+  it('exports a port sheet with the goods / owner, remembering them', async () => {
+    localStorage.setItem('port_template_fields', JSON.stringify({ goods: 'GENCOM', owner: '' }));
+    open({ portTemplates: true, data: [{ id: 5, 'Booking No': 'BK1' }, { id: 2, 'Booking No': 'BK2' }] });
+    fireEvent.click(await screen.findByText('Cát Lái (CTL)'));
+    expect(screen.getByDisplayValue('CAT_LAI_{date}')).toBeInTheDocument();
+    expect(await screen.findByText('SO_BOOK')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(e.portOwner), { target: { value: 'HÙNG' } });
+    await waitFor(() => expect(portApi.preview).toHaveBeenLastCalledWith(
+      { template: 'cat_lai', ids: [5, 2], goods: 'GENCOM', owner: 'HÙNG' }, 10));
+    fireEvent.click(screen.getByRole('button', { name: e.export }));
+    await waitFor(() => expect(portApi.export).toHaveBeenCalled());
+    expect(portApi.export.mock.calls[0][0]).toEqual({ template: 'cat_lai', ids: [5, 2], goods: 'GENCOM', owner: 'HÙNG' });
+    expect(portApi.export.mock.calls[0][1]).toMatch(/^CAT_LAI_/);
+    expect(exportApi).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem('port_template_fields')!)).toEqual({ goods: 'GENCOM', owner: 'HÙNG' });
+    expect(localStorage.getItem('export_template_booking')).toBe('port:cat_lai');
   });
 });

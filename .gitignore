@@ -68,6 +68,7 @@ venv.bak/
 *.swo
 # Output files / Data files
 *.xlsx
+!backend/app/resources/port_templates/*.xlsx
 *.xls
 *.pdf
 

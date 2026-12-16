@@ -15,6 +15,7 @@ from backend.app.core.database import (
     get_bookings_calendar, get_booking_links,
 )
 from backend.app.schemas.models import BatchIdsRequest
+from backend.app.services.port_templates import PORT_TEMPLATES, export_port_template, sheet_grid
 from backend.app.services.extractor import (
     has_booking_fields, extract_booking_from_pdf_bytes as _extract_pdf_bytes, resolve_vessel_etd as _resolve_vessel_etd,
 )
@@ -174,6 +175,57 @@ def change_booking_status(req: SetStatusRequest):
 @router.post("/by-ids")
 def list_bookings_by_ids(payload: BatchIdsRequest):
     return get_bookings_by_ids(payload.ids)
+
+class PortTemplateExportRequest(BaseModel):
+    template: str
+    ids: List[int] = []
+    goods: str = ""
+    owner: str = ""
+    filename: str = ""
+
+
+def _port_template_bookings(req: PortTemplateExportRequest) -> list:
+    if req.template not in PORT_TEMPLATES:
+        raise HTTPException(status_code=400, detail="Template cảng không hợp lệ")
+    by_id = {b["id"]: b for b in get_bookings_by_ids(req.ids)}
+    bookings = [by_id[i] for i in dict.fromkeys(req.ids) if i in by_id]
+    if not bookings:
+        raise HTTPException(status_code=400, detail="Chưa chọn booking nào")
+    # Containers ePort lookups found for each booking number fill container no, seal, size and weight
+    return [{**b, "containers": (get_booking_links(b["id"]) or {}).get("containers", [])} for b in bookings]
+
+
+@router.get("/port-templates")
+def list_port_templates():
+    return [{"id": k, "label": v["label"]} for k, v in PORT_TEMPLATES.items()]
+
+
+@router.post("/port-template-preview")
+def preview_port_template(req: PortTemplateExportRequest, limit: int = Query(10, ge=0, le=200)):
+    """The sheet's headers, its first rows and how many rows it has (one per container)."""
+    headers, grid = sheet_grid(req.template, _port_template_bookings(req), req.goods, req.owner)
+    return {"headers": headers, "rows": grid[:limit], "total": len(grid)}
+
+
+@router.post("/export-port-template")
+def export_bookings_port_template(req: PortTemplateExportRequest):
+    """The port's container-registration sheet for the bookings, one row per container, in the order of `ids`."""
+    from fastapi.responses import StreamingResponse
+    from urllib.parse import quote
+    from datetime import datetime
+
+    bookings = _port_template_bookings(req)
+    buf = export_port_template(req.template, bookings, req.goods, req.owner)
+    name = (req.filename or "").strip() or f"{req.template.upper()}_{datetime.now():%Y%m%d_%H%M}"
+    if not name.lower().endswith(".xlsx"):
+        name += ".xlsx"
+    logger.info(f"Port template {req.template}: {len(bookings)} booking(s)")
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=port_template.xlsx; filename*=UTF-8''{quote(name)}"},
+    )
+
 
 @router.post("/upload")
 async def upload_bookings(
