@@ -161,35 +161,50 @@ export const ReceiptLine: React.FC<{
   const names = seers.map((s) => s.name || 'Thành viên');
   const title = names.length ? fill(t.zaloChat.receipt.seenBy, { names: names.join(', ') }) : undefined;
   const shown = seers.slice(0, SEEN_FACES);
+  const faces = isGroup && seers.length > 0;
+  const face =
+    'w-4 h-4 rounded-full ring-1 ring-white dark:ring-slate-900 overflow-hidden inline-flex items-center justify-center text-[7px] font-bold';
+  // Hovering a face names that person, right away (a native tooltip takes a second and shows only once).
+  const tip = (text: string) => (
+    <span
+      role="tooltip"
+      className="pointer-events-none absolute bottom-full right-0 mb-1 z-30 hidden group-hover/face:block whitespace-nowrap rounded-md bg-slate-800 dark:bg-slate-700 px-2 py-1 text-[11px] font-medium text-white shadow-lg"
+    >
+      {text}
+    </span>
+  );
   return (
     <span
       data-testid="receipt-line"
-      title={title}
+      title={faces ? undefined : title}
+      aria-label={title}
       className={`text-[10px] mt-0.5 inline-flex items-center gap-1 ${receipt.status === 'seen' ? 'text-blue-500 font-semibold' : 'text-slate-400'}`}
     >
       {label}
-      {isGroup && seers.length > 0 && (
-        <span className="inline-flex items-center -space-x-1" aria-label={title}>
-          {shown.map((s) => (
-            <span
-              key={s.uid}
-              className="w-4 h-4 rounded-full ring-1 ring-white dark:ring-slate-900 bg-slate-300 dark:bg-slate-600 overflow-hidden inline-flex items-center justify-center text-[7px] font-bold text-white"
-            >
-              {s.avatar ? (
-                <img src={s.avatar} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-              ) : (
-                (s.name || '?').trim().slice(0, 1).toUpperCase()
-              )}
+      {faces && (
+        <span className="inline-flex items-center -space-x-1">
+          {shown.map((s, i) => (
+            <span key={s.uid} className="relative group/face inline-flex" data-testid="seen-face">
+              <span className={`${face} bg-slate-300 dark:bg-slate-600 text-white`}>
+                {s.avatar ? (
+                  <img src={s.avatar} alt={names[i]} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                ) : (
+                  (s.name || '?').trim().slice(0, 1).toUpperCase()
+                )}
+              </span>
+              {tip(names[i])}
             </span>
           ))}
           {seers.length > shown.length && (
-            <span className="w-4 h-4 rounded-full ring-1 ring-white dark:ring-slate-900 bg-slate-200 dark:bg-slate-700 inline-flex items-center justify-center text-[7px] font-bold text-slate-600 dark:text-slate-200">
-              +{seers.length - shown.length}
+            <span className="relative group/face inline-flex" data-testid="seen-face">
+              <span className={`${face} bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-200`}>
+                +{seers.length - shown.length}
+              </span>
+              {tip(names.slice(shown.length).join(', '))}
             </span>
           )}
         </span>
       )}
-      {isGroup && seers.length === 1 && <span className="font-normal text-slate-500 dark:text-slate-400 truncate max-w-[10rem]">{names[0]}</span>}
     </span>
   );
 };

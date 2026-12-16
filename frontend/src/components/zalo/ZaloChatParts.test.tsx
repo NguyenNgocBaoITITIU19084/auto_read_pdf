@@ -99,8 +99,12 @@ describe('quote, mentions, recalled, receipt', () => {
   it('shows seen with names in a group', () => {
     render(<ReceiptLine receipt={{ last_out_id: 1, status: 'seen', seen_by: ['An', 'Bình'] }} isGroup />);
     const el = screen.getByTestId('receipt-line');
-    expect(el.textContent).toBe('Đã xemAB');
-    expect(el.getAttribute('title')).toBe('Đã xem: An, Bình');
+    expect(el.getAttribute('aria-label')).toBe('Đã xem: An, Bình');
+    // each face names its reader on hover
+    const faces = screen.getAllByTestId('seen-face');
+    expect(faces).toHaveLength(2);
+    expect(faces[0].querySelector('[role=tooltip]')?.textContent).toBe('An');
+    expect(faces[1].querySelector('[role=tooltip]')?.textContent).toBe('Bình');
   });
 
   it('names a lone reader and fills a missing name from the group members', () => {
@@ -112,8 +116,8 @@ describe('quote, mentions, recalled, receipt', () => {
       />
     );
     const el = screen.getByTestId('receipt-line');
-    expect(el.textContent).toBe('Đã xemKKim Ngân');
-    expect(el.getAttribute('title')).toBe('Đã xem: Kim Ngân');
+    expect(el.getAttribute('aria-label')).toBe('Đã xem: Kim Ngân');
+    expect(screen.getByTestId('seen-face').querySelector('[role=tooltip]')?.textContent).toBe('Kim Ngân');
   });
 
   it('shows nothing without an outgoing message', () => {
