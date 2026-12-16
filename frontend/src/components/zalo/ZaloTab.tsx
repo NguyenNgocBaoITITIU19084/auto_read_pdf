@@ -2809,6 +2809,15 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       );
                     }
                     const msgCard = m.msg_type === 'contact' || m.msg_type === 'location' ? parseCard(m.card_json) : null;
+                    // A photo makes the bubble a card like Zalo's: picture edge to edge on top, caption wrapped to its width below.
+                    const hasImg = messageHasImage(m);
+                    const showText =
+                      !!m.content &&
+                      !msgCard &&
+                      !(m.msg_type === 'file' && m.media_url) &&
+                      !isVoiceMessage(m) &&
+                      !(m.msg_type === 'image' && m.media_url && isPhotoPlaceholder(m.content));
+                    const timeOnPhoto = hasImg && !showText && !recalled && !m.booking_no && !m.quote_json && !m.quote;
                     return (
                       <div key={m.id} className={`group flex ${isOut ? 'justify-end' : 'justify-start'}`}>
                         {renderSenderAvatar(m, named)}
@@ -2819,19 +2828,19 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                           onContextMenu={(e) => openMessageMenu(e, m)}
                           title={recalled ? zc.recalledHint : undefined}
                           // the app turns text selection off; message text stays selectable (copy, container lookup)
-                          className={`select-text rounded-xl px-3.5 py-2 text-xs shadow-sm ${
+                          className={`select-text rounded-xl text-xs shadow-sm ${
+                            hasImg ? 'inline-flex flex-col min-w-[12rem] max-w-[min(22rem,100%)] overflow-hidden' : 'px-3.5 py-2'
+                          } ${
                             isOut
                               ? 'bg-blue-600 text-white rounded-br-none'
                               : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-bl-none'
                           } ${recalled ? 'opacity-60 border-dashed' : ''}`}
                         >
-                          <QuoteBlock raw={m.quote_json} quote={m.quote} isOut={isOut} nameOf={quotedNameOf} onJump={jumpToMessage} />
-                          {m.msg_type === 'image' && !messageHasImage(m) && <ChatImagePending m={m} isOut={isOut} />}
-                          {messageHasImage(m) && (
+                          {hasImg && (
                             <button
                               type="button"
                               onClick={() => setLightboxId(m.id)}
-                              className="block mb-1.5 cursor-zoom-in"
+                              className="relative block cursor-zoom-in bg-slate-100 dark:bg-slate-900"
                               title="Bấm để xem ảnh lớn"
                             >
                               <img
@@ -2840,10 +2849,19 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                                 alt="Zalo media"
                                 onLoad={keepPinnedToBottom}
                                 onError={(e) => onArchivedImageError(e.currentTarget, m)}
-                                className="max-h-64 rounded-lg object-contain bg-slate-100 dark:bg-slate-900"
+                                className="block w-full max-h-80 object-contain"
                               />
+                              {timeOnPhoto && (
+                                <span className="absolute bottom-1.5 right-1.5 rounded-full bg-black/50 px-1.5 py-0.5 text-[10px] text-white">
+                                  {formatZaloDateTime(m.created_at)}
+                                </span>
+                              )}
                             </button>
                           )}
+                          {!timeOnPhoto && (
+                          <div className={hasImg ? 'w-0 min-w-full px-3 py-2' : ''}>
+                          <QuoteBlock raw={m.quote_json} quote={m.quote} isOut={isOut} nameOf={quotedNameOf} onJump={jumpToMessage} />
+                          {m.msg_type === 'image' && !hasImg && <ChatImagePending m={m} isOut={isOut} />}
                           {isVoiceMessage(m) && <ZaloVoiceNote src={zaloMessageMediaUrl(m)} isOut={isOut} />}
                           {msgCard?.kind === 'contact' && (
                             <ContactCardBlock card={msgCard} isOut={isOut} onMessage={openCardContact} onNotice={(t) => addToast(t, 'info')} />
@@ -2879,11 +2897,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                           {recalled && !m.content && !m.media_url && (
                             <div className={`italic ${isOut ? 'text-blue-100' : 'text-slate-400'}`}>{zc.recalledNoText}</div>
                           )}
-                          {m.content &&
-                            !msgCard &&
-                            !(m.msg_type === 'file' && m.media_url) &&
-                            !isVoiceMessage(m) &&
-                            !(m.msg_type === 'image' && m.media_url && isPhotoPlaceholder(m.content)) && (
+                          {showText && (
                             <div className={`whitespace-pre-wrap break-words leading-relaxed ${recalled ? 'line-through decoration-1' : ''}`}>
                               <MentionText
                                 content={m.content}
@@ -2903,6 +2917,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                             <span>{formatZaloDateTime(m.created_at)}</span>
                             {m.booking_no && <span className="font-semibold">#{m.booking_no}</span>}
                           </div>
+                          </div>
+                          )}
                         </div>
                         {!recalled && <ReactionBar reactions={m.reactions} isOut={isOut} />}
                         {renderBookingScan(m, isOut)}
