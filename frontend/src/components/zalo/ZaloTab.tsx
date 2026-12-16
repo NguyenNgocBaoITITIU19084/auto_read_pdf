@@ -431,6 +431,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     return () => window.removeEventListener('zalo-sound-changed', onChange);
   }, []);
   const [groupPanelOpen, setGroupPanelOpen] = useState(false);
+  // "Việc hôm nay" side panel starts folded to a thin strip every time; it opens only when clicked
+  const [tasksPanelOpen, setTasksPanelOpen] = useState(false);
+  const toggleTasksPanel = () => setTasksPanelOpen((v) => !v);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   // Bumped when Zalo reports a change in the open group, so its panel reloads.
   const [groupRefreshKey, setGroupRefreshKey] = useState(0);
@@ -3213,7 +3216,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             ? groupPanelOpen || mediaPanelOpen
               ? 'absolute inset-y-0 right-0 z-30 w-full max-w-sm shadow-xl'
               : 'hidden'
-            : 'w-72'
+            : groupPanelOpen || mediaPanelOpen || tasksPanelOpen
+              ? 'w-72'
+              : 'w-9'
         } border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col shrink-0 overflow-hidden`}>
           {groupPanelOpen && selectedConv?.thread_type === 'group' ? (
             <ZaloGroupPanel
@@ -3239,13 +3244,37 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 setLightboxId(id);
               }}
             />
+          ) : !tasksPanelOpen ? (
+            <button
+              onClick={toggleTasksPanel}
+              title="Mở Việc hôm nay (Chèn nhanh)"
+              aria-label="Mở Việc hôm nay"
+              className="flex-1 flex flex-col items-center gap-2 py-2.5 text-slate-500 hover:text-blue-600 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+              <span className="text-[11px] font-bold [writing-mode:vertical-rl]">
+                Việc hôm nay{todayTasks.length > 0 ? ` (${todayTasks.length})` : ''}
+              </span>
+            </button>
           ) : (
           <>
           <div className="px-3 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <span className="text-xs font-bold text-slate-700 dark:text-slate-200">Việc hôm nay (Chèn nhanh)</span>
-            <span title={t.tabs.zalo}>
-              <ShieldCheck className="w-4 h-4 text-emerald-500" />
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span title={t.tabs.zalo}>
+                <ShieldCheck className="w-4 h-4 text-emerald-500" />
+              </span>
+              {!soloThreadId && (
+                <button
+                  onClick={toggleTasksPanel}
+                  title="Thu gọn Việc hôm nay"
+                  aria-label="Thu gọn Việc hôm nay"
+                  className="p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
           <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
             {todayTasks.length === 0 ? (
