@@ -225,3 +225,85 @@ def test_guard_run_without_a_readable_ticket_joins_the_waiting_ticket_of_its_tru
     [row] = _entries(client)["items"]
     assert row["stage"] == "filled" and set(row["proof"]) == {"ticket", "plate", "pump", "odo"}
     assert row["ticket_no"] == "FLM000043044" and row["odo"] == 54381
+
+
+def test_three_people_must_match_and_retain_original_photo(client, monkeypatch):
+    from io import BytesIO
+
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGB", (2, 2)).save(buf, format="PNG")
+    image = buf.getvalue()
+    monkeypatch.setattr(fp, "_photo_bytes", lambda msg: (image + b"|" + msg["media_url"].rsplit("/", 1)[1].encode(), ""))
+    texts = {"ticket": TICKET, "plate": PLATE, "pump": PUMP + "\n16 Th12, 2026 10:13:55",
+             "dash": "ODO 35741 km", "wrong": "TỔNG SỐ 2600.00\nLÍT 390.00\nĐƠN GIÁ 5400\n16 Th12, 2026 10:13:55"}
+    monkeypatch.setattr(fp, "_local_ocr", lambda payload: texts[payload.rsplit(b"|", 1)[1].decode()])
+
+    _send(client, "ticket", "2026-12-16 09:52:00", sender="manager")
+    for who, hour, pump in (("driver", "10", "pump"), ("guard", "11", "wrong")):
+        for i, kind in enumerate(("plate", "dash", pump, "ticket")):
+            _send(client, kind, f"2026-12-16 {hour}:1{i}:55", sender=who)
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 11:25:00")
+    [row] = _entries(client)["items"]
+    base = f"/api/v1/fuel/entries/{row['id']}"
+    data = client.get(f"{base}/evidence").json()
+    assert len(data) == 9
+    assert all(photo["saved"] for photo in data)
+    filtered = client.get("/api/v1/fuel/entries", params={"sender": "driver", "q": "50E76004"}).json()
+    assert [item["id"] for item in filtered["items"]] == [row["id"]]
+    assert set(filtered["filter_options"]["senders"]) == {"manager", "driver", "guard"}
+    for sender in ("manager", "driver", "guard"):
+        photo = next(p for p in data if p["sender_name"] == sender and p["slot"] == "ticket")
+        assert client.put(f"{base}/evidence/{photo['id']}", json={
+            "role": sender, "slot": "ticket", "remember": True,
+        }).status_code == 200
+    [row] = _entries(client)["items"]
+    assert row["reconciliation"]["counts"] == {"manager": 1, "driver": 4, "guard": 4}
+    assert row["reconciliation"]["issues"] == ["liters"]
+    assert row["reconciliation"]["guard_sent_at"] == "2026-12-16 11:13:55"
+    assert row["reconciliation"]["actual_at"] == "2026-12-16 10:13:55"
+    assert client.post(f"{base}/status", json={"status": "confirmed"}).status_code == 400
+    assert _entries(client)["totals"]["fills"] == 0
+
+    photo = next(p for p in data if p["sender_name"] == "guard" and p["slot"] == "pump")
+    image_url = f"/api/v1/fuel/evidence/{photo['id']}/image"
+    assert client.get(image_url).content == image + b"|wrong"
+    source = "/api/v1/zalo/conversations/guard/messages"
+    exact = client.get(source, params={"around_id": photo["id"], "account_uid": "acc-test"})
+    assert photo["id"] in [m["id"] for m in exact.json()]
+    assert client.get(source, params={"around_id": photo["id"], "account_uid": "another"}).status_code == 409
+
+    assert client.put(f"{base}/evidence/{photo['id']}", json={
+        "role": "guard", "slot": "pump", "fields": {"liters": 400},
+    }).status_code == 200
+    [row] = _entries(client)["items"]
+    assert row["reconciliation"]["state"] == "matched"
+    response = client.post(f"{base}/status", json={"status": "confirmed"})
+    assert response.status_code == 200, response.text
+    assert (response.json()["liters"], response.json()["odo"]) == (400, 35741)
+    assert client.get("/api/v1/fuel/stats").json()["total"]["liters"] == 400
+
+    from backend.app.core.database import get_connection
+    with get_connection() as conn:
+        conn.execute("DELETE FROM zalo_messages WHERE id = ?", (photo["id"],))
+    assert client.get(image_url).content == image + b"|wrong"
+    saved = next(m for m in client.get(f"{base}/evidence").json() if m["id"] == photo["id"])
+    assert not saved["source_available"] and saved["zalo_message_id"]
+
+
+def test_two_tickets_for_same_truck_remain_separate(client, monkeypatch):
+    original_ocr = fp._local_ocr
+
+    def ocr(data):
+        if data == b"ticket2":
+            return TICKET.replace("FLM000043044", "FLM000043045").replace("400 Lít", "200 Lít")
+        return original_ocr(data)
+
+    monkeypatch.setattr(fp, "_local_ocr", ocr)
+    for kind, minute in (("ticket", "03"), ("ticket2", "05")):
+        _send(client, kind, f"2026-12-16 10:{minute}:00", sender="manager")
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 10:10:00")
+    assert {row["ticket_no"] for row in _entries(client)["items"]} == {"FLM000043044", "FLM000043045"}

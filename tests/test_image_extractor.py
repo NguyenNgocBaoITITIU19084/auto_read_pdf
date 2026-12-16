@@ -290,6 +290,7 @@ def test_available_ocr_engines_requires_swift_on_path(monkeypatch):
 
 
 def _on_windows(monkeypatch, major=10):
+    monkeypatch.setattr(ie, "_tesseract_command", lambda: None)
     monkeypatch.setattr(ie.sys, "platform", "win32")
     monkeypatch.setattr(ie.sys, "getwindowsversion", lambda: SimpleNamespace(major=major), raising=False)
     monkeypatch.setattr(ie, "_windows_powershell", lambda: r"C:\\Windows\\powershell.exe")
@@ -470,6 +471,48 @@ def test_real_windows_ocr_reads_a_container_number():
     assert "533004" in text.replace(" ", ""), text
 
 
+def test_fuel_ocr_uses_windows_engine_to_retry_the_pump_display(monkeypatch):
+    from backend.app.services import fuel_photos
+
+    monkeypatch.setattr(ie, "available_ocr_engines", lambda: ["windows"])
+    output = iter(("16 Th12, 2026 10:13:55", "TỔNG SỐ\nLÍT\nĐƠN GIÁ", "400.00", "4 00.00"))
+    monkeypatch.setattr(ie, "_ocr_windows", lambda _data, _timeout: next(output))
+
+    buf = io.BytesIO()
+    Image.new("RGB", (900, 1200), "white").save(buf, "PNG")
+    read = fuel_photos.read_photo_text(fuel_photos._local_ocr(buf.getvalue()))
+    assert (read["kind"], read["liters"], read["at"]) == ("pump", 400, "2026-12-16 10:13:55")
+
+
+@pytest.mark.skipif(ie.sys.platform != "win32", reason="runs Windows.Media.Ocr on a fuel ticket")
+def test_real_windows_ocr_reads_a_fuel_ticket(monkeypatch):
+    from PIL import ImageDraw, ImageFont
+    from backend.app.services import fuel_photos
+
+    if "windows" not in ie.available_ocr_engines():
+        pytest.skip("Windows PowerShell 5.1 is unavailable")
+    font = ImageFont.truetype(r"C:\Windows\Fonts\arial.ttf", 70)
+    image = Image.new("RGB", (1120, 640), "white")
+    ImageDraw.Draw(image).multiline_text(
+        (45, 45),
+        "TAO PHIEU THANH CONG\nMa phieu FLM000043044\nSo xe 50E-760.04\nSo luong 400 Lit",
+        fill="black", font=font, spacing=18,
+    )
+    buf = io.BytesIO()
+    image.save(buf, "PNG")
+    data = buf.getvalue()
+    # Run the normal fuel path with the native recognizer only.
+    monkeypatch.setattr(ie, "available_ocr_engines", lambda: ["windows"])
+    try:
+        ie._ocr_windows(data, 30)
+    except ie.OcrLanguageMissing:
+        pytest.skip("Windows image has no OCR recognizer language installed")
+    read = fuel_photos.read_photo_text(fuel_photos._local_ocr(data))
+    assert (read["kind"], read["ticket_no"], read["plate"], read["liters"]) == (
+        "ticket", "FLM000043044", "50E-760.04", 400,
+    )
+
+
 LIVE = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.5-flash-lite",
         "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.1-flash-image"]
 
@@ -549,3 +592,23 @@ def test_booking_reader_uses_the_busy_fallback(monkeypatch, no_ocr):
     out = ie.extract_booking_from_image_detailed(create_sample_image_bytes(), "a.jpg", api_key="k", model="gemini-3.8-flash")
     assert out["engine_used"] == "gemini" and out["model_used"] == "gemini-3.6-flash" and out["gemini_error_kind"] is None
     assert any("quá tải" in w for w in out["warnings"])
+
+
+def test_swift_leaves_time_for_tesseract_when_it_stalls(monkeypatch):
+    monkeypatch.setattr(ie, "available_ocr_engines", lambda: ["swift", "tesseract"])
+    remaining = [0, 0, 6]
+    monkeypatch.setattr(ie.time, "monotonic", lambda: remaining.pop(0))
+    calls = []
+
+    def swift(data, timeout):
+        calls.append(("swift", data, timeout))
+        return ""
+
+    def tesseract(data, timeout, config):
+        calls.append(("tesseract", data, timeout, config))
+        return "read from fallback"
+
+    monkeypatch.setattr(ie, "_ocr_swift", swift)
+    monkeypatch.setattr(ie, "_ocr_tesseract", tesseract)
+    assert ie.run_local_ocr(b"image", total_timeout=15) == ("read from fallback", ["swift", "tesseract"])
+    assert calls == [("swift", b"image", 6.75), ("tesseract", b"image", 9, "")]

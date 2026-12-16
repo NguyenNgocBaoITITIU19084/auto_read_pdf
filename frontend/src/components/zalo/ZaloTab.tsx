@@ -170,6 +170,7 @@ export interface ZaloFocusRequest {
   messageId: number;
   /** the message's time: older pages are loaded by time, and synced history can have ids out of time order */
   createdAt?: string;
+  accountUid?: string;
   nonce: number;
 }
 
@@ -588,7 +589,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       try {
         // A silent refresh re-reads what is on screen (up to 200), so reactions on older loaded messages update too.
         const want = silent ? Math.min(200, Math.max(MESSAGE_PAGE, messagesRef.current.length)) : MESSAGE_PAGE;
-        let rows = await getZaloMessages(threadId, want);
+        const focus = !silent && focusRef.current?.threadId === threadId ? focusRef.current : null;
+        const around = focus?.accountUid ? { id: focus.messageId, accountUid: focus.accountUid } : undefined;
+        let rows = await getZaloMessages(threadId, want, undefined, around);
         if (rows.length === 0 && conv?.thread_type === 'group' && electronAPI?.zaloFetchGroupHistory && bridgeState.status === 'connected') {
           const fetched = await electronAPI.zaloFetchGroupHistory(threadId).catch(() => ({ inserted: 0 }));
           if (fetched.inserted > 0) {
@@ -602,7 +605,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
         } else {
           stickToBottomRef.current = true;
           setMessages(rows);
-          setHasOlder(rows.length === MESSAGE_PAGE);
+          setHasOlder(around ? rows.length >= 50 : rows.length === MESSAGE_PAGE);
         }
         getZaloReceipts(threadId)
           .then((r) => {
@@ -610,7 +613,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           })
           .catch(() => {});
         // Tell Zalo we saw the newest incoming message, once per message, only while the app is in front.
-        const latestIn = [...rows].reverse().find((r) => r.direction === 'in' && r.cli_msg_id);
+        const latestIn = around ? undefined : [...rows].reverse().find((r) => r.direction === 'in' && r.cli_msg_id);
         if (
           latestIn?.msg_id &&
           seenSentRef.current[threadId] !== latestIn.msg_id &&
@@ -624,11 +627,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           });
         }
         // The chat is on screen, so whatever just arrived in it has been read.
-        const read = await markZaloConversationRead(threadId).catch(() => null);
+        const read = around ? null : await markZaloConversationRead(threadId).catch(() => null);
         if (read && selectedThreadIdRef.current === threadId) setSelectedConvSnapshot(read);
         loadConversations();
-      } catch {
-        if (!silent) addToast('Không tải được lịch sử tin nhắn', 'error');
+      } catch (error) {
+        const detail = (error as { response?: { data?: { detail?: string } } }).response?.data?.detail;
+        if (!silent) addToast(detail || 'Không tải được lịch sử tin nhắn', 'error');
       } finally {
         if (!silent) setLoadingMessages(false);
       }
@@ -729,13 +733,17 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   }, [initialThreadId]);
 
   // Open a chat at one message: select the chat, load older pages until the message is there, then scroll to it.
-  const focusRef = useRef<{ threadId: string; messageId: number; createdAt: string; pages: number } | null>(null);
+  const focusRef = useRef<{ threadId: string; messageId: number; createdAt: string; pages: number; accountUid?: string } | null>(null);
   useEffect(() => {
     if (!focusMessage) return;
     focusRef.current = {
-      threadId: focusMessage.threadId, messageId: focusMessage.messageId, createdAt: focusMessage.createdAt || '', pages: 0,
+      threadId: focusMessage.threadId, messageId: focusMessage.messageId, createdAt: focusMessage.createdAt || '', pages: 0, accountUid: focusMessage.accountUid,
     };
-    setSelectedThreadId(focusMessage.threadId);
+    if (selectedThreadIdRef.current === focusMessage.threadId) {
+      void loadMessages(focusMessage.threadId);
+    } else {
+      setSelectedThreadId(focusMessage.threadId);
+    }
     onFocusHandled?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusMessage]);

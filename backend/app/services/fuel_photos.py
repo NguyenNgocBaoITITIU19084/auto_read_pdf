@@ -16,13 +16,14 @@ import re
 import threading
 import time
 from datetime import datetime, timedelta
+from io import BytesIO
 from typing import Any, Optional
 
 import requests
 
 from backend.app.core import database as db
 from backend.app.core.timezone import VN_TZ, now_vn_str
-from backend.app.services.fuel_parser import clean_plate, parse_liters
+from backend.app.services.fuel_parser import clean_plate, fold, parse_liters
 from backend.app.services.fuel_photo_parser import assemble, describe, read_photo_text, useful
 
 logger = logging.getLogger("backend.services.fuel_photos")
@@ -66,6 +67,42 @@ def create_photo_tables(conn) -> None:
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_fuel_photos_run ON fuel_photos(assembled, thread_id, sender, created_at);")
 
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(fuel_photos)")}
+    for column, kind in (("thread_type", "TEXT NOT NULL DEFAULT ''"),
+                         ("thread_name", "TEXT NOT NULL DEFAULT ''"),
+                         ("zalo_message_id", "TEXT NOT NULL DEFAULT ''"),
+                         ("forced", "INTEGER NOT NULL DEFAULT 0")):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE fuel_photos ADD COLUMN {column} {kind}")
+    conn.execute("""CREATE TABLE IF NOT EXISTS fuel_photo_files (
+        message_id INTEGER PRIMARY KEY, media_type TEXT NOT NULL, data BLOB NOT NULL
+    );""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS fuel_photo_roles (
+        account_uid TEXT NOT NULL, sender TEXT NOT NULL, role TEXT NOT NULL,
+        PRIMARY KEY (account_uid, sender)
+    );""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS fuel_photo_labels (
+        message_id INTEGER PRIMARY KEY, role TEXT NOT NULL, slot TEXT NOT NULL, fields TEXT NOT NULL DEFAULT '{}'
+    );""")
+
+
+def saved_photo(message_id: int):
+    with db.get_connection() as conn:
+        return conn.execute("SELECT media_type, data FROM fuel_photo_files WHERE message_id = ?", (message_id,)).fetchone()
+
+
+def _archive_photo(message_id: int, data: bytes) -> None:
+    from PIL import Image
+    try:
+        with Image.open(BytesIO(data)) as img:
+            media_type = Image.MIME.get(img.format)
+    except (OSError, ValueError):
+        return
+    if media_type not in {"image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp", "image/tiff"}:
+        return
+    with db.get_connection() as conn:
+        conn.execute("INSERT OR IGNORE INTO fuel_photo_files VALUES (?, ?, ?)", (message_id, media_type, data))
+
 
 def _rows(conn, sql: str, params: tuple = ()) -> list[dict]:
     cur = conn.execute(sql, params)
@@ -94,11 +131,14 @@ def enqueue(conn, msg: dict, history: bool = False) -> bool:
     cur = conn.execute(
         """
         INSERT OR IGNORE INTO fuel_photos (message_id, account_uid, thread_id, sender, sender_name, created_at, status,
-            updated_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?);
+            updated_at, zalo_message_id, thread_type, thread_name) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?,
+            COALESCE((SELECT thread_type FROM zalo_conversations WHERE account_uid = ? AND thread_id = ?), ''),
+            COALESCE((SELECT display_name FROM zalo_conversations WHERE account_uid = ? AND thread_id = ?), ''));
         """,
         (int(msg["id"]), msg.get("account_uid") or "", msg.get("thread_id") or "",
          msg.get("sender_id") or msg.get("sender_name") or "", msg.get("sender_name") or "",
-         msg.get("created_at") or now_vn_str(), now_vn_str()),
+         msg.get("created_at") or now_vn_str(), now_vn_str(), str(msg.get("msg_id") or ""),
+         *([msg.get("account_uid") or "", msg.get("thread_id") or ""] * 2)),
     )
     return bool(cur.rowcount)
 
@@ -181,6 +221,9 @@ def summary() -> dict:
 # ---------------------------------------------------------------------------
 def _photo_bytes(msg: dict) -> tuple[Optional[bytes], str]:
     from backend.app.services import zalo_archive, zalo_booking
+    stored = saved_photo(int(msg["id"]))
+    if stored:
+        return stored[1], ""
     path = zalo_archive.local_path(int(msg["id"]))
     if path:
         try:
@@ -191,6 +234,17 @@ def _photo_bytes(msg: dict) -> tuple[Optional[bytes], str]:
         return None, "Ảnh không có link và chưa có trong kho Zalo"
     data, _status, message = zalo_booking._download(msg["media_url"])
     return data, message
+
+
+def archive_existing_photo(message_id: int) -> bool:
+    with db.get_connection() as conn:
+        rows = _rows(conn, "SELECT * FROM zalo_messages WHERE id = ?", (message_id,))
+    if not rows or not is_photo(rows[0]):
+        return False
+    data, _error = _photo_bytes(rows[0])
+    if data:
+        _archive_photo(message_id, data)
+    return bool(data)
 
 
 GEMINI_PROMPT = """Ảnh này thuộc một báo cáo đổ dầu cho xe tải ở Việt Nam. Hãy cho biết ảnh là loại nào và đọc các số trên ảnh.
@@ -205,7 +259,7 @@ Trả về đúng một đối tượng JSON:
  "liters": số lít đã đổ (số, ví dụ 400) hoặc null,
  "ticket_no": "mã phiếu, ví dụ FLM000043044, hoặc chuỗi rỗng",
  "odo": số km ODO (số nguyên, không phải TRIP) hoặc null,
- "datetime": "YYYY-MM-DD HH:MM" nếu ảnh có ngày giờ tạo phiếu, hoặc chuỗi rỗng}
+ "datetime": "YYYY-MM-DD HH:MM:SS" nếu có ngày giờ tạo phiếu hoặc dấu giờ chụp trên ảnh, hoặc chuỗi rỗng}
 Không đoán: số nào không đọc rõ thì để null hoặc chuỗi rỗng."""
 
 
@@ -268,7 +322,12 @@ def normalize_gemini(data: dict) -> dict:
     except ValueError:
         odo = None
     at = str(data.get("datetime") or "").strip()
-    at = at + ":00" if re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", at) else ""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", at):
+        at += ":00"
+    try:
+        at = datetime.strptime(at, "%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        at = ""
     out = {"kind": kind, "plate": clean_plate(data.get("plate") or ""), "liters": liters,
            "ticket_no": str(data.get("ticket_no") or "").strip().upper(), "odo": odo, "at": at}
     out["fields"] = sum(1 for k in ("plate", "liters", "ticket_no", "odo") if out[k] not in (None, ""))
@@ -276,11 +335,67 @@ def normalize_gemini(data: dict) -> dict:
 
 
 def _local_ocr(image_bytes: bytes) -> str:
-    from backend.app.services.image_extractor import run_local_ocr
+    from backend.app.services.image_extractor import OcrLanguageMissing, _ocr_tesseract, _ocr_windows, run_local_ocr
+    from PIL import Image, ImageChops, ImageFilter, ImageOps
+
     try:
-        return run_local_ocr(image_bytes)[0] or ""
-    except Exception:
-        logger.exception("Local OCR failed on a fuel photo")
+        text, engines = run_local_ocr(image_bytes, tesseract_config="--psm 11", prefer_tesseract=True)
+        if not engines or engines[-1] not in ("tesseract", "windows"):
+            return text
+        engine = engines[-1]
+        read = read_photo_text(text)
+        if read["kind"] == "ticket" and read["fields"] == 3:
+            return text
+        with Image.open(BytesIO(image_bytes)) as source:
+            image = ImageOps.exif_transpose(source).convert("RGB")
+        width, height = image.size
+
+        def crop(left, top, right, bottom):
+            return image.crop((round(left * width), round(top * height), round(right * width), round(bottom * height)))
+
+        def ocr(region, config="--psm 6", *, enhance=True):
+            if enhance:
+                region = ImageOps.autocontrast(region.convert("L"), cutoff=1)
+                region = region.resize((region.width * 3, region.height * 3), Image.Resampling.BICUBIC)
+            buf = BytesIO()
+            region.save(buf, "PNG")
+            if engine == "tesseract":
+                return _ocr_tesseract(buf.getvalue(), 3, config)
+            try:
+                return _ocr_windows(buf.getvalue(), 5)
+            except OcrLanguageMissing:
+                return ""
+
+        if width > height:
+            dashboard = ocr(crop(.40, .06, .70, .40))
+            return dashboard + "\n" + text if read_photo_text(dashboard)["kind"] == "odometer" else text
+
+        labels = fold(ocr(crop(0, .25, .32, .65)))
+        if re.search(r"\blit\b", labels) and re.search(r"(?:ng so|on gia)", labels):
+            # On this three-line pump display, the middle LED row has two fixed decimal places.
+            # Read it twice at different colour thresholds and accept only agreement.
+            _red, green, blue = crop(.23, .375, .72, .486).split()
+            chroma = ImageChops.subtract(green, blue)
+            readings = []
+            for threshold in (70, 75):
+                ink = chroma.point(lambda value: 255 if value >= threshold else 0)
+                mask = ImageOps.invert(ink).filter(ImageFilter.MinFilter(5))
+                mask = mask.resize((mask.width * 2, mask.height * 2))
+                mask = ImageOps.expand(mask, border=20, fill=255)
+                raw = ocr(mask, "--psm 7 -c tessedit_char_whitelist=0123456789.,", enhance=False)
+                raw = re.sub(r"[ \t]+", "", raw)
+                if re.fullmatch(r"\d{1,4}[.,]\d{2}", raw):
+                    readings.append(parse_liters(raw))
+                elif re.fullmatch(r"\d{3,6}", raw):
+                    readings.append(int(raw) / 100)
+            if len(readings) == 2 and readings[0] == readings[1] and 0 < readings[0] <= 5000:
+                return f"ĐƠN GIÁ\n{readings[0]:.2f} LÍT\n{text}"
+        plate = ocr(crop(.06, .42, .99, .65), "--psm 7")
+        if read_photo_text(plate)["kind"] == "plate":
+            return plate + "\n" + text
+        return text
+    except (OSError, ValueError) as exc:
+        logger.warning("Fuel OCR image processing failed: %s", exc)
         return ""
 
 
@@ -297,6 +412,7 @@ def read_one(message_id: int) -> None:
     if not data:
         _save(message_id, ERROR, error=err or "Không tải được ảnh")
         return
+    _archive_photo(message_id, data)
     caption = str(msg.get("content") or "")
     text = _local_ocr(data)
     read = read_photo_text("\n".join(t for t in (text, caption) if t))
@@ -337,7 +453,7 @@ def _runs(rows: list[dict]) -> list[list[dict]]:
     runs: list[list[dict]] = []
     for r in rows:
         last = runs[-1][-1] if runs else None
-        if (last and last["thread_id"] == r["thread_id"] and last["sender"] == r["sender"]
+        if (last and last["account_uid"] == r["account_uid"] and last["thread_id"] == r["thread_id"] and last["sender"] == r["sender"]
                 and _minutes(last["created_at"], r["created_at"]) <= RUN_GAP_MINUTES):
             runs[-1].append(r)
         else:
@@ -366,21 +482,20 @@ def assemble_ready(now: Optional[str] = None) -> int:
                 read = {}
             photos.append({"message_id": r["message_id"], "created_at": r["created_at"],
                            "read": read if read else {"kind": "other", "fields": 0}})
-        if not any(useful(p["read"]) for p in photos):
+        if not any(useful(p["read"]) for p in photos) and not any(r["forced"] for r in run):
             # Nothing of a fill in this run. Photos read as something else are done with; photos nobody could read
             # (no key, Gemini quota, download failed) stay unread so the "read again" button can still reach them.
             with db.get_connection() as conn:
                 conn.executemany("UPDATE fuel_photos SET assembled = 1 WHERE message_id = ?;",
                                  [(r["message_id"],) for r in run if r["status"] == DONE])
+                conn.executemany("DELETE FROM fuel_photo_files WHERE message_id = ?;",
+                                 [(r["message_id"],) for r in run if r["status"] == DONE])
             continue
         first = run[0]
         for fill in assemble(photos):
-            entry_id = fuel.save_photo_fill(fill, account_uid=first["account_uid"], thread_id=first["thread_id"],
-                                            sender_name=first["sender_name"], raw_text=describe(fill["parts"]))
+            fuel.save_photo_fill(fill, account_uid=first["account_uid"], thread_id=first["thread_id"],
+                                 sender_name=first["sender_name"], raw_text=describe(fill["parts"]))
             touched += 1
-            with db.get_connection() as conn:
-                conn.executemany("UPDATE fuel_photos SET assembled = 1, entry_id = ? WHERE message_id = ?;",
-                                 [(entry_id, m) for m in fill["evidence"]])
     return touched
 
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, Camera, Check, Clock, FileSpreadsheet, Fuel, Info, Loader2, MessageCircle, Plus, RefreshCw, Search, X,
 } from 'lucide-react';
@@ -14,12 +14,13 @@ import { Modal } from '../common/Modal';
 import { Switch } from '../common/Switch';
 import { ExportModal } from '../common/ExportModal';
 import { FuelReviewPanel } from './FuelReviewPanel';
-import { ProofStrip, StatePill, byImportance, clock, fold, nf, num, rowState, stamp } from './FuelParts';
+import { ProofStrip, StatePill, byImportance, clock, nf, num, rowState, stamp } from './FuelParts';
 import type {
   ExportTab, FuelEntriesResponse, FuelEntry, FuelEntryInput, FuelStatRow, FuelStats, FuelView, FuelWatchedThread,
   ZaloConversation,
 } from '../../types';
 import { apiError, todayVnIso } from './fleetUtils';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 
 type View = 'log' | 'stats';
 
@@ -52,6 +53,8 @@ const dayBefore = (iso: string) => {
 const TH = 'px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 whitespace-nowrap';
 const TD = 'px-3 py-2 text-sm text-slate-700 dark:text-slate-200 whitespace-nowrap';
 const NUM = `${TD} text-right tabular-nums`;
+const FILTER_INPUT = 'h-8 min-w-0 rounded-lg border border-slate-200 bg-white px-2 text-sm font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
+const FILTER_LABEL = 'flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300';
 const BTN = 'inline-flex items-center gap-1.5 px-3 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50';
 
 /** Fuel log (sổ đổ dầu). One row per ticket: the dispatcher sends the ticket ("Chờ BV báo"), the gate guard sends the
@@ -59,7 +62,7 @@ const BTN = 'inline-flex items-center gap-1.5 px-3 text-xs font-semibold hover:b
  *  its four proof photos in the side panel and confirms it. Plus litres / km / L-per-100km per truck and month. */
 interface FuelTabProps {
   /** opens the Zalo tab on that chat, scrolled to that message (the proof of a fill) */
-  onOpenInZalo?: (threadId: string, messageId: number, createdAt: string) => void;
+  onOpenInZalo?: (threadId: string, messageId: number, createdAt: string, accountUid?: string) => void;
 }
 
 export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
@@ -69,7 +72,12 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
   const [view, setView] = useState<View>(readView);
   const [filter, setFilter] = useState<FuelView>('all');
   const [month, setMonth] = useState(() => todayVnIso().slice(0, 7));   // '' = all time
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [truck, setTruck] = useState('');
+  const [sender, setSender] = useState('');
   const [query, setQuery] = useState('');
+  const search = useDebouncedValue(query.trim());
   const [data, setData] = useState<FuelEntriesResponse | null>(null);
   const [stats, setStats] = useState<FuelStats | null>(null);
   const [loading, setLoading] = useState(false);
@@ -81,36 +89,53 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
   const [exportOpen, setExportOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
 
-  const range = useMemo(() => (month ? { date_from: `${month}-01`, date_to: lastDay(month) } : {}), [month]);
+  const validFrom = /^\d{4}-\d{2}-\d{2}$/.test(dateFrom) && dateFrom >= '1000-01-01' ? dateFrom : '';
+  const validTo = /^\d{4}-\d{2}-\d{2}$/.test(dateTo) && dateTo >= '1000-01-01' ? dateTo : '';
+  const invalidRange = !!(validFrom && validTo && validFrom > validTo);
+  const params = useMemo(() => ({
+    ...(month ? { date_from: `${month}-01`, date_to: lastDay(month) } : {
+      ...(validFrom && { date_from: validFrom }),
+      ...(!invalidRange && validTo && { date_to: validTo }),
+    }),
+    ...(truck && { truck }),
+    ...(sender && { sender }),
+    ...(search && { q: search }),
+  }), [month, validFrom, validTo, invalidRange, truck, sender, search]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setFailed(false);
+  const loadVersion = useRef(0);
+  const load = useCallback(async (quiet = false) => {
+    const version = ++loadVersion.current;
+    if (!quiet) {
+      setLoading(true);
+      setFailed(false);
+    }
     try {
-      const [entries, st, w] = await Promise.all([getFuelEntriesApi({ ...range, view: filter }), getFuelStatsApi(range), getFuelWatchedApi()]);
+      const [entries, st, w] = await Promise.all([getFuelEntriesApi({ ...params, view: filter }), getFuelStatsApi(params), getFuelWatchedApi()]);
+      if (version !== loadVersion.current) return null;
+      setFailed(false);
       setData(entries);
       setStats(st);
       setWatched(w);
       return entries;
     } catch {
-      setFailed(true);
+      if (!quiet && version === loadVersion.current) setFailed(true);
       return null;
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
-  }, [range, filter]);
+  }, [params, filter]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  // photos being read in the background: refresh until they have become rows
+  // Pick up new Zalo reports even when the queue was empty at the previous refresh.
   const photosBusy = !!data?.photos && data.photos.reading + data.photos.waiting > 0;
   useEffect(() => {
-    if (!photosBusy) return undefined;
-    const id = window.setInterval(() => { void load(); }, 8000);
+    if (loading) return undefined;
+    const id = window.setInterval(() => { if (!document.hidden) void load(true); }, photosBusy ? 8000 : 20000);
     return () => window.clearInterval(id);
-  }, [photosBusy, load]);
+  }, [photosBusy, load, loading]);
 
   const changeView = (v: View) => {
     setView(v);
@@ -119,12 +144,21 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
     } catch { /* private mode */ }
   };
 
-  const rows = useMemo(() => {
-    const items = data?.items ?? [];
-    const q = fold(query.trim());
-    if (!q) return items;
-    return items.filter((r) => fold([r.truck, r.plate, r.ticket_no, r.sender_name, r.note, r.raw_text].join(' ')).includes(q));
-  }, [data, query]);
+  const rows = useMemo(() => data?.items ?? [], [data]);
+  const trucks = data?.filter_options?.trucks ?? [];
+  const senders = data?.filter_options?.senders ?? [];
+  const truckOptions = truck && !trucks.includes(truck) ? [truck, ...trucks] : trucks;
+  const senderOptions = sender && !senders.includes(sender) ? [sender, ...senders] : senders;
+  const clearFilters = () => {
+    setMonth('');
+    setDateFrom('');
+    setDateTo('');
+    setTruck('');
+    setSender('');
+    setQuery('');
+    setFilter('all');
+    setSelectedId(null);
+  };
 
   // rows by day, newest first, each day with its litres
   const today = todayVnIso();
@@ -135,7 +169,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
       if (out[out.length - 1]?.day !== day) out.push({ day, rows: [], liters: 0 });
       const g = out[out.length - 1];
       g.rows.push(r);
-      if (r.status !== 'dismissed' && r.stage === 'filled') g.liters += r.liters ?? 0;
+      if (r.status === 'confirmed' && r.stage === 'filled' && (!r.reconciliation || r.reconciliation.state === 'matched')) g.liters += r.liters ?? 0;
     }
     return out;
   }, [rows]);
@@ -148,20 +182,6 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
 
   const selected = rows.find((r) => r.id === selectedId) ?? null;
   const at = selected ? rows.indexOf(selected) : -1;
-
-  // ↑ / ↓ move through the rows while the panel is open (not while typing)
-  useEffect(() => {
-    if (!selected) return undefined;
-    const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.key === 'ArrowDown' && at < rows.length - 1) { e.preventDefault(); setSelectedId(rows[at + 1].id); }
-      else if (e.key === 'ArrowUp' && at > 0) { e.preventDefault(); setSelectedId(rows[at - 1].id); }
-      else if (e.key === 'Escape') setSelectedId(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [selected, at, rows]);
 
   /** After the panel changed a row: reload, and with `advance` open the next row still in the list */
   const afterChange = async (advance: boolean) => {
@@ -188,13 +208,6 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
       setBusyId(null);
     }
   };
-
-  const statRows = useMemo(() => {
-    if (!stats) return { byTruck: [] as FuelStatRow[], byMonth: [] as FuelStatRow[] };
-    const q = fold(query.trim());
-    const keep = (r: FuelStatRow) => !q || fold(r.truck).includes(q);
-    return { byTruck: stats.by_truck.filter(keep), byMonth: stats.by_month.filter(keep) };
-  }, [stats, query]);
 
   // ---- Excel export: the rows on screen (log) or the per truck & month table (stats) ----
   const exportTab: ExportTab = view === 'log' ? 'fuel_log' : 'fuel_stats';
@@ -224,10 +237,10 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
       fills: r.fills, liters: r.liters, km: r.km, lPer100: r.l_per_100km ?? '',
       odoRange: r.odo_min != null ? `${num(r.odo_min)} – ${num(r.odo_max)}` : '',
     });
-    const out: Record<string, string | number>[] = statRows.byMonth.map((r, i) => line(r, i + 1));
+    const out: Record<string, string | number>[] = (stats?.by_month ?? []).map((r, i) => line(r, i + 1));
     if (stats) out.push({ ...line(stats.total, '', F.total), month: '' });
     return fillBlanks(out, t.fleet.none);
-  }, [view, rows, statRows, stats, F, month, t.fleet.none]);
+  }, [view, rows, stats, F, month, t.fleet.none]);
 
   const counts = data?.counts;
   const totals = data?.totals;
@@ -258,26 +271,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
             </button>
           ))}
         </div>
-        <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-          {F.month}
-          <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} aria-label={F.month}
-            className="h-8 px-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100" />
-        </label>
-        <button type="button" onClick={() => setMonth('')} aria-pressed={!month} title={F.allTimeHint}
-          className={`h-8 px-3 rounded-full text-xs font-semibold border ${!month ? 'border-primary-500 bg-primary-600 text-white'
-            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'}`}>
-          {F.allTime}
-        </button>
-        <div className="ml-auto flex items-center gap-2">
-          <div className="relative w-56">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={F.search} aria-label={F.search}
-              className="w-full h-8 pl-9 pr-8 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500/40" />
-            {query && (
-              <button type="button" aria-label={F.actions.cancel} onClick={() => setQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600"><X className="w-4 h-4" /></button>
-            )}
-          </div>
+        <div className="ml-auto">
           <div role="toolbar"
             className="inline-flex items-stretch h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-700 overflow-hidden">
             <button type="button" onClick={() => setWatchOpen(true)} title={F.watch.hint} className={`${BTN} text-sky-700 dark:text-sky-400`}>
@@ -298,6 +292,64 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
           </div>
         </div>
       </div>
+
+      <div role="group" aria-label={F.narrow.label}
+        className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900">
+        <label className={FILTER_LABEL}>
+          {F.month}
+          <input type="month" value={month} className={FILTER_INPUT} onChange={e => {
+            setMonth(e.target.value);
+            setDateFrom('');
+            setDateTo('');
+          }} />
+        </label>
+        <label className={FILTER_LABEL}>
+          {F.narrow.from}
+          <input type="date" value={dateFrom} min="1000-01-01" max={validTo || undefined} className={FILTER_INPUT} onChange={e => {
+            const day = e.target.value;
+            setMonth('');
+            setDateFrom(day);
+          }} />
+        </label>
+        <label className={FILTER_LABEL}>
+          {F.narrow.to}
+          <input type="date" value={dateTo} min={validFrom || '1000-01-01'} className={FILTER_INPUT} onChange={e => {
+            const day = e.target.value;
+            setMonth('');
+            setDateTo(day);
+          }} />
+        </label>
+        <label className={FILTER_LABEL}>
+          {F.narrow.truck}
+          <select value={truck} onChange={e => setTruck(e.target.value)} className={`${FILTER_INPUT} max-w-40`}>
+            <option value="">{F.narrow.anyTruck}</option>
+            {truckOptions.map(option => <option key={option}>{option}</option>)}
+          </select>
+        </label>
+        <label className={FILTER_LABEL}>
+          {F.narrow.sender}
+          <select value={sender} onChange={e => setSender(e.target.value)} className={`${FILTER_INPUT} max-w-48`}>
+            <option value="">{F.narrow.anySender}</option>
+            {senderOptions.map(option => <option key={option}>{option}</option>)}
+          </select>
+        </label>
+        <div className="relative min-w-40 flex-1">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+          <input type="search" maxLength={250} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={F.search} aria-label={F.search}
+            className="w-full h-8 pl-9 pr-8 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500/40 [&::-webkit-search-cancel-button]:appearance-none" />
+          {query && (
+            <button type="button" aria-label={F.actions.cancel} onClick={() => setQuery('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600"><X className="w-4 h-4" /></button>
+          )}
+        </div>
+        <button type="button" onClick={clearFilters}
+          disabled={!month && !dateFrom && !dateTo && !truck && !sender && !query && filter === 'all'}
+          className="px-2 py-1 text-xs font-semibold text-sky-700 hover:underline disabled:text-slate-400 disabled:no-underline dark:text-sky-300">
+          {F.narrow.clear}
+        </button>
+      </div>
+
+      {invalidRange && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">{F.narrow.invalidRange}</p>}
 
       {view === 'log' && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 shrink-0">
@@ -341,7 +393,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
         </p>
       )}
 
-      <div className="flex-1 min-h-0 flex gap-3">
+      <div className="relative flex-1 min-h-0 flex gap-3">
         <div className="flex-1 min-w-0 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           {failed ? (
             <div className="p-8 text-center text-sm text-rose-600">{F.toast.error}</div>
@@ -382,7 +434,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
               </table>
             )
           ) : (
-            <StatsTables byTruck={statRows.byTruck} byMonth={statRows.byMonth} total={stats?.total ?? null} />
+            <StatsTables byTruck={stats?.by_truck ?? []} byMonth={stats?.by_month ?? []} total={stats?.total ?? null} />
           )}
         </div>
         {view === 'log' && selected && (
@@ -430,14 +482,26 @@ const FuelRow: React.FC<{ r: FuelEntry; selected: boolean; busy: boolean; onOpen
         <div className="font-semibold text-slate-900 dark:text-slate-50">{r.truck || <span className="text-slate-400">—</span>}</div>
         {category && <div className="text-[10px] uppercase tracking-wide text-slate-400">{category}</div>}
       </td>
-      <td className={`${NUM} text-base font-semibold text-slate-900 dark:text-slate-50`}>{num(r.liters)}</td>
+      <td className={`${NUM} text-base font-semibold text-slate-900 dark:text-slate-50`}>
+        {num(r.reconciliation ? r.reconciliation.actual_liters : r.liters)}
+        {r.reconciliation?.issued_liters != null && (
+          <div className="text-[11px] font-normal text-slate-500">Cấp {num(r.reconciliation.issued_liters)} L</div>
+        )}
+      </td>
       <td className={`${TD} font-mono text-xs`}>{r.ticket_no}</td>
       <td className={NUM}>
         <div>{num(r.odo)}</div>
         {r.interval_km != null && <div className="text-[11px] text-slate-400">+{num(r.interval_km)} km</div>}
       </td>
       <td className={`${NUM} font-semibold ${r.warnings.includes('unusual_consumption') ? 'text-rose-600' : ''}`}>{num(r.l_per_100km)}</td>
-      <td className="px-3 py-1.5"><ProofStrip r={r} /></td>
+      <td className="px-3 py-1.5">
+        <ProofStrip r={r} />
+        {r.reconciliation && <div className="mt-1.5 flex gap-2 whitespace-nowrap text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+          <span title="Quản lý">QL {r.reconciliation.counts.manager}/1</span>
+          <span title="Tài xế">TX {r.reconciliation.counts.driver}/4</span>
+          <span title="Bảo vệ">BV {r.reconciliation.counts.guard}/4</span>
+        </div>}
+      </td>
       <td className="px-3 py-2">
         <StatePill state={state} />
         {shown.length > 0 && (
@@ -447,7 +511,7 @@ const FuelRow: React.FC<{ r: FuelEntry; selected: boolean; busy: boolean; onOpen
         )}
       </td>
       <td className="px-2 py-1 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-        {busy ? <Loader2 className="inline w-4 h-4 animate-spin text-slate-400" /> : (state === 'new' || state === 'review') && r.stage === 'filled' && (
+        {busy ? <Loader2 className="inline w-4 h-4 animate-spin text-slate-400" /> : (state === 'new' || state === 'review') && r.stage === 'filled' && (!r.reconciliation || r.reconciliation.state === 'matched') && (
           <button type="button" onClick={onConfirm} title={F.actions.confirm} aria-label={F.actions.confirm}
             className="p-1.5 rounded-md text-slate-400 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-emerald-950/30">
             <Check className="w-4 h-4" />

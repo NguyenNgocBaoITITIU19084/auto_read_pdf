@@ -12,9 +12,7 @@ import { useNotifications } from './context/NotificationsContext';
 import { getZaloConversations } from './services/zaloApi';
 import { getGmailUnreadCount } from './services/gmailApi';
 import { getOutlookUnreadCount } from './services/outlookApi';
-import type { ZaloDraftRequest, ZaloFocusRequest } from './components/zalo/ZaloTab';
-import { ChatDrawer } from './components/chat/ChatDrawer';
-import type { ChatAction } from './types/chat';
+import type { ZaloFocusRequest } from './components/zalo/ZaloTab';
 
 const DashboardTab = lazy(() => import('./components/dashboard/DashboardTab').then((m) => ({ default: m.DashboardTab })));
 const BookingTab = lazy(() => import('./components/booking/BookingTab').then((m) => ({ default: m.BookingTab })));
@@ -49,7 +47,6 @@ export const App: React.FC = () => {
   const [outlookUnreadCount, setOutlookUnreadCount] = useState(0);
   const [zaloThreadId, setZaloThreadId] = useState<string | undefined>(undefined);
   const [zaloFocus, setZaloFocus] = useState<ZaloFocusRequest | null>(null);
-  const [zaloDraft, setZaloDraft] = useState<ZaloDraftRequest | null>(null);
 
   // A photo arriving from a paired phone should surface on the Booking tab, the same way a
   // pasted/dropped image does — the user is actively capturing a booking, so jump there for them.
@@ -212,8 +209,8 @@ export const App: React.FC = () => {
           {activeTab === 'drivers' && <FleetTab screen="drivers" initialSearchQuery={drilldownKeywords.drivers} />}
           {activeTab === 'trailers' && <TrailerTab initialSearchQuery={drilldownKeywords.trailers} />}
           {activeTab === 'fuel' && (
-            <FuelTab onOpenInZalo={(threadId, messageId, createdAt) => {
-              setZaloFocus({ threadId, messageId, createdAt, nonce: Date.now() });
+            <FuelTab onOpenInZalo={(threadId, messageId, createdAt, accountUid) => {
+              setZaloFocus({ threadId, messageId, createdAt, accountUid, nonce: Date.now() });
               setActiveTab('zalo');
             }} />
           )}
@@ -222,8 +219,6 @@ export const App: React.FC = () => {
               initialThreadId={zaloThreadId}
               focusMessage={zaloFocus}
               onFocusHandled={() => setZaloFocus(null)}
-              draftRequest={zaloDraft}
-              onDraftHandled={(id) => setZaloDraft((prev) => (prev && prev.id === id ? null : prev))}
               onUnreadCountChange={setZaloUnreadCount}
               onNavigateTab={handleNavigateTab}
             />
@@ -233,20 +228,6 @@ export const App: React.FC = () => {
           {activeTab === 'logs' && <LogsTab />}
         </Suspense>
       </main>
-      <ChatDrawer
-        onConfirmZaloDraft={(action: ChatAction, editedText: string) => {
-          if (action.threadId) {
-            setZaloThreadId(action.threadId);
-          }
-          setZaloDraft({
-            id: Date.now(),
-            text: editedText,
-            threadId: action.threadId || undefined,
-            bookingNo: action.bookingNo || undefined,
-          });
-          setActiveTab('zalo');
-        }}
-      />
       <ToastContainer />
     </div>
   );

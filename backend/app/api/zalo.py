@@ -228,8 +228,17 @@ def get_messages(
     thread_id: str,
     limit: int = Query(50, ge=1, le=200),
     before_id: Optional[int] = Query(None),
+    around_id: Optional[int] = Query(None),
+    account_uid: str = Query(""),
 ):
-    rows = zalo_core.list_messages(thread_id, limit=limit, before_id=before_id)
+    if around_id is not None:
+        if account_uid != zalo_core.active_uid():
+            raise HTTPException(status_code=409, detail="Hãy đăng nhập tài khoản Zalo của chứng từ để mở tin gốc")
+        rows = zalo_core.message_neighborhood(thread_id, around_id, account_uid)
+        if not rows:
+            raise HTTPException(status_code=404, detail="Tin gốc không còn trong lịch sử đã đồng bộ")
+    else:
+        rows = zalo_core.list_messages(thread_id, limit=limit, before_id=before_id)
     ids = [r["id"] for r in rows]
     scans = zalo_booking.scans_for_messages(ids)
     archived = zalo_archive.statuses_for(ids)

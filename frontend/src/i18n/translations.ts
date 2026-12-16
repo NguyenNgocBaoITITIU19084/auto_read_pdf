@@ -1580,6 +1580,8 @@ export const translations = {
       allTime: "Toàn bộ",
       allTimeHint: "Xem mọi tháng",
       search: "Tìm xe, số phiếu, người báo…",
+      narrow: { label: "Lọc phiếu đổ dầu", from: "Từ ngày", to: "Đến ngày", truck: "Xe", sender: "Người gửi",
+        anyTruck: "Tất cả xe", anySender: "Tất cả người gửi", clear: "Xóa bộ lọc", invalidRange: "Đến ngày phải bằng hoặc sau Từ ngày." },
       cols: {
         at: "Ngày giờ", truck: "Số xe", liters: "Số lít", ticket: "Số phiếu", odo: "ODO (km)", km: "Km chạy",
         lPer100: "L/100km", sender: "Người báo", source: "Nguồn", note: "Ghi chú", warnings: "Cần xem", raw: "Tin nhắn gốc",
@@ -3715,6 +3717,8 @@ export const translations = {
       month: "Month",
       allTime: "All time",
       allTimeHint: "Show every month",
+      narrow: { label: "Filter fuel entries", from: "From date", to: "To date", truck: "Vehicle", sender: "Sender",
+        anyTruck: "All vehicles", anySender: "All senders", clear: "Clear filters", invalidRange: "End date must be on or after the start date." },
       search: "Search truck, ticket, reporter…",
       cols: {
         at: "Date & time", truck: "Truck", liters: "Litres", ticket: "Ticket no.", odo: "ODO (km)", km: "Km run",

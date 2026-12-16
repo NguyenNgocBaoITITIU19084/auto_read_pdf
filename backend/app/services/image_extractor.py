@@ -396,6 +396,15 @@ def no_ocr_warning() -> str:
     return W_NO_OCR_WINDOWS if sys.platform == "win32" else W_NO_OCR
 
 
+def _tesseract_command() -> Optional[str]:
+    command = shutil.which("tesseract")
+    if command or sys.platform != "darwin":
+        return command
+    # GUI launches do not inherit Homebrew's shell PATH.
+    return next((path for path in ("/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract")
+                 if os.path.isfile(path) and os.access(path, os.X_OK)), None)
+
+
 def available_ocr_engines() -> List[str]:
     """Lists local OCR engines usable on this machine (cheap checks, no OCR run)."""
     engines = []
@@ -403,13 +412,8 @@ def available_ocr_engines() -> List[str]:
         engines.append("swift")
     if sys.platform == "win32" and _windows_version_major() >= 10 and _windows_powershell():
         engines.append("windows")
-    try:
-        import pytesseract  # noqa: F401
-        cmd = getattr(getattr(pytesseract, "pytesseract", None), "tesseract_cmd", "tesseract") or "tesseract"
-        if shutil.which(cmd) or os.path.isfile(cmd):
-            engines.append("tesseract")
-    except Exception:
-        pass
+    if _tesseract_command():
+        engines.append("tesseract")
     return engines
 
 
@@ -552,43 +556,59 @@ def _ocr_windows(image_bytes: bytes, timeout: float) -> str:
 
 
 def _ocr_tesseract(image_bytes: bytes, timeout: float, config: str = "") -> str:
-    try:
-        import pytesseract
-        from PIL import Image
+    import shlex
+    from PIL import Image, ImageOps
 
-        image = Image.open(io.BytesIO(image_bytes))
-        return (pytesseract.image_to_string(image, config=config, timeout=max(1.0, timeout)) or "").strip()
-    except Exception as e:
-        print(f"Tesseract OCR failed: {e}")
+    command = _tesseract_command()
+    if not command:
         return ""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            buf = io.BytesIO()
+            ImageOps.exif_transpose(image).save(buf, "PNG")
+        result = subprocess.run(
+            [command, "stdin", "stdout", *shlex.split(config)],
+            input=buf.getvalue(), capture_output=True, timeout=max(1.0, timeout),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if result.returncode == 0:
+            return result.stdout.decode("utf-8", errors="replace").strip()
+        logger.warning("Tesseract OCR failed with exit code %s", result.returncode)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        logger.warning("Tesseract OCR failed: %s", exc)
+    return ""
 
 
 def run_local_ocr(image_bytes: bytes, total_timeout: float = OCR_TIMEOUT_S,
-                  tesseract_config: str = "") -> Tuple[str, List[str]]:
+                  tesseract_config: str = "", *, prefer_tesseract: bool = False) -> Tuple[str, List[str]]:
     """
     Runs available local OCR engines within a total time budget.
     Returns (text, engines_tried). engines_tried == [] means no OCR engine available.
     `tesseract_config` is passed to Tesseract only (e.g. "--psm 7" for a one-line captcha).
     """
     engines = available_ocr_engines()
+    if prefer_tesseract and "tesseract" in engines:
+        engines = ["tesseract", *[engine for engine in engines if engine != "tesseract"]]
     tried: List[str] = []
     deadline = time.monotonic() + total_timeout
     text = ""
-    for engine in engines:
+    for index, engine in enumerate(engines):
         remaining = deadline - time.monotonic()
         if remaining <= 1:
             break
         tried.append(engine)
+        # A stalled native OCR process must leave time for the next engine.
+        budget = remaining if index == len(engines) - 1 else remaining * 0.45
         if engine == "swift":
-            text = _ocr_swift(image_bytes, remaining)
+            text = _ocr_swift(image_bytes, budget)
         elif engine == "windows":
             try:
-                text = _ocr_windows(image_bytes, remaining)
+                text = _ocr_windows(image_bytes, budget)
             except OcrLanguageMissing:
                 tried.remove(engine)  # reported to the caller as "no OCR engine", with the fix in no_ocr_warning()
                 text = ""
         elif engine == "tesseract":
-            text = _ocr_tesseract(image_bytes, remaining, tesseract_config)
+            text = _ocr_tesseract(image_bytes, budget, tesseract_config)
         if text:
             break
     return text, tried
@@ -702,7 +722,7 @@ def extract_booking_from_image_detailed(
     (e.g. the batch image queue) can react without parsing the warning text.
     - Gemini Vision first (when a key is configured); on 404 for a non-default model it retries once
       with DEFAULT_MODEL.
-    - Falls back to local OCR (macOS Vision via swift / pytesseract) + text parser.
+    - Falls back to local OCR (macOS Vision via Swift / Tesseract) + text parser.
     """
     warnings: List[str] = []
     gemini_error_kind: Optional[str] = None

@@ -1431,6 +1431,26 @@ export type FuelProof = Partial<Record<FuelProofSlot, FuelProofPhoto>> & {
   /** a typed message that is part of the row */
   text?: number;
 };
+export type FuelRole = 'manager' | 'driver' | 'guard';
+export interface FuelReconciliation {
+  state: 'waiting' | 'review' | 'matched';
+  counts: Record<FuelRole, number>;
+  missing: string[];
+  issues: string[];
+  guard_sent_at: string;
+  issued_at: string;
+  issued_liters: number | null;
+  actual_at: string;
+  actual_liters: number | null;
+  actual_odo: number | null;
+}
+export interface FuelPhotoLabel {
+  role: FuelRole;
+  slot: FuelProofSlot;
+  remember: boolean;
+  attach_ticket: string;
+  fields: Partial<Pick<FuelPhotoRead, 'plate' | 'liters' | 'odo' | 'ticket_no' | 'at'>>;
+}
 export interface FuelEntry {
   id: number;
   message_id: number | null;
@@ -1463,13 +1483,22 @@ export interface FuelEntry {
   needs_review: boolean;
   proof: FuelProof;
   stage: FuelStage;
+  reconciliation?: FuelReconciliation;
   /** 'tractor' (đầu kéo) | 'truck' (xe tải) | '' (not in the fleet) */
   vehicle_category: string;
 }
 export type FuelView = 'all' | 'waiting' | 'review' | 'confirmed' | 'dismissed';
+export interface FuelFilters {
+  date_from?: string;
+  date_to?: string;
+  truck?: string;
+  sender?: string;
+  q?: string;
+}
 export interface FuelEntriesResponse {
   items: FuelEntry[];
   counts: Record<FuelView, number>;
+  filter_options?: { trucks: string[]; senders: string[] };
   /** the period's fills (tickets still waiting and dismissed rows left out) */
   totals?: { fills: number; liters: number; trucks: number };
   /** photos of watched chats: being read, read and waiting for their run to end, unreadable */
@@ -1502,6 +1531,11 @@ export interface FuelEvidence {
   error: string;
   read: FuelPhotoRead;
   kind_label: string;
+  role?: FuelRole | '';
+  slot?: FuelProofSlot | '';
+  saved?: boolean;
+  thread_name?: string;
+  source_available?: boolean;
 }
 export interface FuelStatRow {
   truck: string;

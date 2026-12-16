@@ -2,6 +2,7 @@
 import React from 'react';
 import { Camera, Gauge, MessageCircle, Pencil, ReceiptText, Truck } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { fuelEvidenceImageUrl } from '../../services/api';
 import { zaloMessageMediaUrl } from '../../services/zaloApi';
 import type { FuelEntry, FuelProofPhoto, FuelProofSlot, FuelWarning } from '../../types';
 
@@ -30,6 +31,7 @@ export const SLOT_ICON: Record<FuelProofSlot, React.ComponentType<{ className?: 
 export type RowState = 'waiting' | 'review' | 'new' | 'confirmed' | 'dismissed';
 export const rowState = (r: FuelEntry): RowState => {
   if (r.status === 'dismissed') return 'dismissed';
+  if (r.reconciliation && r.reconciliation.state !== 'matched') return r.reconciliation.state;
   if (r.status === 'confirmed') return 'confirmed';
   if (r.stage === 'waiting' && !r.needs_review) return 'waiting';
   return r.needs_review ? 'review' : 'new';
@@ -77,11 +79,16 @@ export const ProofStrip: React.FC<{ r: FuelEntry }> = ({ r }) => {
         const p = r.proof[slot];
         const Icon = SLOT_ICON[slot];
         const label = p ? `${F.slots[slot]}${proofValue(slot, p) ? `: ${proofValue(slot, p)}` : ''}` : F.slotMissing[slot];
+        const savedSrc = p ? fuelEvidenceImageUrl(p.message_id) : "";
+        const src = p ? proofSrc(p) || savedSrc : "";
         return p ? (
           <span key={slot} title={label} data-slot={slot}
             className="relative w-8 h-8 rounded-md overflow-hidden ring-1 ring-slate-200 dark:ring-slate-700 bg-slate-100 dark:bg-slate-800">
-            <img src={proofSrc(p)} alt={label} loading="lazy" className="w-full h-full object-cover"
-              onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = 'hidden'; }} />
+            <img key={src} src={src} alt={label} loading="lazy" className="w-full h-full object-cover"
+              onError={({ currentTarget }) => {
+                if (currentTarget.getAttribute('src') !== savedSrc) currentTarget.src = savedSrc;
+                else currentTarget.style.visibility = 'hidden';
+              }} />
             <span className="absolute bottom-0 right-0 p-0.5 rounded-tl bg-white/90 dark:bg-slate-900/90"><Icon className="w-2.5 h-2.5 text-emerald-600" /></span>
           </span>
         ) : (
@@ -94,3 +101,12 @@ export const ProofStrip: React.FC<{ r: FuelEntry }> = ({ r }) => {
     </div>
   );
 };
+
+export function FuelReviewColumns({ evidence, numbers }: { evidence: React.ReactNode; numbers: React.ReactNode }) {
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto md:grid md:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] md:overflow-hidden">
+      <div className="min-h-0 min-w-0 space-y-4 px-5 py-4 md:overflow-y-auto md:overscroll-contain">{evidence}</div>
+      <div className="min-h-0 min-w-0 space-y-4 border-t border-slate-200 bg-slate-50/60 px-4 py-4 md:overflow-y-auto md:overscroll-contain md:border-l md:border-t-0 dark:border-slate-800 dark:bg-slate-950/25">{numbers}</div>
+    </div>
+  );
+}

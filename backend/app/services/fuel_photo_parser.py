@@ -27,9 +27,9 @@ KIND_LABELS = {
 
 # FLM000043044 (container trucks' app) or CD-2612183 (rigid trucks' app)
 _TICKET_CODE = re.compile(r"(?<![a-z0-9])([a-z]{2,4})(-?)(\d{6,})(?![a-z0-9])")
-_DATE_TIME = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})\D{0,12}?(\d{1,2})[:h](\d{2})")
+_DATE_TIME = re.compile(r"(\d{1,2})(?:/|\s+th\s*)(\d{1,2})(?:/|,\s*)(\d{4})\D{0,12}?(\d{1,2})[:h](\d{2})(?::(\d{2}))?")
 _LITERS = re.compile(r"(\d[\d.,]*)\s*(?:lit|lít|ltr|l)(?![a-z%])")
-_ODO = re.compile(r"(?<![a-z])(?:odo|o\.d\.o)\s*[:\-]?\s*(\d[\d.,\s]{2,10}\d)\s*(?:km)?")
+_ODO = re.compile(r"(?<![a-z])(?:odo|o\.d\.o)[ \t]*[:=\-]?[ \t]*(\d[\d., \t]{2,10}\d)\s*(?:km)?")
 _KM_NUM = re.compile(r"(\d{1,3}(?:[.,\s]\d{3})+|\d{4,7})\s*km")
 _DECIMAL = re.compile(r"(?<![\d.,])(\d{1,5}[.,]\d{2})(?![\d])")
 _GROUPED = re.compile(r"(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+|\d{4,7})(?![\d.,])")
@@ -54,10 +54,10 @@ def _when(text: str) -> str:
     m = _DATE_TIME.search(text)
     if not m:
         return ""
-    d, mo, y, h, mi = (int(x) for x in m.groups())
+    d, mo, y, h, mi, sec = (int(x or 0) for x in m.groups())
     if not (1 <= d <= 31 and 1 <= mo <= 12 and 0 <= h <= 23 and 0 <= mi <= 59):
         return ""
-    return f"{y:04d}-{mo:02d}-{d:02d} {h:02d}:{mi:02d}:00"
+    return f"{y:04d}-{mo:02d}-{d:02d} {h:02d}:{mi:02d}:{sec:02d}"
 
 
 def read_photo_text(text: str) -> dict:
@@ -113,6 +113,8 @@ def read_photo_text(text: str) -> dict:
     elif plates:
         out["kind"] = "plate"
         out["plate"] = plates[0]
+    if out["kind"] != "other" and not out["at"]:
+        out["at"] = _when(f)
     out["fields"] = sum(1 for k in ("plate", "liters", "ticket_no", "odo") if out[k] not in (None, ""))
     return out
 
@@ -131,8 +133,21 @@ def assemble(photos: list[dict]) -> list[dict]:
     {plate, liters, ticket_no, odo, fuel_at, anchor, evidence: [message_id...], parts: [(kind, read)...]}."""
     owner: list[Optional[str]] = [None] * len(photos)
     fills: dict[str, dict] = {}
+    tickets_by_plate: dict[str, set[str]] = {}
+    for p in photos:
+        read = p["read"]
+        code = ticket_key(read.get("ticket_no", ""))
+        if code:
+            tickets_by_plate.setdefault(_key(read.get("plate", "")), set()).add(code)
+    known_plates = {_key(p["read"].get("plate", "")) for p in photos} - {""}
+    if len(known_plates) == 1 and len(tickets_by_plate.get("", set())) == 1:
+        tickets_by_plate.setdefault(next(iter(known_plates)), set()).update(tickets_by_plate[""])
     for i, p in enumerate(photos):
-        k = _key(p["read"].get("plate", ""))
+        read = p["read"]
+        plate = _key(read.get("plate", ""))
+        tickets = tickets_by_plate.get(plate, set())
+        code = ticket_key(read.get("ticket_no", ""))
+        k = "ticket:" + code if code else "ticket:" + next(iter(tickets)) if len(tickets) == 1 else plate
         if k:
             fills.setdefault(k, {"items": []})
             owner[i] = k
@@ -164,7 +179,8 @@ def assemble(photos: list[dict]) -> list[dict]:
             before = fixed[i - d] if i - d >= 0 else None
             after = fixed[i + d] if i + d < len(photos) else None
             if before or after:
-                owner[i] = before or after
+                owner[i] = (f"unassigned:{i}" if before and after and before != after and before.startswith("ticket:") and after.startswith("ticket:") and len(known_plates) == 1 else before or after)
+                fills.setdefault(owner[i], {"items": []})
                 break
     for i, p in enumerate(photos):
         if owner[i]:

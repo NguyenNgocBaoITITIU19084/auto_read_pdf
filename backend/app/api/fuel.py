@@ -1,9 +1,11 @@
 """Fuel log (sổ đổ dầu) read from watched Zalo chats or typed by hand (core/fuel.py). Errors answer {"detail": "..."}."""
 import re
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from fastapi.responses import Response
+from pydantic import BaseModel, Field, field_validator
 
 from backend.app.core import fuel
 from backend.app.core import zalo as zalo_core
@@ -31,10 +33,40 @@ class WatchIn(BaseModel):
     watch: bool
 
 
+class PhotoFields(BaseModel):
+    ticket_no: Optional[str] = Field(None, max_length=64)
+    plate: Optional[str] = Field(None, max_length=32)
+    liters: Optional[float] = Field(None, gt=0, le=fuel.MAX_LITERS)
+    odo: Optional[int] = Field(None, ge=0, le=fuel.MAX_ODO)
+    at: Optional[str] = None
+
+    @field_validator("at")
+    @classmethod
+    def photo_time(cls, value):
+        if value is None:
+            return None
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S").strftime("%Y-%m-%d %H:%M:%S")
+
+
+class PhotoLabel(BaseModel):
+    role: str
+    slot: str
+    remember: bool = False
+    attach_ticket: str = Field("", max_length=64)
+    fields: PhotoFields = Field(default_factory=PhotoFields)
+
+
 def _range(date_from: str, date_to: str) -> tuple[str, str]:
     for d in (date_from, date_to):
-        if d and not _DAY.match(d):
-            raise HTTPException(status_code=400, detail="Ngày phải có dạng YYYY-MM-DD")
+        if d:
+            try:
+                datetime.strptime(d, "%Y-%m-%d")
+                if not _DAY.fullmatch(d):
+                    raise ValueError(d)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Ngày không hợp lệ (YYYY-MM-DD)") from None
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=400, detail="Từ ngày phải trước hoặc bằng đến ngày")
     return date_from, date_to
 
 
@@ -46,10 +78,12 @@ def _run(fn, *args):
 
 
 @router.get("/entries")
-def list_entries(date_from: str = Query(""), date_to: str = Query(""), view: str = Query("all")):
+def list_entries(date_from: str = Query(""), date_to: str = Query(""), view: str = Query("all"),
+                 truck: str = Query("", max_length=64), sender: str = Query("", max_length=160),
+                 q: str = Query("", max_length=250)):
     if view not in ("all", "waiting", "review", "confirmed", "dismissed"):
         raise HTTPException(status_code=400, detail="view không hợp lệ")
-    res = fuel.list_entries(*_range(date_from, date_to), view)
+    res = fuel.list_entries(*_range(date_from, date_to), view, truck, sender, q)
     res["photos"] = fuel_photos.summary()
     return res
 
@@ -80,9 +114,27 @@ def entry_evidence(entry_id: int):
     return _run(fuel.evidence, entry_id)
 
 
+@router.put("/entries/{entry_id}/evidence/{message_id}")
+def update_evidence(entry_id: int, message_id: int, body: PhotoLabel):
+    return _run(fuel.label_photo, entry_id, message_id, body.model_dump())
+
+
+@router.get("/evidence/{message_id}/image")
+def evidence_image(message_id: int):
+    with fuel._conn() as conn:
+        if not fuel.entry_for_message(conn, message_id):
+            raise HTTPException(status_code=404, detail="Không tìm thấy ảnh chứng từ")
+    photo = fuel_photos.saved_photo(message_id)
+    if not photo:
+        raise HTTPException(status_code=404, detail="Chưa lưu được ảnh chứng từ")
+    return Response(photo[1], media_type=photo[0], headers={"X-Content-Type-Options": "nosniff"})
+
+
 @router.get("/stats")
-def get_stats(date_from: str = Query(""), date_to: str = Query("")):
-    return fuel.stats(*_range(date_from, date_to))
+def get_stats(date_from: str = Query(""), date_to: str = Query(""),
+              truck: str = Query("", max_length=64), sender: str = Query("", max_length=160),
+              q: str = Query("", max_length=250)):
+    return fuel.stats(*_range(date_from, date_to), truck, sender, q)
 
 
 @router.get("/summary")

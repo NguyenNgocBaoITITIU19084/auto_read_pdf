@@ -1409,6 +1409,32 @@ def list_messages(thread_id: str, limit: int = 50, before_id: Optional[int] = No
         return rows
 
 
+def message_neighborhood(thread_id: str, message_id: int, account_uid: str) -> list[dict[str, Any]]:
+    with _conn() as conn:
+        uid = _active_uid(conn)
+        if not uid or uid != account_uid:
+            return []
+        anchor = conn.execute(
+            "SELECT created_at FROM zalo_messages WHERE id = ? AND account_uid = ? AND thread_id = ?",
+            (message_id, uid, thread_id),
+        ).fetchone()
+        if not anchor:
+            return []
+        before = _rows(conn, """
+            SELECT * FROM zalo_messages WHERE account_uid = ? AND thread_id = ? AND (created_at, id) <= (?, ?)
+            ORDER BY created_at DESC, id DESC LIMIT 50;
+        """, (uid, thread_id, anchor[0], message_id))
+        after = _rows(conn, """
+            SELECT * FROM zalo_messages WHERE account_uid = ? AND thread_id = ? AND (created_at, id) > (?, ?)
+            ORDER BY created_at, id LIMIT 25;
+        """, (uid, thread_id, anchor[0], message_id))
+        rows = list(reversed(before)) + after
+        _attach_reactions(conn, rows)
+        _attach_senders(conn, rows)
+        _attach_quotes(conn, rows)
+        return rows
+
+
 _FOLD_EXTRA = str.maketrans({"đ": "d", "Đ": "d"})
 
 

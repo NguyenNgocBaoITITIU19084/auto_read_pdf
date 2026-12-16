@@ -152,3 +152,9 @@ def test_dashed_ticket_code_on_a_ticket_screen():
 def test_ticket_key_ignores_how_it_was_typed():
     from backend.app.services.fuel_photo_parser import ticket_key
     assert ticket_key("cd 2612183") == ticket_key("CD-2612183") == "CD2612183"
+
+
+def test_dashboard_ocr_equals_sign_does_not_turn_trip_into_odometer():
+    read = read_photo_text("TRIP 2411.6km\nODO = 35741km")
+    assert read["kind"] == "odometer"
+    assert read["odo"] == 35741

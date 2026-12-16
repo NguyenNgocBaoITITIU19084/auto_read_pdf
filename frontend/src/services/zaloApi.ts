@@ -110,9 +110,9 @@ export const patchZaloConversation = async (
   return res.data;
 };
 
-export const getZaloMessages = async (threadId: string, limit = 80, beforeId?: number): Promise<ZaloMessage[]> => {
+export const getZaloMessages = async (threadId: string, limit = 80, beforeId?: number, around?: { id: number; accountUid: string }): Promise<ZaloMessage[]> => {
   const res = await apiClient.get<ZaloMessage[]>(`/zalo/conversations/${encodeURIComponent(threadId)}/messages`, {
-    params: { limit, ...(beforeId ? { before_id: beforeId } : {}) },
+    params: { limit, ...(beforeId ? { before_id: beforeId } : {}), ...(around ? { around_id: around.id, account_uid: around.accountUid } : {}) },
   });
   return res.data;
 };

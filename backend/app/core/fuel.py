@@ -17,8 +17,10 @@ import sqlite3
 from statistics import median
 from typing import Any, Optional
 
+from backend.app.core.fuel_reconciliation import ROLES, SLOTS, SLOT_OF, reconcile
+from backend.app.services.fuel_photo_parser import ticket_key
 from backend.app.core.timezone import now_vn_str
-from backend.app.services.fuel_parser import clean_plate, looks_like_fuel_report, parse_fuel_message, parse_liters
+from backend.app.services.fuel_parser import clean_plate, fold, looks_like_fuel_report, parse_fuel_message, parse_liters
 
 logger = logging.getLogger("backend.fuel")
 
@@ -176,7 +178,7 @@ def ingest_message(conn: sqlite3.Connection, msg: dict, history: bool = False) -
 def _join_typed(conn, msg: dict, parsed: dict, text: str) -> Optional[int]:
     """A typed report whose ticket is waiting for the guard completes that row; returns its id."""
     row = _ticket_row(conn, parsed.get("ticket_no") or "", parsed.get("plate") or "",
-                      msg.get("created_at") or now_vn_str(), waiting_only=True)
+                      msg.get("created_at") or now_vn_str(), msg.get("account_uid") or "", waiting_only=True)
     if not row:
         return None
     _join(conn, row, [int(msg["id"])], text[:2000], liters=parsed.get("liters"), odo=parsed.get("odo"),
@@ -276,6 +278,7 @@ def read_message(message_id: int) -> dict:
                 conn.execute("INSERT OR IGNORE INTO fuel_seen (message_id) VALUES (?);", (m["id"],))
                 if fuel_photos.enqueue(conn, m) or fuel_photos.reset_for_reread(conn, m["id"]):
                     queued += 1
+            conn.execute("UPDATE fuel_photos SET forced = 1 WHERE message_id = ?", (message_id,))
             result = {"status": "reading", "photos": len(run), "queued": queued}
         else:
             text = str(msg.get("content") or "").strip()
@@ -308,21 +311,20 @@ def read_message(message_id: int) -> dict:
 TICKET_JOIN_HOURS = 12
 
 
-def _ticket_row(conn, ticket_no: str, plate: str, at: str, waiting_only: bool = False) -> Optional[dict]:
+def _ticket_row(conn, ticket_no: str, plate: str, at: str, account_uid: str, waiting_only: bool = False) -> Optional[dict]:
     """The row already holding this ticket (same code however typed, a plate that agrees, near in time), if any.
     `waiting_only`: only a row that has the ticket and nothing of the fill yet (a typed report joins those only, so
     the same ticket typed twice still shows as a duplicate)."""
-    from backend.app.services.fuel_photo_parser import ticket_key
     key = ticket_key(ticket_no)
     if not key:
         return None
     pk = _plate_key(plate)
-    for r in _rows(conn, "SELECT * FROM fuel_entries WHERE status != 'dismissed' AND ticket_no != '' ORDER BY fuel_at;"):
+    for r in _rows(conn, "SELECT * FROM fuel_entries WHERE account_uid = ? AND status != 'dismissed' "
+                   "AND ticket_no != '' ORDER BY fuel_at, id;", (account_uid,)):
         if ticket_key(r["ticket_no"]) != key:
             continue
-        if pk and r["plate"] and _plate_key(r["plate"]) != pk:
-            continue
-        if abs(_gap_minutes(r["fuel_at"], at)) > TICKET_JOIN_HOURS * 60:
+        if waiting_only and (pk and r["plate"] and _plate_key(r["plate"]) != pk
+                             or abs(_gap_minutes(r["fuel_at"], at)) > TICKET_JOIN_HOURS * 60):
             continue
         if waiting_only and _stage(_proof(conn, _evidence(r)), r) != "waiting":
             continue
@@ -330,7 +332,7 @@ def _ticket_row(conn, ticket_no: str, plate: str, at: str, waiting_only: bool = 
     return None
 
 
-def _waiting_for_plate(conn, plate: str, at: str) -> Optional[dict]:
+def _waiting_for_plate(conn, plate: str, at: str, account_uid: str) -> Optional[dict]:
     """A fill whose ticket code could not be read: the one ticket of the same truck still waiting for the guard, sent
     up to TICKET_JOIN_HOURS before (in any chat: the dispatcher may send it privately)."""
     key = _plate_key(plate)
@@ -355,24 +357,41 @@ def _join(conn, row: dict, evidence: list[int], raw_text: str, **fields: Any) ->
     conn.execute(f"UPDATE fuel_entries SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?;", (*sets.values(), row["id"]))
 
 
+def _link_photo_batch(conn, entry_id: int, evidence: list[int]) -> int:
+    conn.executemany("UPDATE fuel_photos SET assembled = 1, entry_id = ? WHERE message_id = ?",
+                     [(entry_id, mid) for mid in evidence])
+    return entry_id
+
+
 def save_photo_fill(fill: dict, account_uid: str, thread_id: str, sender_name: str, raw_text: str) -> int:
     """A fill read from a run of photos. If the same truck already has an unchecked photo row within the hour in this
     chat (the run went on after it was saved), the new photos complete it; else a new row."""
     now = now_vn_str()
     evidence = list(fill["evidence"])
     with _conn() as conn:
-        same = (_ticket_row(conn, fill["ticket_no"], fill["plate"], fill["fuel_at"]) if fill["ticket_no"]
-                else _waiting_for_plate(conn, fill["plate"], fill["fuel_at"]))
+        conn.execute("BEGIN IMMEDIATE")
+        existing = entry_for_message(conn, fill["anchor"])
+        if existing:
+            row = _rows(conn, "SELECT * FROM fuel_entries WHERE id = ?", (existing,))[0]
+            pending = [mid for mid in evidence if entry_for_message(conn, mid) in (None, existing)]
+            if set(pending) - set(_evidence(row)):
+                _join(conn, row, pending, raw_text, liters=fill["liters"], odo=fill["odo"], plate=fill["plate"],
+                      ticket_no=fill["ticket_no"])
+            return _link_photo_batch(conn, existing, pending)
+        same = (_ticket_row(conn, fill["ticket_no"], fill["plate"], fill["fuel_at"], account_uid) if fill["ticket_no"]
+                else _waiting_for_plate(conn, fill["plate"], fill["fuel_at"], account_uid))
         if same:
             # the dispatcher sent the ticket first (or the guard did): the other half of the same fill joins it
             _join(conn, same, evidence, raw_text, liters=fill["liters"], odo=fill["odo"], plate=fill["plate"],
                   ticket_no=fill["ticket_no"])
-            return same["id"]
+            conn.execute("UPDATE fuel_entries SET source = 'zalo_photo' WHERE id = ?", (same["id"],))
+            return _link_photo_batch(conn, same["id"], evidence)
         key = _plate_key(fill["plate"])
         near = [r for r in _rows(conn, """
             SELECT * FROM fuel_entries WHERE source = 'zalo_photo' AND status = 'new' AND thread_id = ? AND account_uid = ?
         """, (thread_id, account_uid)) if key and _plate_key(r["plate"]) == key and abs(_gap_minutes(r["fuel_at"], fill["fuel_at"])) <= 60]
-        if near:
+        near = [r for r in near if not (r["ticket_no"] and fill["ticket_no"])]
+        if len(near) == 1:
             r = near[0]
             old = _evidence(r)
             merged = old + [m for m in evidence if m not in old]
@@ -380,18 +399,16 @@ def save_photo_fill(fill: dict, account_uid: str, thread_id: str, sender_name: s
                 "UPDATE fuel_entries SET liters = COALESCE(liters, ?), ticket_no = CASE WHEN ticket_no = '' THEN ? ELSE ticket_no END, "
                 "odo = COALESCE(odo, ?), evidence = ?, raw_text = raw_text || char(10) || ?, updated_at = ? WHERE id = ?;",
                 (fill["liters"], fill["ticket_no"] or "", fill["odo"], json.dumps(merged), raw_text, now, r["id"]))
-            return r["id"]
+            return _link_photo_batch(conn, r["id"], evidence)
         cur = conn.execute(
             """
-            INSERT OR IGNORE INTO fuel_entries (message_id, account_uid, thread_id, sender_name, fuel_at, liters, ticket_no,
+            INSERT INTO fuel_entries (message_id, account_uid, thread_id, sender_name, fuel_at, liters, ticket_no,
                 plate, odo, raw_text, source, status, evidence, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'zalo_photo', 'new', ?, ?, ?);
             """,
             (fill["anchor"], account_uid, thread_id, sender_name, fill["fuel_at"], fill["liters"], fill["ticket_no"] or "",
              fill["plate"] or "", fill["odo"], raw_text[:2000], json.dumps(evidence), now, now))
-        if cur.rowcount:
-            return cur.lastrowid
-        return conn.execute("SELECT id FROM fuel_entries WHERE message_id = ?;", (fill["anchor"],)).fetchone()[0]
+        return _link_photo_batch(conn, cur.lastrowid, evidence)
 
 
 def _gap_minutes(a: str, b: str) -> float:
@@ -414,33 +431,85 @@ def _evidence(row: dict) -> list[int]:
 
 
 def evidence(entry_id: int) -> list[dict]:
-    """The messages a row was read from, oldest first, with what was read from each photo."""
     with _conn() as conn:
-        row = _rows(conn, "SELECT * FROM fuel_entries WHERE id = ?;", (entry_id,))
-        if not row:
+        rows = _rows(conn, "SELECT * FROM fuel_entries WHERE id = ?;", (entry_id,))
+        if not rows:
             raise FuelError("Không tìm thấy dòng đổ dầu", 404)
-        ids = _evidence(row[0])
-        if not ids:
-            return []
-        marks = ",".join("?" * len(ids))
-        msgs = _rows(conn, f"""
-            SELECT m.id, m.account_uid, m.thread_id, m.sender_name, m.msg_type, m.content, m.media_url, m.created_at,
-                   m.recalled_at, COALESCE(a.status, '') AS archive_status, COALESCE(p.status, '') AS photo_status,
-                   COALESCE(p.engine, '') AS engine, COALESCE(p.read_json, '') AS read_json, COALESCE(p.error, '') AS error
-            FROM zalo_messages m
-            LEFT JOIN zalo_media_archive a ON a.message_id = m.id
-            LEFT JOIN fuel_photos p ON p.message_id = m.id
-            WHERE m.id IN ({marks}) ORDER BY m.created_at, m.id;
-        """, tuple(ids))
+        ids = _evidence(rows[0])
+        photos = _photo_reads(conn, ids)
+        messages = []
+        if ids:
+            marks = ",".join("?" * len(ids))
+            messages = _rows(conn, f"SELECT * FROM zalo_messages WHERE id IN ({marks})", tuple(ids))
     from backend.app.services.fuel_photo_parser import KIND_LABELS
-    for m in msgs:
-        try:
-            read = json.loads(m.pop("read_json") or "{}")
-        except ValueError:
-            read = {}
-        m["read"] = read
-        m["kind_label"] = KIND_LABELS.get(read.get("kind"), "") if m["msg_type"] == "image" else "Tin nhắn"
-    return msgs
+    by_id = {m["id"]: m for m in messages}
+    result = []
+    for mid in ids:
+        m, p = by_id.get(mid, {}), photos.get(mid, {})
+        if not m and not p:
+            continue
+        result.append({
+            "id": mid, "zalo_message_id": m.get("msg_id") or p.get("zalo_message_id", ""), "account_uid": m.get("account_uid", p.get("account_uid", "")),
+            "thread_id": m.get("thread_id", p.get("thread_id", "")),
+            "thread_name": p.get("thread_name", ""), "sender_name": m.get("sender_name", p.get("sender_name", "")),
+            "msg_type": m.get("msg_type", "image"), "content": m.get("content", ""),
+            "media_url": p.get("media_url", ""), "created_at": m.get("created_at", p.get("created_at", "")),
+            "recalled_at": m.get("recalled_at", ""), "archive_status": p.get("archive_status", ""),
+            "photo_status": p.get("status", ""), "engine": p.get("engine", ""), "error": p.get("error", ""),
+            "read": p.get("read", {}), "role": p.get("role", ""), "slot": p.get("slot", ""),
+            "saved": p.get("saved", False), "source_available": bool(m),
+            "kind_label": KIND_LABELS.get(p.get("read", {}).get("kind"), "Ảnh") if p else "Tin nhắn",
+        })
+    return sorted(result, key=lambda m: (m["created_at"], m["id"]))
+
+
+def label_photo(entry_id: int, message_id: int, body: dict) -> list[dict]:
+    role, slot = body["role"], body["slot"]
+    if role not in ROLES or slot not in SLOTS[role]:
+        raise FuelError("Vai trò hoặc loại ảnh không hợp lệ")
+    fields = {k: v for k, v in body.get("fields", {}).items() if v is not None}
+    from backend.app.services import fuel_photos
+    with _conn() as conn:
+        belongs = entry_for_message(conn, message_id) == entry_id
+    if belongs and not fuel_photos.saved_photo(message_id):
+        fuel_photos.archive_existing_photo(message_id)
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = _rows(conn, "SELECT * FROM fuel_entries WHERE id = ?", (entry_id,))
+        photos = _photo_reads(conn, [message_id])
+        if not rows or message_id not in _evidence(rows[0]) or message_id not in photos:
+            raise FuelError("Không tìm thấy ảnh trong hồ sơ", 404)
+        row, photo = rows[0], photos[message_id]
+        conn.execute("INSERT OR REPLACE INTO fuel_photo_labels VALUES (?, ?, ?, ?);",
+                     (message_id, role, slot, json.dumps(fields, ensure_ascii=False)))
+        if body.get("remember") and photo["sender"]:
+            conn.execute("INSERT OR REPLACE INTO fuel_photo_roles VALUES (?, ?, ?);",
+                         (photo["account_uid"], photo["sender"], role))
+            conn.execute("""UPDATE fuel_entries SET status = 'new' WHERE status = 'confirmed' AND id IN (
+                SELECT entry_id FROM fuel_photos WHERE account_uid = ? AND sender = ?
+            )""", (photo["account_uid"], photo["sender"]))
+        target_code = body.get("attach_ticket", "").strip()
+        if target_code and ticket_key(target_code) != ticket_key(row["ticket_no"]):
+            target = _ticket_row(conn, target_code, "", row["fuel_at"], photo["account_uid"])
+            if not target:
+                raise FuelError("Không tìm thấy mã phiếu đích trong tài khoản Zalo này", 404)
+            remaining = [mid for mid in _evidence(row) if mid != message_id]
+            conn.execute("UPDATE fuel_entries SET message_id = NULL WHERE id = ? AND message_id = ?", (entry_id, message_id))
+            _join(conn, target, [message_id], "")
+            conn.execute("UPDATE fuel_entries SET source = 'zalo_photo' WHERE id = ?", (target["id"],))
+            conn.execute("UPDATE fuel_photos SET entry_id = ? WHERE message_id = ?", (target["id"], message_id))
+            conn.execute("UPDATE fuel_entries SET evidence = ?, message_id = ?, status = ? WHERE id = ?;",
+                         (json.dumps(remaining), remaining[0] if remaining else None,
+                          "new" if remaining else "dismissed", entry_id))
+        else:
+            if not row["ticket_no"] and slot == "ticket" and fields.get("ticket_no"):
+                code = fields["ticket_no"]
+                target = _ticket_row(conn, code, "", row["fuel_at"], photo["account_uid"])
+                if target:
+                    raise FuelError("Mã phiếu đã tồn tại. Nhập mã vào ô Chuyển sang phiếu để gắn ảnh.")
+                conn.execute("UPDATE fuel_entries SET ticket_no = ? WHERE id = ?", (code, entry_id))
+            conn.execute("UPDATE fuel_entries SET status = 'new' WHERE id = ? AND status = 'confirmed'", (entry_id,))
+    return evidence(entry_id)
 
 
 # ---------------------------------------------------------------------------
@@ -455,15 +524,29 @@ def _photo_reads(conn, ids: Optional[list[int]] = None) -> dict[int, dict]:
         where, params = f"WHERE p.message_id IN ({','.join('?' * len(ids))})", tuple(ids)
     out = {}
     for r in _rows(conn, f"""
-        SELECT p.message_id, p.read_json, m.media_url, COALESCE(a.status, '') AS archive_status
+        SELECT p.*, m.media_url, COALESCE(a.status, '') AS archive_status,
+               COALESCE(NULLIF(p.thread_type, ''), c.thread_type, '') AS source_thread_type,
+               COALESCE(NULLIF(p.thread_name, ''), c.display_name, '') AS source_thread_name,
+               COALESCE(l.role, roles.role, '') AS role, COALESCE(l.slot, '') AS slot,
+               COALESCE(l.fields, '{{}}') AS corrections, f.message_id IS NOT NULL AS saved
         FROM fuel_photos p LEFT JOIN zalo_messages m ON m.id = p.message_id
-        LEFT JOIN zalo_media_archive a ON a.message_id = p.message_id {where};
+        LEFT JOIN zalo_conversations c ON c.account_uid = p.account_uid AND c.thread_id = p.thread_id
+        LEFT JOIN zalo_media_archive a ON a.message_id = p.message_id
+        LEFT JOIN fuel_photo_labels l ON l.message_id = p.message_id
+        LEFT JOIN fuel_photo_roles roles ON roles.account_uid = p.account_uid AND roles.sender = p.sender
+        LEFT JOIN fuel_photo_files f ON f.message_id = p.message_id {where};
     """, params):
         try:
             read = json.loads(r["read_json"] or "{}")
+            read.update(json.loads(r["corrections"]))
         except ValueError:
             read = {}
-        out[r["message_id"]] = {"read": read, "media_url": r["media_url"] or "", "archive_status": r["archive_status"]}
+        r["read"] = read
+        r["thread_type"] = r.pop("source_thread_type")
+        r["thread_name"] = r.pop("source_thread_name")
+        r["slot"] = r["slot"] or SLOT_OF.get(read.get("kind"), "")
+        r["media_url"] = r["media_url"] or ""
+        out[r["message_id"]] = r
     return out
 
 
@@ -561,10 +644,11 @@ def update_entry(entry_id: int, body: dict) -> dict:
     data = _clean(body, partial=True)
     if not data:
         return get_entry(entry_id)
-    # a fixed row counts as checked
-    data["status"] = "confirmed"
     data["updated_at"] = now_vn_str()
     with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _confirm_figures(conn, entry_id, data)
+        data["status"] = "confirmed"
         cur = conn.execute(f"UPDATE fuel_entries SET {', '.join(f'{k} = ?' for k in data)} WHERE id = ?;",
                            (*data.values(), entry_id))
         if cur.rowcount == 0:
@@ -576,11 +660,39 @@ def set_status(entry_id: int, status: str) -> dict:
     if status not in STATUSES:
         raise FuelError("Trạng thái không hợp lệ")
     with _conn() as conn:
-        cur = conn.execute("UPDATE fuel_entries SET status = ?, updated_at = ? WHERE id = ?;",
-                           (status, now_vn_str(), entry_id))
+        conn.execute("BEGIN IMMEDIATE")
+        figures = {"status": status, "updated_at": now_vn_str()}
+        if status == "confirmed":
+            _confirm_figures(conn, entry_id, figures)
+        cur = conn.execute(f"UPDATE fuel_entries SET {', '.join(f'{key} = ?' for key in figures)} WHERE id = ?;",
+                           (*figures.values(), entry_id))
         if cur.rowcount == 0:
             raise FuelError("Không tìm thấy dòng đổ dầu", 404)
     return get_entry(entry_id)
+
+
+def _confirm_figures(conn, entry_id: int, data: dict) -> None:
+    rows = _rows(conn, "SELECT * FROM fuel_entries WHERE id = ?", (entry_id,))
+    if not rows:
+        raise FuelError("Không tìm thấy dòng đổ dầu", 404)
+    row = rows[0]
+    if row["source"] != "zalo_photo":
+        return
+    photos = _photo_reads(conn, _evidence(row))
+    result = reconcile(photos.values(), row["ticket_no"], _plate_key)
+    if result["state"] != "matched":
+        raise FuelError("Cần đủ ảnh khớp từ quản lý, tài xế và bảo vệ trước khi chốt")
+    manager_plate = next(p["read"]["plate"] for p in photos.values()
+                         if p["role"] == "manager" and p["slot"] == "ticket" and p["read"].get("plate"))
+    data.update(ticket_no=row["ticket_no"], plate=manager_plate, liters=result["actual_liters"], odo=result["actual_odo"],
+                fuel_at=result["actual_at"] or result["guard_sent_at"])
+
+
+def _counts_as_fill(row: dict) -> bool:
+    match = row.get("reconciliation")
+    return row["status"] != "dismissed" and row["stage"] == "filled" and (
+        row["source"] == "manual" or (row["status"] == "confirmed" and (match is None or match["state"] == "matched"))
+    )
 
 
 def get_entry(entry_id: int) -> dict:
@@ -632,14 +744,26 @@ def _derived() -> list[dict]:
         """)
         match = _vehicle_matcher(conn)
         reads = _photo_reads(conn)
+        senders = dict(conn.execute(
+            "SELECT id, sender_name FROM zalo_messages WHERE id IN "
+            "(SELECT CAST(j.value AS INTEGER) FROM fuel_entries e, json_each("
+            "CASE WHEN json_valid(e.evidence) THEN e.evidence ELSE '[]' END) j)"
+        ).fetchall())
 
-    from backend.app.services.fuel_photo_parser import ticket_key
     now = now_vn_str()
     tickets: dict[str, int] = {}
     for r in rows:
         r["evidence"] = _evidence(r)
+        names = [r["sender_name"], *(senders.get(mid) or reads.get(mid, {}).get("sender_name", "")
+                                      for mid in r["evidence"])]
+        r["sender_names"] = list(dict.fromkeys(name.strip() for name in names if name.strip()))
         r["proof"] = _proof_of(reads, r["evidence"])
         r["stage"] = _stage(r["proof"], r)
+        if r["source"] == "zalo_photo":
+            linked = [reads[mid] for mid in r["evidence"] if mid in reads]
+            r["reconciliation"] = reconcile(linked, r["ticket_no"], _plate_key)
+            if r["reconciliation"]["state"] == "matched":
+                r["stage"] = "filled"
         v = match(r["plate"]) if r["plate"] else None
         r["vehicle_id"] = v["id"] if v else None
         r["vehicle_plate"] = v["plate"] if v else ""
@@ -656,7 +780,8 @@ def _derived() -> list[dict]:
     last_odo: dict[str, int] = {}
     per_truck: dict[str, list[dict]] = {}
     for r in rows:
-        if r["status"] == "dismissed" or r["odo"] is None or not r["truck"]:
+        if (r["status"] == "dismissed" or (r.get("reconciliation") and not _counts_as_fill(r))
+                or r["odo"] is None or not r["truck"]):
             continue
         key = str(r["vehicle_id"]) if r["vehicle_id"] else "p:" + _plate_key(r["plate"])
         prev = last_odo.get(key)
@@ -709,7 +834,12 @@ def _derived() -> list[dict]:
             if _gap_minutes(r["fuel_at"], now) > GUARD_LATE_HOURS * 60:
                 w.append("guard_late")
         r["warnings"] = w
-        r["needs_review"] = r["status"] == "new" and bool(w) and (r["stage"] == "filled" or "guard_late" in w)
+        match = r.get("reconciliation")
+        warning_needs_review = bool(w) and (r["stage"] == "filled" or "guard_late" in w)
+        evidence_needs_review = match and match["state"] == "review" and (
+            r["stage"] != "waiting" or match["issues"] != ["unassigned"]
+        )
+        r["needs_review"] = r["status"] == "new" and bool(warning_needs_review or evidence_needs_review)
     return rows
 
 
@@ -718,48 +848,89 @@ def _in_range(r: dict, date_from: str, date_to: str) -> bool:
     return (not date_from or day >= date_from) and (not date_to or day <= date_to)
 
 
-def list_entries(date_from: str = "", date_to: str = "", view: str = "all") -> dict:
+def _filter_entries(rows: list[dict], truck: str, sender: str, q: str) -> list[dict]:
+    truck_key = _plate_key(truck)
+    sender_key = fold(sender.strip())
+    words = fold(q).split()
+    matches = []
+    for row in rows:
+        plates = {value for raw in (row["truck"], row["plate"]) if (value := _plate_key(raw))}
+        if truck_key and truck_key not in plates:
+            continue
+        if sender_key and all(fold(name) != sender_key for name in row["sender_names"]):
+            continue
+        if words:
+            haystack = fold(" ".join(str(value or "") for value in (
+                row["truck"], row["plate"], row["ticket_no"], row["thread_name"], *row["sender_names"],
+                row["note"], row["raw_text"], row["fuel_at"],
+            )))
+            codes = plates | {ticket_key(row["ticket_no"])}
+            if not all(word in haystack or (
+                any(char.isdigit() for char in word) and any(ticket_key(word) in code for code in codes)
+            ) for word in words):
+                continue
+        matches.append(row)
+    return matches
+
+
+def list_entries(date_from: str = "", date_to: str = "", view: str = "all",
+                 truck: str = "", sender: str = "", q: str = "") -> dict:
     """view: all (not dismissed) / waiting (ticket sent, guard not reported) / review / confirmed / dismissed."""
-    rows = [r for r in _derived() if _in_range(r, date_from, date_to)]
+    period = [r for r in _derived() if _in_range(r, date_from, date_to)]
+    options = {
+        "trucks": sorted({r["truck"] for r in period if r["truck"]}, key=fold),
+        "senders": sorted({name for r in period for name in r["sender_names"]}, key=fold),
+    }
+    rows = _filter_entries(period, truck, sender, q)
     tests = {
         "all": lambda r: r["status"] != "dismissed",
-        "waiting": lambda r: r["status"] != "dismissed" and r["stage"] == "waiting",
+        "waiting": lambda r: r["status"] != "dismissed" and (r["stage"] == "waiting" or r.get("reconciliation", {}).get("state") == "waiting"),
         "review": lambda r: r["needs_review"],
-        "confirmed": lambda r: r["status"] == "confirmed",
+        "confirmed": lambda r: r["status"] == "confirmed" and _counts_as_fill(r),
         "dismissed": lambda r: r["status"] == "dismissed",
     }
     counts = {k: sum(1 for r in rows if f(r)) for k, f in tests.items()}
-    # the fills of the period: what is filled (not a ticket still waiting), dismissed ones left out
-    done = [r for r in rows if r["status"] != "dismissed" and r["stage"] == "filled"]
+    # Only closed fills go into official totals.
+    done = [r for r in rows if _counts_as_fill(r)]
     totals = {"fills": len(done), "liters": round(sum(r["liters"] or 0 for r in done), 2),
               "trucks": len({r["truck"] for r in done if r["truck"]})}
     rows = [r for r in rows if tests.get(view, tests["all"])(r)]
     rows.sort(key=lambda r: (r["fuel_at"], r["id"]), reverse=True)
-    return {"items": rows, "counts": counts, "totals": totals}
+    return {"items": rows, "counts": counts, "totals": totals, "filter_options": options}
 
 
 def review_count() -> int:
     return sum(1 for r in _derived() if r["needs_review"])
 
 
-def stats(date_from: str = "", date_to: str = "") -> dict:
+def stats(date_from: str = "", date_to: str = "", truck: str = "", sender: str = "", q: str = "") -> dict:
     """Per truck and month: fills, litres, km run and L/100km (litres of the fills that have an interval / their km),
     plus one total line per truck for the whole range."""
-    rows = [r for r in _derived() if r["status"] != "dismissed" and _in_range(r, date_from, date_to)]
+    all_rows = _derived()
+    rows = _filter_entries([r for r in all_rows if _counts_as_fill(r) and _in_range(r, date_from, date_to)], truck, sender, q)
 
     def bucket() -> dict:
         return {"fills": 0, "liters": 0.0, "km": 0, "liters_measured": 0.0, "odo_min": None, "odo_max": None}
 
     months: dict[tuple[str, str], dict] = {}
     totals: dict[str, dict] = {}
+    previous: dict[str, int] = {}
+    by_id: dict[int, int] = {}
+    for r in all_rows:
+        if _counts_as_fill(r) and r["truck"] and r["odo"] is not None:
+            last = previous.get(r["truck"])
+            km = r["odo"] - last if last is not None and r["odo"] > last else 0
+            previous[r["truck"]] = max(last if last is not None else r["odo"], r["odo"])
+            if _in_range(r, date_from, date_to):
+                by_id[r["id"]] = km
     for r in rows:
         truck = r["truck"] or "(không rõ xe)"
         for b in (months.setdefault((truck, r["fuel_at"][:7]), bucket()), totals.setdefault(truck, bucket())):
             b["fills"] += 1
             b["liters"] += r["liters"] or 0
-            if r["interval_km"]:
-                b["km"] += r["interval_km"]
-                b["liters_measured"] += r["liters"] or 0
+            if by_id.get(r["id"]) and r["liters"] is not None:
+                b["km"] += by_id[r["id"]]
+                b["liters_measured"] += r["liters"]
             if r["odo"] is not None:
                 b["odo_min"] = r["odo"] if b["odo_min"] is None else min(b["odo_min"], r["odo"])
                 b["odo_max"] = r["odo"] if b["odo_max"] is None else max(b["odo_max"], r["odo"])

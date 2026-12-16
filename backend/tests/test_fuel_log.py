@@ -160,3 +160,23 @@ def test_conversations_carry_the_fuel_watch_flag(client):
     assert r["conversation"]["watch_fuel"] == 1
     assert client.get("/api/v1/zalo/conversations").json()["items"][0]["watch_fuel"] == 1
     assert client.post("/api/v1/fuel/watch/guard", json={"watch": False}).json()["conversation"]["watch_fuel"] == 0
+
+
+def test_combined_filters_scope_entries_counts_and_stats(client):
+    _watch(client)
+    _say(client, "Xe 51C-123.45 đổ 200 lít phiếu 700001 ODO 100000", "2026-12-01 08:00:00")
+    _say(client, "Xe 51C-123.45 đổ 150 lít phiếu 700002 ODO 100500", "2026-12-02 08:00:00")
+    _say(client, "Xe 51D-678.90 đổ 120 lít phiếu 700003 ODO 5000", "2026-12-02 09:00:00")
+    for row in _entries(client)["items"]:
+        assert client.post(f"/api/v1/fuel/entries/{row['id']}/status", json={"status": "confirmed"}).status_code == 200
+
+    filters = {"date_from": "2026-12-02", "date_to": "2026-12-02", "truck": "51C12345",
+               "sender": "Bao Ve", "q": "700002 bao ve"}
+    data = _entries(client, **filters)
+    assert [row["ticket_no"] for row in data["items"]] == ["700002"]
+    assert data["counts"]["confirmed"] == 1
+    assert data["totals"] == {"fills": 1, "liters": 150.0, "trucks": 1}
+    assert set(data["filter_options"]["trucks"]) == {"51C-123.45", "51D-678.90"}
+    assert data["filter_options"]["senders"] == ["Bảo vệ"]
+    assert [row["ticket_no"] for row in _entries(client, q="51D67890")["items"]] == ["700003"]
+    assert client.get("/api/v1/fuel/stats", params=filters).json()["total"]["liters"] == 150
