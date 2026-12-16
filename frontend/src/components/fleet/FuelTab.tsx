@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, Camera, Check, Clock, FileSpreadsheet, Fuel, Info, Loader2, MessageCircle, Plus, RefreshCw, Search, X,
+  AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Camera, Check, Clock, FileSpreadsheet, Fuel, Info, Loader2, MessageCircle, Plus, RefreshCw, Search, X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useToastActions } from '../../context/ToastContext';
@@ -14,7 +14,8 @@ import { Modal } from '../common/Modal';
 import { Switch } from '../common/Switch';
 import { ExportModal } from '../common/ExportModal';
 import { FuelReviewPanel } from './FuelReviewPanel';
-import { ProofStrip, StatePill, byImportance, clock, nf, num, rowState, stamp } from './FuelParts';
+import { ProofStrip, StatePill, byImportance, clock, nf, num, rowState, sortFuelRows, stamp } from './FuelParts';
+import type { FuelSort, FuelSortKey } from './FuelParts';
 import type {
   ExportTab, FuelEntriesResponse, FuelEntry, FuelEntryInput, FuelStatRow, FuelStats, FuelView, FuelWatchedThread,
   ZaloConversation,
@@ -88,6 +89,10 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
   const [watched, setWatched] = useState<FuelWatchedThread[]>([]);
   const [exportOpen, setExportOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [sort, setSort] = useState<FuelSort>(null);
+  /** a header click: ascending, then descending, then back to the default order */
+  const toggleSort = (key: FuelSortKey) =>
+    setSort((cur) => (cur?.key !== key ? { key, dir: 'asc' } : cur.dir === 'asc' ? { key, dir: 'desc' } : null));
 
   const validFrom = /^\d{4}-\d{2}-\d{2}$/.test(dateFrom) && dateFrom >= '1000-01-01' ? dateFrom : '';
   const validTo = /^\d{4}-\d{2}-\d{2}$/.test(dateTo) && dateTo >= '1000-01-01' ? dateTo : '';
@@ -144,7 +149,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
     } catch { /* private mode */ }
   };
 
-  const rows = useMemo(() => data?.items ?? [], [data]);
+  const rows = useMemo(() => sortFuelRows(data?.items ?? [], sort), [data, sort]);
   const trucks = data?.filter_options?.trucks ?? [];
   const senders = data?.filter_options?.senders ?? [];
   const truckOptions = truck && !trucks.includes(truck) ? [truck, ...trucks] : trucks;
@@ -160,10 +165,11 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
     setSelectedId(null);
   };
 
-  // rows by day, newest first, each day with its litres
+  // rows by day, newest first, each day with its litres (a column sort shows one flat list instead)
   const today = todayVnIso();
   const days = useMemo(() => {
     const out: { day: string; rows: FuelEntry[]; liters: number }[] = [];
+    if (sort) return [{ day: '', rows, liters: 0 }];
     for (const r of rows) {
       const day = r.fuel_at.slice(0, 10);
       if (out[out.length - 1]?.day !== day) out.push({ day, rows: [], liters: 0 });
@@ -172,7 +178,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
       if (r.status === 'confirmed' && r.stage === 'filled' && (!r.reconciliation || r.reconciliation.state === 'matched')) g.liters += r.liters ?? 0;
     }
     return out;
-  }, [rows]);
+  }, [rows, sort]);
   const dayLabel = (day: string) => {
     const d = `${day.slice(8, 10)}/${day.slice(5, 7)}`;
     if (day === today) return `${F.summary.today} · ${d}`;
@@ -190,7 +196,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
     const fresh = await load();
     if (!advance || !fresh) return;
     // the next row below that still needs a look (then above), else simply the next row still listed
-    const byId = new Map(fresh.items.map((r) => [r.id, r]));
+    const byId = new Map(sortFuelRows(fresh.items, sort).map((r) => [r.id, r]));
     const order = [...after, ...before].filter((id) => byId.has(id));
     const todo = order.find((id) => { const st = rowState(byId.get(id)!); return st === 'review' || st === 'new'; });
     setSelectedId(todo ?? order[0] ?? null);
@@ -406,25 +412,25 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
               <table className="min-w-full">
                 <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/90 backdrop-blur">
                   <tr>
-                    <th className={TH}>{F.cols.at}</th>
-                    <th className={TH}>{F.cols.truck}</th>
-                    <th className={`${TH} text-right`}>{F.cols.liters}</th>
-                    <th className={TH}>{F.cols.ticket}</th>
-                    <th className={`${TH} text-right`}>{F.cols.odo}</th>
-                    <th className={`${TH} text-right`}>{F.cols.lPer100}</th>
+                    <SortTh col="at" label={F.cols.at} sort={sort} onSort={toggleSort} />
+                    <SortTh col="truck" label={F.cols.truck} sort={sort} onSort={toggleSort} />
+                    <SortTh col="liters" label={F.cols.liters} sort={sort} onSort={toggleSort} right />
+                    <SortTh col="ticket" label={F.cols.ticket} sort={sort} onSort={toggleSort} />
+                    <SortTh col="odo" label={F.cols.odo} sort={sort} onSort={toggleSort} right />
+                    <SortTh col="lPer100" label={F.cols.lPer100} sort={sort} onSort={toggleSort} right />
                     <th className={TH}>{F.proofCol}</th>
-                    <th className={TH}>{F.cols.status}</th>
+                    <SortTh col="status" label={F.cols.status} sort={sort} onSort={toggleSort} />
                     <th className={TH} />
                   </tr>
                 </thead>
                 {days.map((g) => (
-                  <tbody key={g.day} className="divide-y divide-slate-100 dark:divide-slate-800">
-                    <tr className="bg-slate-50/70 dark:bg-slate-800/40">
+                  <tbody key={g.day || 'sorted'} className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {g.day && <tr className="bg-slate-50/70 dark:bg-slate-800/40">
                       <td colSpan={9} className="px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
                         {dayLabel(g.day)}
                         <span className="ml-2 font-normal text-slate-400">{g.rows.length} {F.summary.tickets} · {nf.format(g.liters)} {F.summary.liters}</span>
                       </td>
-                    </tr>
+                    </tr>}
                     {g.rows.map((r) => (
                       <FuelRow key={r.id} r={r} selected={r.id === selectedId} busy={busyId === r.id}
                         onOpen={() => setSelectedId(r.id === selectedId ? null : r.id)} onConfirm={() => void quickConfirm(r)} />
@@ -461,6 +467,25 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
       <ExportModal isOpen={exportOpen} onClose={() => setExportOpen(false)} data={exportRows} allColumns={exportColumns}
         tab={exportTab} filenamePrefix={view === 'log' ? `so_do_dau_${month || 'tat_ca'}` : `thong_ke_dau_${month || 'tat_ca'}`} />
     </div>
+  );
+};
+
+/** A header that sorts the log by its column: ascending, descending, then back to the default order */
+const SortTh: React.FC<{ col: FuelSortKey; label: string; sort: FuelSort; onSort: (k: FuelSortKey) => void; right?: boolean }> = ({
+  col, label, sort, onSort, right = false,
+}) => {
+  const { t } = useApp();
+  const dir = sort?.key === col ? sort.dir : null;
+  const Icon = dir === 'asc' ? ArrowUp : dir === 'desc' ? ArrowDown : ArrowUpDown;
+  return (
+    <th className={`${TH} ${right ? 'text-right' : ''}`} aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : 'none'}>
+      <button type="button" onClick={() => onSort(col)} title={t.fuel.sortHint}
+        className={`group inline-flex items-center gap-1 uppercase tracking-wide cursor-pointer hover:text-slate-800 dark:hover:text-slate-100 ${
+          dir ? 'text-primary-700 dark:text-primary-300' : ''}`}>
+        {label}
+        <Icon className={`w-3 h-3 ${dir ? '' : 'opacity-0 group-hover:opacity-60'}`} />
+      </button>
+    </th>
   );
 };
 

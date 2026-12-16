@@ -36,6 +36,47 @@ export const rowState = (r: FuelEntry): RowState => {
   if (r.stage === 'waiting' && !r.needs_review) return 'waiting';
   return r.needs_review ? 'review' : 'new';
 };
+/** Rows already dealt with (checked, or set aside) go below the ones still to check */
+export const isChecked = (r: FuelEntry) => { const st = rowState(r); return st === 'confirmed' || st === 'dismissed'; };
+
+export type FuelSortKey = 'at' | 'truck' | 'liters' | 'ticket' | 'odo' | 'lPer100' | 'status';
+/** null: the default order (by day, newest first; in each day the rows to check first, then the newest) */
+export type FuelSort = { key: FuelSortKey; dir: 'asc' | 'desc' } | null;
+
+/** The status column sorts the rows needing a look first */
+const STATE_RANK: Record<string, number> = { review: 0, new: 1, waiting: 2, confirmed: 3, dismissed: 4 };
+const sortValue = (r: FuelEntry, key: FuelSortKey): string | number | null => {
+  switch (key) {
+    case 'at': return r.fuel_at || null;
+    case 'truck': return r.truck || null;
+    case 'liters': return (r.reconciliation ? r.reconciliation.actual_liters : r.liters) ?? null;
+    case 'ticket': return r.ticket_no || null;
+    case 'odo': return r.odo ?? null;
+    case 'lPer100': return r.l_per_100km ?? null;
+    case 'status': { const st = rowState(r); return STATE_RANK[st] ?? 0; }
+    default: return null;
+  }
+};
+const newestFirst = (a: FuelEntry, b: FuelEntry) => (b.fuel_at || '').localeCompare(a.fuel_at || '') || b.id - a.id;
+const compareValues = (a: string | number, b: string | number) =>
+  typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b), 'vi', { numeric: true, sensitivity: 'base' });
+
+/** The rows in the order shown. Blank cells always go last, whichever way the column is sorted. */
+export const sortFuelRows = (rows: FuelEntry[], sort: FuelSort): FuelEntry[] => {
+  const out = [...rows];
+  if (!sort) {
+    return out.sort((a, b) => b.fuel_at.slice(0, 10).localeCompare(a.fuel_at.slice(0, 10))
+      || Number(isChecked(a)) - Number(isChecked(b)) || newestFirst(a, b));
+  }
+  const sign = sort.dir === 'asc' ? 1 : -1;
+  return out.sort((a, b) => {
+    const va = sortValue(a, sort.key);
+    const vb = sortValue(b, sort.key);
+    if (va === null || vb === null) return va === vb ? newestFirst(a, b) : va === null ? 1 : -1;
+    return sign * compareValues(va, vb) || newestFirst(a, b);
+  });
+};
+
 export const STATE_TONE: Record<RowState, string> = {
   waiting: 'bg-sky-50 text-sky-700 ring-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:ring-sky-900',
   review: 'bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:ring-amber-900',

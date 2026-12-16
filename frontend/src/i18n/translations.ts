@@ -1557,6 +1557,7 @@ export const translations = {
       category: { truck: "Xe tải", tractor: "Đầu kéo" },
       summary: { fills: "Đã đổ", fillsUnit: "lần đổ", tickets: "phiếu", liters: "lít", trucks: "xe", today: "Hôm nay", yesterday: "Hôm qua" },
       proofCol: "Ảnh bằng chứng",
+      sortHint: "Bấm để sắp xếp: tăng dần → giảm dần → mặc định (chưa kiểm tra lên trên, mới nhất trước)",
       panel: {
         compare: "Đối chiếu phiếu với thực tế",
         onTicket: "Trên phiếu",
@@ -3695,6 +3696,7 @@ export const translations = {
       category: { truck: "Truck", tractor: "Tractor" },
       summary: { fills: "Filled", fillsUnit: "fills", tickets: "tickets", liters: "litres", trucks: "trucks", today: "Today", yesterday: "Yesterday" },
       proofCol: "Proof photos",
+      sortHint: "Click to sort: ascending → descending → default (unchecked first, newest first)",
       panel: {
         compare: "Ticket vs what was seen",
         onTicket: "On the ticket",
