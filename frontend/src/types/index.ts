@@ -500,6 +500,8 @@ export interface ElectronAPI {
   openExternal?: (url: string) => Promise<void>;
   /** PNG data URL or null */
   readClipboardImage?: () => Promise<string | null>;
+  /** Copies the image at an http(s) URL to the clipboard; false when it could not. */
+  copyImageToClipboard?: (url: string) => Promise<boolean>;
   /** Tells main process whether to hide-to-tray on close */
   setAutoSyncActive?: (active: boolean) => void;
   /** Open the folder containing app.log / errors.log. */
