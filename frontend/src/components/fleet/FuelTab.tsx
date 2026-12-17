@@ -19,7 +19,7 @@ import { ZaloConvAvatar } from '../zalo/ZaloGroupAvatar';
 import { FuelGroupRoles, roleLabels } from './FuelGroupRoles';
 import { FuelStatistics } from './FuelStatistics';
 import { FuelReviewPanel } from './FuelReviewPanel';
-import { ProofStrip, StatePill, byImportance, canConfirmFuel, clock, nf, num, rowState, sortFuelRows, stamp } from './FuelParts';
+import { ProofStrip, StatePill, byImportance, canConfirmFuel, clock, isChecked, nf, num, rowState, sortFuelRows, stamp } from './FuelParts';
 import type { FuelSort, FuelSortKey } from './FuelParts';
 import type {
   ExportTab, FuelRole, FuelEntriesResponse, FuelEntry, FuelEntryInput, FuelStatRow, FuelStats, FuelView, FuelWatchedThread,
@@ -27,6 +27,7 @@ import type {
 } from '../../types';
 import { apiError, todayVnIso } from './fleetUtils';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 
 type View = 'log' | 'stats';
 
@@ -56,8 +57,8 @@ const daysBefore = (iso: string, days: number) => {
   return d.toISOString().slice(0, 10);
 };
 
-const TH = 'px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 whitespace-nowrap';
-const TD = 'px-3 py-2 text-sm text-slate-700 dark:text-slate-200 whitespace-nowrap';
+const TH = 'px-2 lg:px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 whitespace-nowrap';
+const TD = 'px-2 lg:px-3 py-2 text-sm text-slate-700 dark:text-slate-200 whitespace-nowrap';
 const NUM = `${TD} text-right tabular-nums`;
 const FILTER_INPUT = 'h-8 min-w-0 rounded-lg border border-slate-200 bg-white px-2 text-sm font-normal text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
 const FILTER_LABEL = 'flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300';
@@ -112,6 +113,9 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
   const menu = useRowContextMenu<number>();
   const [changing, setChanging] = useState(false);
   const [sort, setSort] = useState<FuelSort>(null);
+  // Narrow windows fold the ticket and reporter columns under the plate instead of scrolling sideways.
+  const ticketCol = useMediaQuery('(min-width: 1024px)');
+  const senderCol = useMediaQuery('(min-width: 1280px)');
   /** a header click: ascending, then descending, then back to the default order */
   const toggleSort = (key: FuelSortKey) =>
     setSort((cur) => (cur?.key !== key ? { key, dir: 'asc' } : cur.dir === 'asc' ? { key, dir: 'desc' } : null));
@@ -434,15 +438,15 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
           <div role="toolbar"
             className="inline-flex items-stretch h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-700 overflow-hidden">
             <button type="button" onClick={() => setWatchOpen(true)} title={F.watch.hint} className={`${BTN} text-sky-700 dark:text-sky-400`}>
-              <MessageCircle className="w-3.5 h-3.5" />{F.watch.button}
+              <MessageCircle className="w-3.5 h-3.5" /><span className="hidden lg:inline">{F.watch.button}</span>
               <span className="min-w-[1.1rem] px-1 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] leading-4 text-center">{watched.length}</span>
             </button>
-            <button type="button" onClick={() => setAdding(true)} className={`${BTN} text-primary-700 dark:text-primary-400`}>
-              <Plus className="w-3.5 h-3.5" />{F.actions.add}
+            <button type="button" onClick={() => setAdding(true)} title={F.actions.add} className={`${BTN} text-primary-700 dark:text-primary-400`}>
+              <Plus className="w-3.5 h-3.5" /><span className="hidden lg:inline">{F.actions.add}</span>
             </button>
-            <button type="button" onClick={() => setExportOpen(true)} disabled={loading || failed || !canExport}
+            <button type="button" onClick={() => setExportOpen(true)} disabled={loading || failed || !canExport} title={t.common.exportExcel}
               className={`${BTN} text-emerald-700 dark:text-emerald-400`}>
-              <FileSpreadsheet className="w-3.5 h-3.5" />{t.common.exportExcel}
+              <FileSpreadsheet className="w-3.5 h-3.5" /><span className="hidden lg:inline">{t.common.exportExcel}</span>
             </button>
             <button type="button" onClick={() => void load()} disabled={loading} aria-label={F.actions.refresh} title={F.actions.refresh}
               className={`${BTN} text-slate-600 dark:text-slate-300`}>
@@ -508,27 +512,30 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
       {invalidRange && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">{F.narrow.invalidRange}</p>}
 
       {view === 'log' && (
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 shrink-0">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 shrink-0">
           <button type="button" onClick={() => pickFilter('all')} aria-pressed={filter === 'all'} title={F.filterHints.all}
-            className={`text-left rounded-xl px-3.5 py-2.5 bg-white dark:bg-slate-900 ring-1 transition ${filter === 'all'
+            className={`col-span-2 sm:col-span-1 flex items-center gap-2 text-left rounded-xl px-3 py-1.5 bg-white dark:bg-slate-900 ring-1 transition ${filter === 'all'
               ? 'ring-primary-400' : 'ring-slate-200 dark:ring-slate-800 hover:ring-slate-300'}`}>
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500"><Fuel className="w-3.5 h-3.5 text-primary-600" />{F.summary.fills}</div>
-            <div className="mt-0.5 flex items-baseline gap-1.5 text-slate-900 dark:text-slate-50">
-              <span className="text-2xl font-bold tabular-nums">{nf.format(totals?.liters ?? 0)}</span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500"><Fuel className="w-3.5 h-3.5 shrink-0 text-primary-600" />{F.summary.fills}</div>
+              <div className="truncate text-[11px] text-slate-500">{totals?.fills ?? 0} {F.summary.fillsUnit} · {totals?.trucks ?? 0} {F.summary.trucks}</div>
+            </div>
+            <div className="flex shrink-0 items-baseline gap-1 text-slate-900 dark:text-slate-50">
+              <span className="text-xl font-bold tabular-nums">{nf.format(totals?.liters ?? 0)}</span>
               <span className="text-xs text-slate-500">{F.summary.liters}</span>
             </div>
-            <div className="text-[11px] text-slate-500">{totals?.fills ?? 0} {F.summary.fillsUnit} · {totals?.trucks ?? 0} {F.summary.trucks}</div>
           </button>
           {cards.map((c) => {
             const Icon = c.icon;
             const n = counts?.[c.id] ?? 0;
             return (
               <button key={c.id} type="button" onClick={() => pickFilter(c.id)} aria-pressed={filter === c.id} title={F.filterHints[c.id]}
-                className={`text-left rounded-xl px-3.5 py-2.5 bg-white dark:bg-slate-900 ring-1 transition ${filter === c.id
+                className={`flex items-center gap-2 text-left rounded-xl px-3 py-1.5 bg-white dark:bg-slate-900 ring-1 transition ${filter === c.id
                   ? c.active : 'ring-slate-200 dark:ring-slate-800 hover:ring-slate-300'}`}>
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500"><Icon className={`w-3.5 h-3.5 ${c.tone}`} />{F.filters[c.id]}</div>
-                <div className={`mt-0.5 text-2xl font-bold tabular-nums ${n ? c.tone : 'text-slate-300 dark:text-slate-600'}`}>{n}</div>
-                <div className="text-[11px] text-slate-500 truncate">{F.filterHints[c.id]}</div>
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs font-semibold text-slate-500">
+                  <Icon className={`w-3.5 h-3.5 shrink-0 ${c.tone}`} /><span className="truncate">{F.filters[c.id]}</span>
+                </div>
+                <div className={`shrink-0 text-xl font-bold tabular-nums ${n ? c.tone : 'text-slate-300 dark:text-slate-600'}`}>{n}</div>
               </button>
             );
           })}
@@ -575,12 +582,12 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
                     <SortTh col="at" label={F.cols.at} sort={sort} onSort={toggleSort} />
                     <SortTh col="truck" label={F.cols.truck} sort={sort} onSort={toggleSort} />
                     <SortTh col="liters" label={F.cols.liters} sort={sort} onSort={toggleSort} right />
-                    <SortTh col="ticket" label={F.cols.ticket} sort={sort} onSort={toggleSort} />
+                    {ticketCol && <SortTh col="ticket" label={F.cols.ticket} sort={sort} onSort={toggleSort} />}
                     <SortTh col="odo" label={F.cols.odo} sort={sort} onSort={toggleSort} right />
                     <SortTh col="lPer100" label={F.cols.lPer100} sort={sort} onSort={toggleSort} right />
                     <th className={TH}>{F.proofCol}</th>
                     <SortTh col="status" label={F.cols.status} sort={sort} onSort={toggleSort} />
-                    <th className={TH}>{F.cols.sender}</th>
+                    {senderCol && <th className={TH}>{F.cols.sender}</th>}
                   </tr>
                 </thead>
                 {days.map((g) => (
@@ -591,19 +598,30 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
                         <span className="ml-2 font-normal text-slate-400">{g.count} {F.summary.tickets} · {nf.format(g.liters)} {F.summary.liters}</span>
                       </td>
                     </tr>}
-                    {g.rows.map((r) => (
-                      <FuelRow key={r.id} r={r} selected={r.id === selectedId || r.id === menuRow?.id}
-                        checked={selection.isSelected(r.id)} disabled={changing || loading}
-                        onToggle={shift => selection.toggle(r.id, shift)}
-                        onMenu={(x, y) => { if (!changing && !loading) menu.open(r.id, x, y); }}
-                        onOpen={() => { if (!changing) setSelectedId(r.id); }} />
+                    {g.rows.map((r, i) => (
+                      <React.Fragment key={r.id}>
+                        {/* the rows to check come first in each day: mark where the handled ones start */}
+                        {g.day && i > 0 && isChecked(r) && !isChecked(g.rows[i - 1]) && (
+                          <tr aria-hidden>
+                            <td colSpan={10} className="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                              {F.summary.checked} · {g.rows.length - i} {F.summary.tickets}
+                            </td>
+                          </tr>
+                        )}
+                        <FuelRow r={r} ticketCol={ticketCol} senderCol={senderCol} selected={r.id === selectedId || r.id === menuRow?.id}
+                          checked={selection.isSelected(r.id)} disabled={changing || loading}
+                          onToggle={shift => selection.toggle(r.id, shift)}
+                          onMenu={(x, y) => { if (!changing && !loading) menu.open(r.id, x, y); }}
+                          onOpen={() => { if (!changing) setSelectedId(r.id); }} />
+                      </React.Fragment>
                     ))}
                   </tbody>
                 ))}
               </table>
             )
           ) : (
-            <FuelStatistics stats={stats} entries={data?.confirmed_items ?? data?.items ?? []} onOpenInZalo={onOpenInZalo} onRefresh={() => void load()} />
+            <FuelStatistics stats={stats} entries={data?.confirmed_items ?? data?.items ?? []}
+              range={{ from: params.date_from ?? '', to: params.date_to ?? '' }} onOpenInZalo={onOpenInZalo} onRefresh={() => void load()} />
           )}
         </div>
         {view === 'log' && selected && (
@@ -659,10 +677,10 @@ const SortTh: React.FC<{ col: FuelSortKey; label: string; sort: FuelSort; onSort
 };
 
 const FuelRow: React.FC<{
-  r: FuelEntry; selected: boolean; checked: boolean; disabled: boolean;
+  r: FuelEntry; selected: boolean; checked: boolean; disabled: boolean; ticketCol: boolean; senderCol: boolean;
   onOpen: () => void; onMenu: (x: number, y: number) => void; onToggle: (shift: boolean) => void;
 }> = ({
-  r, selected, checked, disabled, onOpen, onMenu, onToggle,
+  r, selected, checked, disabled, ticketCol, senderCol, onOpen, onMenu, onToggle,
 }) => {
   const { t } = useApp();
   const F = t.fuel;
@@ -670,6 +688,8 @@ const FuelRow: React.FC<{
   const plateTitle = r.vehicle_plate && r.vehicle_plate !== r.plate ? `${F.form.raw}: ${r.plate}` : undefined;
   const category = r.vehicle_category === 'truck' || r.vehicle_category === 'tractor' ? F.category[r.vehicle_category] : '';
   const shown = state === 'confirmed' ? [] : byImportance(r.warnings);
+  const reporter = r.reconciliation?.guard_name ? 'BV · ' + r.reconciliation.guard_name
+    : r.reconciliation?.issuer ? `${r.reconciliation.issuer_role === 'manager' ? 'QL' : 'ĐĐ'} · ${r.reconciliation.issuer}` : r.sender_name;
   return (
     <tr onClick={event => {
       if (disabled) return;
@@ -697,6 +717,8 @@ const FuelRow: React.FC<{
       <td className={TD} title={plateTitle}>
         <div className="font-semibold text-slate-900 dark:text-slate-50">{r.truck || <span className="text-slate-400">—</span>}</div>
         {category && <div className="text-[10px] uppercase tracking-wide text-slate-400">{category}</div>}
+        {!ticketCol && r.ticket_no && <div className="font-mono text-[11px] text-slate-500">{r.ticket_no}</div>}
+        {!senderCol && reporter && <div className="max-w-40 truncate text-[11px] text-slate-500" title={reporter}>{reporter}</div>}
       </td>
       <td className={`${NUM} text-base font-semibold text-slate-900 dark:text-slate-50`}>
         {num(r.reconciliation ? r.reconciliation.actual_liters : r.liters)}
@@ -704,13 +726,13 @@ const FuelRow: React.FC<{
           <div className="text-[11px] font-normal text-slate-500">Cấp {num(r.reconciliation.issued_liters)} L</div>
         )}
       </td>
-      <td className={`${TD} font-mono text-xs`}>{r.ticket_no}</td>
+      {ticketCol && <td className={`${TD} font-mono text-xs`}>{r.ticket_no}</td>}
       <td className={NUM}>
         <div>{num(r.odo)}</div>
         {r.interval_km != null && <div className="text-[11px] text-slate-400">+{num(r.interval_km)} km</div>}
       </td>
       <td className={`${NUM} font-semibold ${r.warnings.includes('unusual_consumption') ? 'text-rose-600' : ''}`}>{num(r.l_per_100km)}</td>
-      <td className="px-3 py-1.5">
+      <td className="px-2 py-1.5 lg:px-3">
         <ProofStrip r={r} />
         {r.reconciliation && <div className="mt-1.5 flex gap-2 whitespace-nowrap text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
           {!!r.reconciliation.counts.manager && <span title={r.reconciliation.issuer}>QL 1/1</span>}
@@ -718,25 +740,25 @@ const FuelRow: React.FC<{
           <span title="Bảo vệ">BV {r.reconciliation.counts.guard}/4</span>
         </div>}
       </td>
-      <td className="px-3 py-2">
+      <td className="px-2 py-2 lg:px-3">
         <StatePill state={state} />
-        {r.reconciliation?.app_kind === 'new' && <p className={r.manual_created_at ? 'mt-1 text-xs text-emerald-600' : 'mt-1 text-xs text-amber-700 dark:text-amber-300'}>
+        {r.reconciliation?.app_kind === 'new' && <p className={`mt-1 max-w-[8rem] truncate text-xs lg:max-w-none ${r.manual_created_at ? 'text-emerald-600' : 'text-amber-700 dark:text-amber-300'}`}>
           {r.manual_created_at ? 'Đã tạo phiếu thủ công' : 'Chưa tạo phiếu thủ công'}
         </p>}
         {r.reconciliation?.app_kind === 'old' && <p className="text-xs text-slate-500">App cũ</p>}
         {r.reconciliation?.app_kind === 'unknown' && <p className="text-xs text-amber-600">Chưa rõ mẫu phiếu</p>}
         {shown.length > 0 && (
-          <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400 max-w-[14rem] truncate" title={shown.map((w) => F.warn[w]).join('\n')}>
+          <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400 max-w-[8rem] lg:max-w-[14rem] truncate" title={shown.map((w) => F.warn[w]).join('\n')}>
             {F.warn[shown[0]]}{shown.length > 1 ? ` +${shown.length - 1}` : ''}
           </div>
         )}
       </td>
-      <td className="max-w-44 px-3 py-2 text-xs">
+      {senderCol && <td className="max-w-44 px-3 py-2 text-xs">
         <div className="truncate">{r.reconciliation?.guard_name ? 'BV · ' + r.reconciliation.guard_name : !r.reconciliation?.issuer && r.sender_name}</div>
         {r.reconciliation?.issuer && <div className="truncate text-slate-500">
           {r.reconciliation.issuer_role === 'manager' ? 'QL' : 'ĐĐ'} · {r.reconciliation.issuer}
         </div>}
-      </td>
+      </td>}
     </tr>
   );
 };

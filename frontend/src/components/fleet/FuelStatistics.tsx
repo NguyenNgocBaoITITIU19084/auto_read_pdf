@@ -13,6 +13,8 @@ interface Props {
   entries: FuelEntry[];
   onRefresh: () => void;
   onOpenInZalo?: React.ComponentProps<typeof FuelReviewPanel>['onOpenInZalo'];
+  /** the filtered period (inclusive ISO dates; empty = open end), so the chart shows the days without a fill too */
+  range?: { from: string; to: string };
 }
 
 const monthLabel = (month: string) => month.split('-').reverse().join('/');
@@ -23,7 +25,7 @@ const odoRange = (row: FuelStatRow) => {
   return `${num(row.odo_min)} – ${num(row.odo_max)}`;
 };
 
-export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo }: Props) {
+export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range }: Props) {
   const [selection, select] = useState<Pick<FuelStatRow, 'truck' | 'month'> | null>(null);
   const { t } = useApp();
   const F = t.fuel;
@@ -74,6 +76,7 @@ export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo }: Prop
         </div>
       ))}
     </dl>
+    <LitresChart entries={entries} range={range} />
     <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
       <h3 className="text-base font-semibold">{labels.title}
         <span className="ml-2 text-xs font-normal text-slate-500 dark:text-slate-400">{by_truck.length} {F.summary.trucks}</span>
@@ -234,4 +237,55 @@ function TruckHistory({ row, entries, onRefresh, onOpenInZalo, onClose }: Omit<P
       onPrev={() => setTicket(history[index - 1].id)} onNext={() => setTicket(history[index + 1].id)}
       onClose={() => setTicket(null)} onChanged={() => { setTicket(null); onRefresh(); }} onOpenInZalo={onOpenInZalo} />}
   </>;
+}
+
+const DAY_MS = 86_400_000;
+const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/** Approved litres per day of the period (per month when it spans more than two months). */
+export function LitresChart({ entries, range }: { entries: FuelEntry[]; range?: { from: string; to: string } }) {
+  const { t } = useApp();
+  const F = t.fuel;
+  const fills = entries.filter(e => e.status === 'confirmed' && e.stage === 'filled' && e.fuel_at);
+  if (!fills.length) return null;
+  const days = fills.map(e => e.fuel_at.slice(0, 10)).sort();
+  const from = range?.from || days[0];
+  const to = range?.to || days[days.length - 1];
+  const start = Date.parse(from + 'T00:00:00Z');
+  const end = Date.parse(to + 'T00:00:00Z');
+  if (!(end >= start)) return null;
+  const monthly = (end - start) / DAY_MS > 62;
+  const keys: string[] = [];
+  if (monthly) {
+    for (let m = from.slice(0, 7); m <= to.slice(0, 7);) {
+      keys.push(m);
+      const [y, mo] = m.split('-').map(Number);
+      m = mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`;
+    }
+  } else {
+    for (let d = start; d <= end; d += DAY_MS) keys.push(isoDay(d));
+  }
+  const litres = new Map(keys.map(k => [k, 0]));
+  for (const e of fills) {
+    const k = e.fuel_at.slice(0, monthly ? 7 : 10);
+    if (litres.has(k)) litres.set(k, litres.get(k)! + (e.liters ?? 0));
+  }
+  const max = Math.max(...litres.values());
+  const label = (k: string) => monthly ? monthLabel(k) : `${k.slice(8, 10)}/${k.slice(5, 7)}`;
+  const every = Math.ceil(keys.length / 16);
+  return <section aria-label={monthly ? F.summary.byMonthChart : F.summary.byDay}
+    className="shrink-0 border-b border-slate-200 px-3 pb-2 pt-2 dark:border-slate-700 xl:px-6">
+    <h3 className="text-xs font-semibold text-slate-600 dark:text-slate-300">{monthly ? F.summary.byMonthChart : F.summary.byDay}</h3>
+    <ol className="mt-1 flex h-28 items-end gap-px">
+      {keys.map((k, i) => {
+        const v = litres.get(k)!;
+        return <li key={k} title={`${label(k)}: ${num(v)} ${F.summary.liters}`} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end">
+          {v > 0 && keys.length <= 31 && <span className="mb-0.5 text-[10px] tabular-nums text-slate-500 dark:text-slate-400">{num(v)}</span>}
+          <span className={`w-full max-w-8 rounded-t ${v > 0 ? 'bg-sky-500' : 'bg-slate-100 dark:bg-slate-800'}`}
+            style={{ height: v > 0 ? `${Math.max(4, (v / max) * 80)}%` : '2px' }} />
+          <span className={`mt-0.5 text-[10px] tabular-nums text-slate-400 ${i % every ? 'invisible' : ''}`}>{label(k)}</span>
+        </li>;
+      })}
+    </ol>
+  </section>;
 }

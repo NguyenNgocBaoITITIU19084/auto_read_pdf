@@ -545,3 +545,41 @@ it('switches tabs without loading again or replacing log rows with approved-only
   expect(api.getFuelStatsApi).toHaveBeenCalledTimes(1);
   expect(api.getFuelWatchedApi).toHaveBeenCalledTimes(1);
 });
+
+it('marks where the handled rows of a day start, after the rows still to check', async () => {
+  const done = entry({ id: 3, status: 'confirmed', ticket_no: 'DONE-1', fuel_at: '2026-12-16 12:00:00' });
+  api.getFuelEntriesApi.mockResolvedValue(response([done, waiting, mismatch]));
+  render(<FuelTab />);
+  const divider = await screen.findByText('Đã xử lý · 1 phiếu');
+  const rows = screen.getAllByRole('row', { hidden: true });
+  const at = (text: string) => rows.findIndex(row => row.textContent?.includes(text));
+  expect(at('FLM000043044')).toBeLessThan(at('CD-2612183'));
+  expect(at('CD-2612183')).toBeLessThan(rows.indexOf(divider.closest('tr')!));
+  expect(rows.indexOf(divider.closest('tr')!)).toBeLessThan(at('DONE-1'));
+});
+
+describe('LitresChart', () => {
+  it('shows every day of the period, empty days included, and the approved litres of each', async () => {
+    const { LitresChart } = await import('./FuelStatistics');
+    render(<LitresChart range={{ from: '2026-12-01', to: '2026-12-31' }} entries={[
+      entry({ id: 1, status: 'confirmed', liters: 400 }),
+      entry({ id: 2, status: 'confirmed', liters: 131.5, fuel_at: '2026-12-16 18:00:00' }),
+      entry({ id: 3, status: 'new', liters: 999, fuel_at: '2026-12-02 08:00:00' }),
+    ]} />);
+    const chart = screen.getByRole('region', { name: 'Lít đổ theo ngày' });
+    expect(within(chart).getAllByRole('listitem')).toHaveLength(31);
+    expect(within(chart).getByTitle('16/12: 531,5 lít')).toBeInTheDocument();
+    expect(within(chart).getByTitle('02/12: 0 lít')).toBeInTheDocument();
+  });
+
+  it('groups by month over a long period and hides without approved fills', async () => {
+    const { LitresChart } = await import('./FuelStatistics');
+    const { container } = render(<LitresChart entries={[entry({ id: 1 })]} />);
+    expect(container).toBeEmptyDOMElement();
+    cleanup();
+    render(<LitresChart range={{ from: '2026-10-01', to: '2026-12-31' }} entries={[entry({ id: 1, status: 'confirmed' })]} />);
+    const chart = screen.getByRole('region', { name: 'Lít đổ theo tháng' });
+    expect(within(chart).getAllByRole('listitem')).toHaveLength(3);
+    expect(within(chart).getByTitle('12/2026: 400 lít')).toBeInTheDocument();
+  });
+});
