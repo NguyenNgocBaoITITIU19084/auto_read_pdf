@@ -4,11 +4,11 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useToastActions } from '../../context/ToastContext';
-import { getFuelEvidenceApi, setFuelEntryStatusApi, updateFuelEntryApi } from '../../services/api';
+import * as api from '../../services/api';
 import type { FuelEntry, FuelEntryInput, FuelEvidence, FuelProofSlot } from '../../types';
 import { apiError } from './fleetUtils';
 import { FuelReconciliation } from './FuelReconciliation';
-import { FuelReviewColumns, SLOTS, SLOT_ICON, StatePill, byImportance, nf, plateKey, proofSrc, proofValue, rowState, stamp } from './FuelParts';
+import { FuelReviewColumns, SLOTS, SLOT_ICON, StatePill, byImportance, canConfirmFuel, nf, plateKey, proofSrc, proofValue, rowState, stamp } from './FuelParts';
 
 const INPUT = 'w-full h-9 px-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500/40';
 
@@ -46,10 +46,8 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
   const [messages, setMessages] = useState<FuelEvidence[] | null>(null);
   const state = rowState(entry);
   const initial = formOf(entry);
-  const dirty = (Object.keys(v) as (keyof typeof v)[]).some((k) => v[k] !== initial[k]);
-  // a ticket the guard has not reported yet: confirming is possible (reported elsewhere) but not the usual step
-  const early = !entry.reconciliation && entry.stage === 'waiting' && !dirty;
-  const canConfirm = !entry.reconciliation || entry.reconciliation.state === 'matched';
+  const dirty = entry.reconciliation ? v.note !== entry.note : (Object.keys(v) as (keyof typeof v)[]).some((k) => v[k] !== initial[k]);
+  const canConfirm = canConfirmFuel(entry);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -68,7 +66,7 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
       setMessages([]);
       return undefined;
     }
-    getFuelEvidenceApi(entry.id).then((r) => { if (alive) setMessages(r); }).catch(() => { if (alive) setMessages([]); });
+    api.getFuelEvidenceApi(entry.id).then((r) => { if (alive) setMessages(r); }).catch(() => { if (alive) setMessages([]); });
     return () => { alive = false; };
   }, [entry.id, entry.evidence.length]);
 
@@ -89,13 +87,12 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
     if (!canConfirm) return;
     if (dirty) {
       const body: FuelEntryInput = { ...v, fuel_at: v.fuel_at.replace('T', ' '), liters: v.liters || null, odo: v.odo || null };
-      // a row fixed by hand counts as checked
-      return run(() => updateFuelEntryApi(entry.id, body), F.toast.saved, true);
+      return run(() => api.updateFuelEntryApi(entry.id, entry.reconciliation ? { note: v.note } : body, true), F.toast.confirmed, true);
     }
-    return run(() => setFuelEntryStatusApi(entry.id, 'confirmed'), F.toast.confirmed, true);
+    return run(() => api.setFuelEntryStatusApi(entry.id, 'confirmed'), F.toast.confirmed, true);
   };
-  const dismiss = () => run(() => setFuelEntryStatusApi(entry.id, 'dismissed'), F.toast.dismissed, true);
-  const restore = () => run(() => setFuelEntryStatusApi(entry.id, 'new'), F.toast.restored, false);
+  const dismiss = () => run(() => api.setFuelEntryStatusApi(entry.id, 'dismissed'), F.toast.dismissed, true);
+  const restore = () => run(() => api.setFuelEntryStatusApi(entry.id, 'new'), F.toast.restored, false);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDialogElement>) => {
     const target = e.target as HTMLElement;
@@ -218,7 +215,8 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
           <ul className="mt-2 space-y-1">
             {messages.filter(m => !entry.reconciliation || m.msg_type !== 'image').map((m) => (
               <li key={m.id} className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                <span className="w-24 shrink-0 truncate font-medium">{m.kind_label}</span>
+                {m.msg_type === 'text' ? <span className="max-w-[60%] whitespace-pre-wrap font-medium">{m.content}</span>
+                  : <span className="w-24 shrink-0 truncate font-medium">{m.kind_label}</span>}
                 {m.engine === 'gemini' && <Sparkles className="w-3 h-3 text-violet-500 shrink-0" aria-label="Gemini" />}
                 <span className="flex-1 min-w-0 truncate text-slate-400">{m.sender_name} · {stamp(m.created_at)}{m.recalled_at ? ' · đã thu hồi' : ''}</span>
                 {onOpenInZalo && (
@@ -286,7 +284,17 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
         <FuelReconciliation entry={entry} messages={messages} onPreview={setBig}
           onSource={photo => onOpenInZalo?.(photo.thread_id, photo.id, photo.created_at, photo.account_uid)}
           onChanged={items => { setMessages(items); onChanged(false); }}
-          warnings={warnings} editDetails={editDetails} fallbackComparison={comparison} />
+          warnings={<>
+            {entry.reconciliation.app_kind === 'new' && <div className="rounded-lg border border-amber-300 p-3 text-sm">
+              <p className="font-semibold">App mới · {entry.manual_created_at ? 'Đã tạo phiếu thủ công' : 'Chưa tạo phiếu thủ công'}</p>
+              <p className="my-1 text-xs">Tạo phiếu trên app cũ để đối soát cuối tháng. Thao tác này không duyệt báo cáo.</p>
+              <button type="button" disabled={busy} className="mt-1 text-xs font-semibold text-sky-700 dark:text-sky-300"
+                onClick={() => void run(() => api.setFuelManualCreatedApi(entry.id, !entry.manual_created_at), F.quick.updated, false)}>
+                {entry.manual_created_at ? F.quick.unmark : F.quick.mark}
+              </button>
+            </div>}
+            {warnings}
+          </>} editDetails={editDetails} fallbackComparison={comparison} />
       ) : (
         <FuelReviewColumns evidence={legacyEvidence} numbers={<>{comparison}{warnings}{editDetails}</>} />
       )}
@@ -312,14 +320,15 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
             </button>
           )}
         </div>
+        {dirty && state !== 'dismissed' && <button type="button" disabled={busy} className="text-xs font-semibold text-sky-700"
+          onClick={() => void run(() => api.updateFuelEntryApi(entry.id, entry.reconciliation ? { note: v.note } :
+            { ...v, fuel_at: v.fuel_at.replace('T', ' '), liters: v.liters || null, odo: v.odo || null }), 'Đã lưu nháp', false)}>Lưu nháp</button>}
         {state !== 'dismissed' && (state !== 'confirmed' || dirty) && (
           <button type="button" onClick={() => void confirm()} disabled={busy || !canConfirm}
-            className={`min-h-9 px-3 rounded-md text-xs font-semibold disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 inline-flex items-center justify-center gap-1.5 ${early
-              ? 'border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-              : 'bg-emerald-600 text-white hover:bg-emerald-700'}`}>
+            className={`min-h-9 px-3 rounded-md text-xs font-semibold disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 inline-flex items-center justify-center gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700`}>
             {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-            {!canConfirm ? 'Chờ đối soát đủ ba nguồn' : dirty ? P.saveConfirm : early ? P.confirmEarly : P.confirm}
-            {!early && canConfirm && <kbd className="ml-1 px-1 rounded bg-white/20 text-[10px] font-normal">Ctrl+Enter</kbd>}
+            {!canConfirm ? 'Kiểm tra 4 ảnh Bảo vệ' : dirty ? P.saveConfirm : P.confirm}
+            {canConfirm && <kbd className="ml-1 px-1 rounded bg-white/20 text-[10px] font-normal">Ctrl+Enter</kbd>}
           </button>
         )}
       </div>

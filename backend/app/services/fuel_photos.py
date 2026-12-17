@@ -8,6 +8,7 @@
 - Every fill keeps the messages it came from (`evidence`), so the user can open the chat at them as proof.
 """
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -68,12 +69,17 @@ def create_photo_tables(conn) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_fuel_photos_run ON fuel_photos(assembled, thread_id, sender, created_at);")
 
     columns = {r[1] for r in conn.execute("PRAGMA table_info(fuel_photos)")}
-    for column, kind in (("thread_type", "TEXT NOT NULL DEFAULT ''"),
+    for column, kind in (("assigned_role", "TEXT NOT NULL DEFAULT ''"),
+                         ("digest", "TEXT NOT NULL DEFAULT ''"),
+                         ("group_id", "TEXT NOT NULL DEFAULT ''"),
+                         ("history", "INTEGER NOT NULL DEFAULT 0"),
+                         ("thread_type", "TEXT NOT NULL DEFAULT ''"),
                          ("thread_name", "TEXT NOT NULL DEFAULT ''"),
                          ("zalo_message_id", "TEXT NOT NULL DEFAULT ''"),
                          ("forced", "INTEGER NOT NULL DEFAULT 0")):
         if column not in columns:
             conn.execute(f"ALTER TABLE fuel_photos ADD COLUMN {column} {kind}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_fuel_digest ON fuel_photos(account_uid, group_id, digest)")
     conn.execute("""CREATE TABLE IF NOT EXISTS fuel_photo_files (
         message_id INTEGER PRIMARY KEY, media_type TEXT NOT NULL, data BLOB NOT NULL
     );""")
@@ -101,6 +107,7 @@ def _archive_photo(message_id: int, data: bytes) -> None:
     if media_type not in {"image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp", "image/tiff"}:
         return
     with db.get_connection() as conn:
+        conn.execute("UPDATE fuel_photos SET digest=? WHERE message_id=?", (hashlib.sha256(data).hexdigest(), message_id))
         conn.execute("INSERT OR IGNORE INTO fuel_photo_files VALUES (?, ?, ?)", (message_id, media_type, data))
 
 
@@ -140,6 +147,11 @@ def enqueue(conn, msg: dict, history: bool = False) -> bool:
          msg.get("created_at") or now_vn_str(), now_vn_str(), str(msg.get("msg_id") or ""),
          *([msg.get("account_uid") or "", msg.get("thread_id") or ""] * 2)),
     )
+    if cur.rowcount:
+        from backend.app.core.fuel import assignment
+        group, role = assignment(conn, msg)
+        conn.execute("UPDATE fuel_photos SET assigned_role=?, group_id=?, history=? WHERE message_id=?",
+                     (role, group, int(history), msg["id"]))
     return bool(cur.rowcount)
 
 
@@ -171,7 +183,7 @@ def kick() -> int:
 def run_around(conn, msg: dict) -> list[dict]:
     """The photos the same person sent in a row around this one (no gap over RUN_GAP_MINUTES), in send order."""
     sender = msg.get("sender_id") or msg.get("sender_name") or ""
-    cols = "id, account_uid, thread_id, sender_id, sender_name, msg_type, content, media_url, created_at"
+    cols = "id, account_uid, thread_id, direction, sender_id, sender_name, msg_type, content, media_url, created_at"
     rows = _rows(conn, f"""
         SELECT {cols} FROM zalo_messages
         WHERE account_uid = ? AND thread_id = ? AND msg_type = 'image' AND COALESCE(NULLIF(sender_id, ''), sender_name) = ?
@@ -207,6 +219,32 @@ def requeue_failed() -> int:
         conn.executemany("UPDATE fuel_photos SET status = 'queued', error = '' WHERE message_id = ?;", [(i,) for i in ids])
     kick()
     return len(ids)
+
+
+def unread_photos() -> list[dict]:
+    with db.get_connection() as conn:
+        return _rows(conn, """SELECT p.message_id AS id, p.account_uid, p.thread_id, p.sender_name,
+                   COALESCE(NULLIF(p.thread_name, ''), c.display_name, p.thread_id) AS thread_name,
+                   p.created_at, p.error, p.engine, m.media_url, a.status AS archive_status,
+                   f.message_id IS NOT NULL AS saved, m.id IS NOT NULL AS source_available
+            FROM fuel_photos p
+            LEFT JOIN zalo_messages m ON m.id=p.message_id
+            LEFT JOIN zalo_conversations c ON c.account_uid=p.account_uid AND c.thread_id=p.thread_id
+            LEFT JOIN zalo_media_archive a ON a.message_id=p.message_id
+            LEFT JOIN fuel_photo_files f ON f.message_id=p.message_id
+            WHERE p.assembled=0 AND p.entry_id IS NULL AND p.status IN (?, ?)
+            ORDER BY p.created_at DESC, p.message_id DESC""", (UNREAD, ERROR))
+
+
+def resolve_unread(message_id: int, retry: bool) -> bool:
+    # Keep skipped originals and their seen markers. A global rescan must not requeue them.
+    with db.get_connection() as conn:
+        changed = conn.execute("""UPDATE fuel_photos SET status=?, assembled=?, updated_at=?
+            WHERE message_id=? AND assembled=0 AND entry_id IS NULL AND status IN (?, ?)""",
+            (QUEUED if retry else "skipped", int(not retry), now_vn_str(), message_id, UNREAD, ERROR)).rowcount
+    if retry and changed:
+        kick()
+    return bool(changed)
 
 
 def summary() -> dict:
@@ -249,7 +287,8 @@ def archive_existing_photo(message_id: int) -> bool:
 
 GEMINI_PROMPT = """Ảnh này thuộc một báo cáo đổ dầu cho xe tải ở Việt Nam. Hãy cho biết ảnh là loại nào và đọc các số trên ảnh.
 Trả về đúng một đối tượng JSON:
-{"kind": "ticket" nếu là ảnh chụp màn hình app "TẠO PHIẾU THÀNH CÔNG" (có Mã phiếu, Ngày tạo phiếu, Số xe, Số lượng),
+{"app_kind": "new" nếu Driver App mục Đổ dầu (lít dầu, tiêu thụ, chuẩn, lịch sử), "old" nếu mẫu tạo phiếu thành công, còn lại "unknown",
+ "kind": "ticket" cho thẻ Đổ dầu của Driver App kể cả khi không có mã (đọc lít yêu cầu, bỏ qua khoảng km), hoặc nếu là ảnh chụp màn hình app "TẠO PHIẾU THÀNH CÔNG" (có Mã phiếu, Ngày tạo phiếu, Số xe, Số lượng),
          "form" nếu là form nhập (Số xe, Nhập số lượng, Nhập số KM hiện tại),
          "plate" nếu là ảnh biển số / số xe sơn trên thùng xe,
          "pump" nếu là màn hình trụ bơm (TỔNG SỐ / LÍT / ĐƠN GIÁ),
@@ -330,6 +369,10 @@ def normalize_gemini(data: dict) -> dict:
         at = ""
     out = {"kind": kind, "plate": clean_plate(data.get("plate") or ""), "liters": liters,
            "ticket_no": str(data.get("ticket_no") or "").strip().upper(), "odo": odo, "at": at}
+    if data.get("app_kind") in ("old", "unknown") and kind in ("ticket", "form"):
+        out["app_kind"] = data["app_kind"]
+    if data.get("app_kind") == "new" and kind in ("ticket", "form"):
+        out.update(kind="ticket", app_kind="new", odo=None)
     out["fields"] = sum(1 for k in ("plate", "liters", "ticket_no", "odo") if out[k] not in (None, ""))
     return out
 
@@ -415,12 +458,19 @@ def read_one(message_id: int) -> None:
     _archive_photo(message_id, data)
     caption = str(msg.get("content") or "")
     text = _local_ocr(data)
-    read = read_photo_text("\n".join(t for t in (text, caption) if t))
-    if useful(read):
+    # A report pasted as an album caption must not turn a pump or dashboard into a ticket.
+    read = read_photo_text(text)
+    if not useful(read) and not read.get("app_kind") and caption:
+        read = read_photo_text("\n".join((text, caption)))
+    if read.get("kind") in ("ticket", "form") and "app_kind" not in read:
+        read["app_kind"] = "old" if "tao phieu thanh cong" in fold(text) else "unknown"
+    if useful(read) or read.get("app_kind") == "new":
         _save(message_id, DONE, engine="ocr", read=read, ocr_text=text)
         return
     gem, gem_err = _gemini_read(data)
     if gem and useful(gem):
+        if gem.get("kind") in ("ticket", "form") and "app_kind" not in gem:
+            gem["app_kind"] = "old" if gem.get("ticket_no") else "unknown"
         _save(message_id, DONE, engine="gemini", read=gem, ocr_text=text)
     elif gem:
         # Gemini looked and saw no part of a fill: a photo of something else, nothing to check
@@ -453,7 +503,8 @@ def _runs(rows: list[dict]) -> list[list[dict]]:
     runs: list[list[dict]] = []
     for r in rows:
         last = runs[-1][-1] if runs else None
-        if (last and last["account_uid"] == r["account_uid"] and last["thread_id"] == r["thread_id"] and last["sender"] == r["sender"]
+        if (last and r["assigned_role"] not in ("manager", "dispatcher")
+                and all(last[k] == r[k] for k in ("assigned_role", "account_uid", "thread_id", "sender"))
                 and _minutes(last["created_at"], r["created_at"]) <= RUN_GAP_MINUTES):
             runs[-1].append(r)
         else:
@@ -472,7 +523,10 @@ def assemble_ready(now: Optional[str] = None) -> int:
         """)
     touched = 0
     for run in _runs(rows):
-        if any(r["status"] not in FINAL for r in run) or _minutes(run[-1]["created_at"], now) < QUIET_MINUTES:
+        if any(r["status"] not in FINAL for r in run):
+            continue
+        if (run[0]["assigned_role"] not in ("manager", "dispatcher")
+                and _minutes(run[-1]["created_at"], now) < QUIET_MINUTES):
             continue
         photos = []
         for r in run:
@@ -482,7 +536,8 @@ def assemble_ready(now: Optional[str] = None) -> int:
                 read = {}
             photos.append({"message_id": r["message_id"], "created_at": r["created_at"],
                            "read": read if read else {"kind": "other", "fields": 0}})
-        if not any(useful(p["read"]) for p in photos) and not any(r["forced"] for r in run):
+        recognized = any(useful(p["read"]) or p["read"].get("app_kind") == "new" for p in photos)
+        if not recognized and not any(r["forced"] for r in run):
             # Nothing of a fill in this run. Photos read as something else are done with; photos nobody could read
             # (no key, Gemini quota, download failed) stay unread so the "read again" button can still reach them.
             with db.get_connection() as conn:
@@ -493,9 +548,9 @@ def assemble_ready(now: Optional[str] = None) -> int:
             continue
         first = run[0]
         for fill in assemble(photos):
-            fuel.save_photo_fill(fill, account_uid=first["account_uid"], thread_id=first["thread_id"],
-                                 sender_name=first["sender_name"], raw_text=describe(fill["parts"]))
-            touched += 1
+            if fuel.save_photo_fill(fill, account_uid=first["account_uid"], thread_id=first["thread_id"],
+                                    sender_name=first["sender_name"], raw_text=describe(fill["parts"])):
+                touched += 1
     return touched
 
 

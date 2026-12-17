@@ -75,7 +75,19 @@ def read_photo_text(text: str) -> dict:
         # the ticket code's digits are no litres, km or ODO
         bare = bare.replace(code.group(0), " ")
     is_form = "km hien tai" in f or "so km" in f or ("nhap so" in f and "km" in f)
-    if code and not is_form:
+    new_app = ("do dau" in f or "dau diesel" in f) and (
+        "driver app" in f or ("tieu thu" in f and "chuan" in f and "100km" in f.replace(" ", "")))
+    if new_app:
+        # On the Driver App card OCR can read the numeric province as SO (50).
+        # Only repair the two digits directly before the series and a hyphenated suffix.
+        if not plates:
+            fixed = re.sub(r"(?<![a-z0-9])([0-9so]{2})(?=[a-z]{1,2}-[0-9]{3}[.]?[0-9]{1,2}\b)",
+                           lambda m: m[1].replace("s", "5").replace("o", "0"), f)
+            plates = _plates(fixed)
+        liters = _LITERS.search(bare)
+        out.update(kind="ticket", app_kind="new", plate=plates[0] if plates else "",
+                   ticket_no=ticket_code(code) if code else "", liters=parse_liters(liters.group(1)) if liters else None)
+    elif code and not is_form:
         out["kind"] = "ticket"
         out["ticket_no"] = ticket_code(code)
         out["at"] = _when(f)

@@ -1,69 +1,82 @@
-"""Compare the three independent sets of fuel evidence."""
+"""Four guard photos prove a fill. The issuer's screenshot is optional."""
 from backend.app.services.fuel_photo_parser import ticket_key
 
-ROLES = ("manager", "driver", "guard")
-SLOTS = {"manager": ("ticket",), "driver": ("ticket", "plate", "pump", "odo"),
-         "guard": ("ticket", "plate", "pump", "odo")}
+ISSUERS = ("manager", "dispatcher")
+ROLES = (*ISSUERS, "guard")
+SLOTS = {"manager": ("ticket",), "dispatcher": ("ticket",), "guard": ("ticket", "plate", "pump", "odo")}
 SLOT_OF = {"ticket": "ticket", "form": "ticket", "plate": "plate", "pump": "pump", "odometer": "odo"}
 
 
-def reconcile(photos, expected_ticket, plate_key):
+def reconcile(photos, plate_key, reports=()):
     parties = {role: {} for role in ROLES}
-    issues = []
-    senders = {role: set() for role in ROLES}
-    guard_sent_at = ""
+    issues = set()
+    guards, issued = [], []
     for photo in photos:
         role, slot = photo["role"], photo["slot"]
-        if not role or slot not in SLOTS[role]:
-            if slot and not role and "unassigned" not in issues:
-                issues.append("unassigned")
+        if role == "driver":  # historical labels
+            continue
+        if role == "guard":
+            guards.append(photo)
+            if photo["thread_type"] != "group":
+                issues.add("guard_group")
+            if not photo["saved"]:
+                issues.add("unsaved")
+        if slot not in SLOTS.get(role, ()):
+            if slot or role:
+                issues.add("unassigned")
             continue
         parties[role].setdefault(slot, []).append(photo)
-        senders[role].add(photo["sender"])
-        if role == "guard" and photo["thread_type"] == "group":
-            guard_sent_at = max(guard_sent_at, photo["created_at"])
+        if role in ISSUERS:
+            issued.append(photo)
 
-    missing = [f"{role}.{slot}" for role, slots in SLOTS.items() for slot in slots if slot not in parties[role]]
-    if parties["guard"] and any(p["thread_type"] != "group" for ps in parties["guard"].values() for p in ps):
-        issues.append("guard_group")
-    identities = [sender for rs in senders.values() for sender in rs]
-    if any(len(rs) > 1 for rs in senders.values()) or len(identities) != len(set(identities)) or "" in identities:
-        issues.append("senders")
-
+    guard = parties["guard"]
+    missing = [f"guard.{slot}" for slot in SLOTS["guard"] if slot not in guard]
+    if len({p["sender"] for p in guards}) > 1:
+        issues.add("senders")
     values = {"ticket_no": [], "plate": [], "liters": [], "odo": []}
-    required = {"ticket": ("ticket_no", "plate", "liters"), "plate": ("plate",),
-                "pump": ("liters",), "odo": ("odo",)}
-    for role, slots in parties.items():
-        for slot, items in slots.items():
-            if any(not p["saved"] for p in items) and "unsaved" not in issues:
-                issues.append("unsaved")
-            for field in required[slot]:
-                observed = [p["read"].get(field) for p in items]
-                valid = [v for v in observed if v not in (None, "")]
-                if not valid:
-                    missing.append(f"{role}.{slot}.{field}")
-                values[field].extend(valid)
-            if slot == "ticket":
-                values["odo"].extend(p["read"]["odo"] for p in items if p["read"].get("odo") is not None)
-    for field, normalize in (("ticket_no", ticket_key), ("plate", plate_key),
-                             ("liters", lambda v: round(float(v), 2)), ("odo", int)):
-        observed = {normalize(v) for v in values[field]}
-        if field == "ticket_no" and expected_ticket:
-            observed.add(ticket_key(expected_ticket))
+    for slot, photos_in_slot in guard.items():
+        for photo in photos_in_slot:
+            for key in {"ticket": ("ticket_no", "plate", "liters"), "plate": ("plate",),
+                        "pump": ("liters",), "odo": ("odo",)}[slot]:
+                value = photo["read"].get(key)
+                if value not in ("", None):
+                    values[key].append(value)
+    for report in reports:
+        for key in values:
+            if report.get(key) not in ("", None):
+                values[key].append(report[key])
+
+    def actual(slot, key):
+        return next((p["read"][key] for p in guard.get(slot, []) if p["read"].get(key) not in ("", None)),
+                    next((r[key] for r in reports if r.get(key) not in ("", None)), None))
+
+    slots = {"ticket_no": "ticket", "plate": "plate", "liters": "pump", "odo": "odo"}
+    figures = {key: actual(slot, key) for key, slot in slots.items()}
+    for key, value in figures.items():
+        if value is None:
+            missing.append(f"guard.{slots[key]}.{key}")
+    for key, normalize in (("ticket_no", ticket_key), ("plate", plate_key),
+                           ("liters", lambda v: round(float(v), 2)), ("odo", int)):
+        observed = {normalize(v) for v in values[key]}
         if len(observed) > 1:
-            issues.append(field)
-
-    def guard_value(slot, field):
-        return next((p["read"][field] for p in parties["guard"].get(slot, []) if p["read"].get(field) is not None), None)
-
-    guard_pump = parties["guard"].get("pump", [])
+            issues.add(key)
+    # Requested litres can legitimately differ. Show the discrepancy for manual review.
+    if any(p["read"].get("plate") and figures["plate"] and
+           plate_key(p["read"]["plate"]) != plate_key(figures["plate"]) for p in issued):
+        issues.add("plate")
+    issuer = next((p for p in issued if p["read"].get("app_kind") == "new"), issued[0] if issued else {})
+    info = issuer.get("read", {})
+    sent = max((r["created_at"] for r in reports), default="") or max(
+        (p["created_at"] for p in guards), default="")
     return {
-        "state": "review" if issues else "waiting" if missing else "matched",
+        "state": "waiting" if not guards and not reports and not issues else "review" if issues or missing else "matched",
         "counts": {role: len(slots) for role, slots in parties.items()},
-        "missing": missing, "issues": issues, "guard_sent_at": guard_sent_at,
-        "actual_liters": guard_value("pump", "liters"), "actual_odo": guard_value("odo", "odo"),
-        "actual_at": next((p["read"]["at"] for p in guard_pump if p["read"].get("at")), ""),
-        "issued_at": next((p["read"]["at"] for p in parties["manager"].get("ticket", []) if p["read"].get("at")), ""),
-        "issued_liters": next((p["read"]["liters"] for p in parties["manager"].get("ticket", [])
-                               if p["read"].get("liters") is not None), None),
+        "missing": missing, "issues": sorted(issues), "guard_sent_at": sent,
+        "actual_liters": figures["liters"], "actual_odo": figures["odo"],
+        "actual_plate": figures["plate"], "actual_ticket": figures["ticket_no"],
+        "actual_at": next((p["read"]["at"] for p in guard.get("pump", []) if p["read"].get("at")), ""),
+        "issued_at": issuer.get("created_at", ""), "issued_liters": info.get("liters"),
+        "issuer": issuer.get("sender_name", ""), "issuer_role": issuer.get("role", ""),
+        "guard_name": guards[0]["sender_name"] if guards else "",
+        "app_kind": info.get("app_kind", "unknown") if issued else "",
     }

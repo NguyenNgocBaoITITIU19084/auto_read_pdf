@@ -166,7 +166,8 @@ def test_menu_rereads_a_photo_judged_not_a_fill(client):
 
 
 # --- the two halves of one fill: the dispatcher sends the ticket, the guard reports after filling ----------------
-def test_dispatcher_ticket_waits_then_the_guard_report_joins_it(client):
+def test_dispatcher_ticket_waits_then_the_guard_report_joins_it(client, monkeypatch):
+    monkeypatch.setattr("backend.app.core.fuel.now_vn_str", lambda: "2026-12-16 10:10:00")
     t = _send(client, "ticket", "2026-12-16 10:03:00", sender="Anh Sa Quản lý")
     fp.drain()
     fp.assemble_ready(now="2026-12-16 10:10:00")
@@ -186,6 +187,7 @@ def test_dispatcher_ticket_waits_then_the_guard_report_joins_it(client):
 
 def test_a_ticket_the_guard_never_reports_is_flagged_late(client, monkeypatch):
     from backend.app.core import fuel
+    monkeypatch.setattr(fuel, "now_vn_str", lambda: "2026-12-16 10:10:00")
     _send(client, "ticket", "2026-12-16 10:03:00", sender="Anh Sa Quản lý")
     fp.drain()
     fp.assemble_ready(now="2026-12-16 10:10:00")
@@ -227,7 +229,7 @@ def test_guard_run_without_a_readable_ticket_joins_the_waiting_ticket_of_its_tru
     assert row["ticket_no"] == "FLM000043044" and row["odo"] == 54381
 
 
-def test_three_people_must_match_and_retain_original_photo(client, monkeypatch):
+def test_issuer_and_guard_retain_original_photo(client, monkeypatch):
     from io import BytesIO
 
     from PIL import Image
@@ -241,7 +243,7 @@ def test_three_people_must_match_and_retain_original_photo(client, monkeypatch):
     monkeypatch.setattr(fp, "_local_ocr", lambda payload: texts[payload.rsplit(b"|", 1)[1].decode()])
 
     _send(client, "ticket", "2026-12-16 09:52:00", sender="manager")
-    for who, hour, pump in (("driver", "10", "pump"), ("guard", "11", "wrong")):
+    for who, hour, pump in (("guard", "11", "wrong"),):
         for i, kind in enumerate(("plate", "dash", pump, "ticket")):
             _send(client, kind, f"2026-12-16 {hour}:1{i}:55", sender=who)
     fp.drain()
@@ -249,18 +251,18 @@ def test_three_people_must_match_and_retain_original_photo(client, monkeypatch):
     [row] = _entries(client)["items"]
     base = f"/api/v1/fuel/entries/{row['id']}"
     data = client.get(f"{base}/evidence").json()
-    assert len(data) == 9
+    assert len(data) == 5
     assert all(photo["saved"] for photo in data)
-    filtered = client.get("/api/v1/fuel/entries", params={"sender": "driver", "q": "50E76004"}).json()
+    filtered = client.get("/api/v1/fuel/entries", params={"sender": "guard", "q": "50E76004"}).json()
     assert [item["id"] for item in filtered["items"]] == [row["id"]]
-    assert set(filtered["filter_options"]["senders"]) == {"manager", "driver", "guard"}
-    for sender in ("manager", "driver", "guard"):
+    assert set(filtered["filter_options"]["senders"]) == {"manager", "guard"}
+    for sender in ("manager", "guard"):
         photo = next(p for p in data if p["sender_name"] == sender and p["slot"] == "ticket")
         assert client.put(f"{base}/evidence/{photo['id']}", json={
             "role": sender, "slot": "ticket", "remember": True,
         }).status_code == 200
     [row] = _entries(client)["items"]
-    assert row["reconciliation"]["counts"] == {"manager": 1, "driver": 4, "guard": 4}
+    assert row["reconciliation"]["counts"] == {"manager": 1, "dispatcher": 0, "guard": 4}
     assert row["reconciliation"]["issues"] == ["liters"]
     assert row["reconciliation"]["guard_sent_at"] == "2026-12-16 11:13:55"
     assert row["reconciliation"]["actual_at"] == "2026-12-16 10:13:55"
@@ -307,3 +309,163 @@ def test_two_tickets_for_same_truck_remain_separate(client, monkeypatch):
     fp.drain()
     fp.assemble_ready(now="2026-12-16 10:10:00")
     assert {row["ticket_no"] for row in _entries(client)["items"]} == {"FLM000043044", "FLM000043045"}
+
+
+@pytest.fixture()
+def assigned(client, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    buf = BytesIO()
+    Image.new("RGB", (2, 2)).save(buf, format="PNG")
+    texts = {"ticket": TICKET, "plate": PLATE, "pump": PUMP + "\n16 Th12, 2026 10:13:55",
+             "dash": "ODO 35741 km",
+             "new": "Driver App\nĐổ dầu\nChờ duyệt\n400 lít Dầu diesel\n50E-760.04\n147.420 → 148.422 km\nTiêu thụ 39.92"}
+    monkeypatch.setattr(fp, "_photo_bytes", lambda msg: (buf.getvalue() + b"|" + msg["media_url"].rsplit("/", 1)[1].encode(), ""))
+    monkeypatch.setattr(fp, "_local_ocr", lambda payload: texts[payload.rsplit(b"|", 1)[1].decode()])
+    roles = {"ql": "manager", "dd": "dispatcher", "dd2": "dispatcher", "bv": "guard", "bv2": "guard"}
+    path = "/api/v1/fuel/groups/guard/roles"
+    assert client.put(path, json=roles).is_success
+    assert client.get(path).json()["roles"] == roles
+    assert client.put(path, json={"bad": "driver"}).status_code == 400
+    return client
+
+
+def _guard_run(client):
+    for i, kind in enumerate(("plate", "dash", "pump", "ticket")):
+        _send(client, kind, f"2026-12-16 11:1{i}:55", sender="bv")
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 11:25:00")
+
+
+def test_guard_only_then_issuer_after_approval(assigned):
+    from backend.app.core import database as db
+    c = assigned
+    _send(c, "new", "2026-12-16 08:00:00", sender="unassigned")
+    _guard_run(c)
+    [row] = _entries(c)["items"]
+    assert row["reconciliation"]["state"] == "matched" and not row["reconciliation"]["app_kind"]
+    base = f"/api/v1/fuel/entries/{row['id']}"
+    assert c.put(base, json={"note": "ok"}).json()["status"] == "new"
+    assert _entries(c)["totals"]["fills"] == 0
+    assert c.put(base + "/manual-created?created=true").status_code == 400
+    assert c.post(base + "/status", json={"status": "confirmed"}).is_success
+    for minute in (30, 31):
+        _send(c, "new", f"2026-12-16 11:{minute}:00", sender="dd2")
+        fp.drain()
+        fp.assemble_ready(now="2026-12-16 11:40:00")
+    [row] = _entries(c)["items"]
+    assert (row["status"], row["fuel_at"], row["odo"], row["liters"]) == ("confirmed", "2026-12-16 11:13:55", 35741, 400)
+    assert row["reconciliation"]["app_kind"] == "new"
+    assert len([n for n in db.list_notifications()["items"] if n["kind"] == "fuel_manual"]) == 1
+    assert _entries(c)["totals"]["liters"] == 400
+
+
+def test_new_app_before_guard(assigned):
+    c = assigned
+    _send(c, "new", "2026-12-16 10:00:00", sender="ql")
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 10:00:10")
+    [row] = c.get("/api/v1/fuel/entries?manual=pending&role=manager").json()["items"]
+    assert row["odo"] is None and row["stage"] == "waiting" and not row["ticket_no"]
+    base = f"/api/v1/fuel/entries/{row['id']}"
+    assert c.post(base + "/status", json={"status": "confirmed"}).status_code == 400
+    assert c.put(base + "/manual-created?created=true").json()["manual_created_at"]
+    _guard_run(c)
+    [row] = c.get("/api/v1/fuel/entries?manual=done").json()["items"]
+    assert row["reconciliation"]["state"] == "matched" and row["ticket_no"] == "FLM000043044"
+    assert c.get("/api/v1/fuel/stats").json()["total"]["fills"] == 0
+    assert c.put(base + "/manual-created?created=false").json()["status"] == "new"
+    assert c.post(base + "/status", json={"status": "confirmed"}).is_success
+    assert c.get("/api/v1/fuel/stats?manual=pending").json()["total"]["liters"] == 400
+
+
+def test_private_ticket_and_guard_text(assigned):
+    c = assigned
+    url = "/api/v1/zalo/messages/incoming"
+    dm = dict(thread_id="dd", thread_type="user", sender_id="dd", sender_name="Điều độ")
+    c.post(url, json=dict(dm, msg_id="start", content="xin chào"))
+    assert c.post("/api/v1/fuel/watch/dd", json={"watch": True}).is_success
+    c.post(url, json=dict(dm, msg_id="issuer", msg_type="image", created_at="2026-12-16 09:00:00",
+                          media_url="https://f.zdn.vn/new"))
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 09:01:00")
+    [row] = _entries(c)["items"]
+    assert row["reconciliation"]["issuer_role"] == "dispatcher"
+    _guard_run(c)
+    _send(c, "Phiếu FLM000043044, ODO 35741, 400 lít", "2026-12-16 11:15:05", kind="text", sender="bv")
+    [row] = _entries(c)["items"]
+    assert row["reconciliation"]["state"] == "matched"
+    assert row["fuel_at"] == "2026-12-16 11:15:05" and row["status"] == "new"
+    assert len(row["evidence"]) == 6
+
+
+def test_driver_app_card_ocr():
+    from backend.app.services.fuel_photo_parser import read_photo_text
+    read = read_photo_text("Driver App\nDé dau\n400 lit Dau diesel\n( SOF-22917\n147.420 + 148.422 km")
+    assert (read["app_kind"], read["plate"], read["liters"], read["odo"]) == ("new", "50F-22917", 400, None)
+
+
+def test_guard_late_odo_and_pending_filter(assigned):
+    c = assigned
+    for i, kind in enumerate(("plate", "pump", "ticket")):
+        _send(c, kind, f"2026-12-16 11:1{i}:00", sender="bv2")
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 11:16:00")
+    [row] = _entries(c)["items"]
+    assert row["reconciliation"]["state"] == "review"
+    base = f"/api/v1/fuel/entries/{row['id']}"
+    assert c.post(base + "/status", json={"status": "confirmed"}).status_code == 400
+    _send(c, "dash", "2026-12-16 11:18:00", sender="bv2")
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 11:21:00")
+    [pending] = c.get("/api/v1/fuel/entries?view=pending").json()["items"]
+    assert pending["id"] == row["id"] and pending["odo"] == 35741
+    assert _entries(c)["totals"]["fills"] == 0
+    assert c.post(base + "/status", json={"status": "confirmed"}).is_success
+    assert _entries(c)["totals"]["fills"] == 1
+
+
+def test_issuer_old_app_no_reminder_and_missing_guard(assigned):
+    from backend.app.core import database as db
+    _send(assigned, "ticket", "2026-12-16 09:00:00", sender="dd")
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 09:01:00")
+    [row] = _entries(assigned)["items"]
+    assert row["reconciliation"]["app_kind"] == "old"
+    assert row["stage"] == "waiting"
+    assert not any(n["kind"] == "fuel_manual" for n in db.list_notifications()["items"])
+    _guard_run(assigned)
+    [row] = _entries(assigned)["items"]
+    assert row["status"] == "new" and row["reconciliation"]["state"] == "matched"
+    assert len(row["evidence"]) == 5
+
+
+def test_unread_preview_retry_and_skip_individually(client, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    buf = BytesIO()
+    Image.new("RGB", (2, 2)).save(buf, format="PNG")
+    monkeypatch.setattr(fp, "_photo_bytes", lambda msg: (buf.getvalue(), ""))
+    monkeypatch.setattr(fp, "_local_ocr", lambda _: "")
+    monkeypatch.setattr(fp, "_gemini_read", lambda _: (None, "Ảnh mờ"))
+    ids = [_send(client, "blur", f"2026-12-16 09:5{i}:00") for i in range(2)]
+    fp.drain()
+    base = "/api/v1/fuel/unread"
+    rows = client.get(base).json()
+    assert [r["id"] for r in rows] == ids[::-1]
+    assert rows[0]["error"] == "Ảnh mờ" and rows[0]["thread_name"] == "Bảo vệ"
+    assert rows[0]["sender_name"] == "Mạnh Hùng" and rows[0]["saved"]
+    assert client.get(f"/api/v1/fuel/evidence/{ids[0]}/image").content == buf.getvalue()
+    assert client.post(f"{base}/{ids[0]}/skip").is_success
+    assert client.post(f"{base}/{ids[0]}/retry").status_code == 409
+    assert _entries(client)["photos"]["unread"] == 1
+    assert client.post(f"{base}/{ids[1]}/retry").is_success
+    assert client.get(base).json() == []
+    assert _entries(client)["photos"]["reading"] == 1
+    monkeypatch.setattr(fp, "_local_ocr", lambda _: TICKET)
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 11:00:00")
+    [row] = _entries(client)["items"]
+    assert row["evidence"] == [ids[1]] and row["status"] == "new"
+    assert client.post(f"{base}/{ids[1]}/skip").status_code == 409
+    assert client.post("/api/v1/fuel/rescan").json()["photos"] == 0

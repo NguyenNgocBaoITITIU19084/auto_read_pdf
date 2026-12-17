@@ -17,8 +17,11 @@ export const ZaloConvAvatar: React.FC<{ conv: ZaloConversation; title: string; c
   title,
   className = 'w-9 h-9',
 }) => {
-  const initials = title.slice(0, 2).toUpperCase();
-  const faces = conv.thread_type === 'group' && !conv.avatar ? (conv.member_avatars || []).slice(0, 4) : [];
+  const [failed, setFailed] = React.useState<string[]>([]);
+  const onError = (src: string) => setFailed(prev => prev.includes(src) ? prev : [...prev, src]);
+  const avatar = conv.avatar && !failed.includes(conv.avatar) ? conv.avatar : '';
+  const initials = title.trim().slice(0, 2).toUpperCase();
+  const faces = conv.thread_type === 'group' && !avatar ? (conv.member_avatars || []).filter(src => src && !failed.includes(src)).slice(0, 4) : [];
   const count = conv.member_count || 0;
   if (faces.length >= 2 || (faces.length === 1 && count > 1)) {
     // the last spot says how many when the group has more people than the circles show
@@ -32,7 +35,7 @@ export const ZaloConvAvatar: React.FC<{ conv: ZaloConversation; title: string; c
       <div className={`relative shrink-0 ${className}`} data-testid="group-avatar">
         {shown.map((src, i) => (
           <span key={src + i} className={`${circle} ${spots[i]}`}>
-            <img src={src} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+            <img src={src} onError={() => onError(src)} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
           </span>
         ))}
         {showCount && (
@@ -45,12 +48,12 @@ export const ZaloConvAvatar: React.FC<{ conv: ZaloConversation; title: string; c
       </div>
     );
   }
-  const single = conv.avatar || faces[0] || '';
+  const single = avatar || faces[0] || '';
   return (
     <div
       className={`${className} rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0 overflow-hidden`}
     >
-      {single ? <img src={single} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" /> : initials}
+      {single ? <img src={single} onError={() => onError(single)} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" /> : initials}
     </div>
   );
 };

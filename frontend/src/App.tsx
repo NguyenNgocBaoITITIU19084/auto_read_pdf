@@ -28,6 +28,7 @@ const OutlookTab = lazy(() => import('./components/outlook/OutlookTab').then((m)
 const LogsTab = lazy(() => import('./components/logs/LogsTab').then((m) => ({ default: m.LogsTab })));
 
 export const App: React.FC = () => {
+  const [fuelFocus, setFuelFocus] = useState<{ id: number }>();
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
@@ -68,6 +69,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleNavigateTab = useCallback((tabId: TabId, searchKeyword?: string) => {
+    if (tabId === 'fuel' && searchKeyword) setFuelFocus({ id: Number(searchKeyword) });
     if (searchKeyword && tabId !== 'dashboard') {
       setDrilldownKeywords((prev) => ({
         ...prev,
@@ -209,7 +211,7 @@ export const App: React.FC = () => {
           {activeTab === 'drivers' && <FleetTab screen="drivers" initialSearchQuery={drilldownKeywords.drivers} />}
           {activeTab === 'trailers' && <TrailerTab initialSearchQuery={drilldownKeywords.trailers} />}
           {activeTab === 'fuel' && (
-            <FuelTab onOpenInZalo={(threadId, messageId, createdAt, accountUid) => {
+            <FuelTab focus={fuelFocus} onFocused={() => setFuelFocus(undefined)} onOpenInZalo={(threadId, messageId, createdAt, accountUid) => {
               setZaloFocus({ threadId, messageId, createdAt, accountUid, nonce: Date.now() });
               setActiveTab('zalo');
             }} />

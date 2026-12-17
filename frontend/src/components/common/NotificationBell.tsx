@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlarmClock, Sunrise, Bell, FolderInput, BellOff, Box, CheckCheck, Clock, LogIn, LogOut, Ship, ShieldCheck, Trash2, Truck } from 'lucide-react';
+import { Fuel, AlarmClock, Sunrise, Bell, FolderInput, BellOff, Box, CheckCheck, Clock, LogIn, LogOut, Ship, ShieldCheck, Trash2, Truck } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useNotifications } from '../../context/NotificationsContext';
 import { AppNotification, NotificationKind } from '../../types';
@@ -23,6 +23,7 @@ const KIND_ICON: Record<NotificationKind, React.ReactNode> = {
   booking_cutoff: <AlarmClock className="w-4 h-4" />,
   morning_brief: <Sunrise className="w-4 h-4" />,
   booking_auto_import: <FolderInput className="w-4 h-4" />,
+  fuel_manual: <Fuel className="w-4 h-4" />,
   fleet_expiry: <Truck className="w-4 h-4" />,
   test: <Bell className="w-4 h-4" />,
 };

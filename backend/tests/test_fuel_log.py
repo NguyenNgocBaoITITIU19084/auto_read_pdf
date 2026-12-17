@@ -47,6 +47,10 @@ def test_watch_reads_history_then_live_messages(client):
     assert [i["ticket_no"] for i in items] == ["2", "1"]
     latest = items[0]
     assert latest["vehicle_plate"] == "51C-123.45"
+    assert latest["interval_km"] is None
+    for row in items:
+        assert client.post(f"/api/v1/fuel/entries/{row['id']}/status", json={"status": "confirmed"}).is_success
+    latest = _entries(client)["items"][0]
     assert latest["interval_km"] == 500
     assert latest["l_per_100km"] == 30.1
     assert latest["warnings"] == []
@@ -79,19 +83,21 @@ def test_flags_and_review(client):
     _say(client, "Xe 99Z-999.99 đổ 50 lít ODO 7000", "2026-12-02 09:00:00")              # unknown truck, no ticket
     data = _entries(client, view="review")
     flags = {i["odo"]: set(i["warnings"]) for i in data["items"]}
-    assert flags[99000] == {"odo_backwards", "duplicate_ticket"}
+    assert flags[99000] == {"duplicate_ticket"}
     assert flags[100000] == {"duplicate_ticket"}
     assert flags[7000] == {"unknown_plate", "missing_ticket"}
     assert data["counts"]["review"] == 3
     # fixing the ODO typo and the ticket clears the flags of both rows
     row = next(i for i in data["items"] if i["odo"] == 99000)
     fixed = client.put(f"/api/v1/fuel/entries/{row['id']}", json={"odo": 101000, "ticket_no": "2"}).json()
-    assert fixed["warnings"] == [] and fixed["status"] == "confirmed" and fixed["interval_km"] == 1000
+    assert fixed["warnings"] == [] and fixed["status"] == "new"
+    assert _entries(client)["totals"]["fills"] == 0
+    assert client.post(f"/api/v1/fuel/entries/{row['id']}/status", json={"status": "confirmed"}).is_success
     # dismissing the stray report takes it out of the log
     stray = next(i for i in data["items"] if i["odo"] == 7000)
     client.post(f"/api/v1/fuel/entries/{stray['id']}/status", json={"status": "dismissed"})
     counts = _entries(client)["counts"]
-    assert counts == {"all": 2, "waiting": 0, "review": 0, "confirmed": 1, "dismissed": 1}
+    assert counts == {"all": 2, "waiting": 0, "pending": 1, "review": 0, "confirmed": 1, "dismissed": 1}
 
 
 def test_recalled_message_is_flagged(client):

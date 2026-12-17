@@ -7,7 +7,7 @@ import {
   AutoImportSettings, AutoImportFile, AutoImportRunResult, AutoImportSchedule, BookingPageResult, BookingTask, BookingTasks,
   FleetVehicle, FleetDriver, FleetAssignment, FleetDocument, VehicleCategory, VehicleStatus, VehicleStatusResult, FleetHistoryPage,
   FleetTrashedVehicle, FleetTrashedDriver, FleetTrashedTrailer, DriverDocument, VehicleDocument, FleetTrailer, FleetHitch, FleetHitchPage, HitchResult, VehicleTrailerResult,
-  FuelEntriesResponse, FuelFilters, FuelEntry, FuelEntryInput, FuelEvidence, FuelPhotoLabel, FuelStats, FuelStatus, FuelView, FuelWatchedThread, ZaloConversation,
+  FuelEntriesResponse, FuelFilters, FuelEntry, FuelEntryInput, FuelEvidence, FuelRole, FuelPhotoLabel, FuelStats, FuelStatus, FuelView, FuelWatchedThread, ZaloConversation,
 } from '../types';
 
 // The Docker build sets VITE_API_BASE=/api/v1 (same origin as the page); Electron keeps the local backend.
@@ -1031,8 +1031,14 @@ export const getFuelEntriesApi = async (params: FuelFilters & { view?: FuelView 
   (await apiClient.get<FuelEntriesResponse>('/fuel/entries', { params })).data;
 export const createFuelEntryApi = async (data: FuelEntryInput): Promise<FuelEntry> =>
   (await apiClient.post<FuelEntry>('/fuel/entries', data)).data;
-export const updateFuelEntryApi = async (id: number, data: FuelEntryInput): Promise<FuelEntry> =>
-  (await apiClient.put<FuelEntry>(`/fuel/entries/${id}`, data)).data;
+export const getFuelRolesApi = async (groupId: string) =>
+  (await apiClient.get<{ roles: Record<string, FuelRole>; members: { uid: string; name: string }[] }>(`/fuel/groups/${encodeURIComponent(groupId)}/roles`)).data;
+export const setFuelRolesApi = async (groupId: string, roles: Record<string, FuelRole>) =>
+  apiClient.put(`/fuel/groups/${encodeURIComponent(groupId)}/roles`, roles);
+export const setFuelManualCreatedApi = async (id: number, created: boolean) =>
+  apiClient.put(`/fuel/entries/${id}/manual-created`, null, { params: { created } });
+export const updateFuelEntryApi = async (id: number, data: FuelEntryInput, approve = false): Promise<FuelEntry> =>
+  (await apiClient.put<FuelEntry>(`/fuel/entries/${id}`, data, { params: { approve } })).data;
 export const setFuelEntryStatusApi = async (id: number, status: FuelStatus): Promise<FuelEntry> =>
   (await apiClient.post<FuelEntry>(`/fuel/entries/${id}/status`, { status })).data;
 export const getFuelStatsApi = async (params: FuelFilters): Promise<FuelStats> =>
@@ -1059,3 +1065,21 @@ export const updateFuelEvidenceApi = async (entryId: number, messageId: number, 
 
 export const getFuelEvidenceApi = async (id: number): Promise<FuelEvidence[]> =>
   (await apiClient.get<FuelEvidence[]>(`/fuel/entries/${id}/evidence`)).data;
+
+export interface UnreadFuelPhoto {
+  id: number;
+  account_uid: string;
+  thread_id: string;
+  thread_name: string;
+  sender_name: string;
+  created_at: string;
+  error: string;
+  media_url: string | null;
+  archive_status: FuelEvidence['archive_status'] | null;
+  saved: boolean;
+  source_available: boolean;
+}
+export const getUnreadFuelPhotos = async () =>
+  (await apiClient.get<UnreadFuelPhoto[]>('/fuel/unread')).data;
+export const resolveUnreadFuelPhoto = async (id: number, action: 'retry' | 'skip') =>
+  apiClient.post(`/fuel/unread/${id}/${action}`);

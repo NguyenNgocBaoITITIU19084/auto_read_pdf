@@ -1,7 +1,7 @@
 """Fuel log (sổ đổ dầu) read from watched Zalo chats or typed by hand (core/fuel.py). Errors answer {"detail": "..."}."""
 import re
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response
@@ -34,6 +34,7 @@ class WatchIn(BaseModel):
 
 
 class PhotoFields(BaseModel):
+    app_kind: Optional[str] = Field(None, pattern="^(new|old|unknown)$")
     ticket_no: Optional[str] = Field(None, max_length=64)
     plate: Optional[str] = Field(None, max_length=32)
     liters: Optional[float] = Field(None, gt=0, le=fuel.MAX_LITERS)
@@ -80,10 +81,11 @@ def _run(fn, *args):
 @router.get("/entries")
 def list_entries(date_from: str = Query(""), date_to: str = Query(""), view: str = Query("all"),
                  truck: str = Query("", max_length=64), sender: str = Query("", max_length=160),
-                 q: str = Query("", max_length=250)):
-    if view not in ("all", "waiting", "review", "confirmed", "dismissed"):
+                 q: str = Query("", max_length=250), manual: str = Query("", pattern="^(pending|done)?$"),
+                 role: str = Query("", pattern="^(guard|dispatcher|manager)?$")):
+    if view not in ("all", "waiting", "pending", "review", "confirmed", "dismissed"):
         raise HTTPException(status_code=400, detail="view không hợp lệ")
-    res = fuel.list_entries(*_range(date_from, date_to), view, truck, sender, q)
+    res = fuel.list_entries(*_range(date_from, date_to), view, truck, sender, q, manual, role)
     res["photos"] = fuel_photos.summary()
     return res
 
@@ -94,8 +96,8 @@ def create_entry(body: EntryIn):
 
 
 @router.put("/entries/{entry_id}")
-def update_entry(entry_id: int, body: EntryIn):
-    return _run(fuel.update_entry, entry_id, body.model_dump(exclude_unset=True))
+def update_entry(entry_id: int, body: EntryIn, approve: bool = False):
+    return _run(fuel.update_entry, entry_id, body.model_dump(exclude_unset=True), approve)
 
 
 @router.post("/entries/{entry_id}/status")
@@ -122,7 +124,10 @@ def update_evidence(entry_id: int, message_id: int, body: PhotoLabel):
 @router.get("/evidence/{message_id}/image")
 def evidence_image(message_id: int):
     with fuel._conn() as conn:
-        if not fuel.entry_for_message(conn, message_id):
+        if not fuel.entry_for_message(conn, message_id) and not conn.execute(
+            "SELECT 1 FROM fuel_photos WHERE message_id=? AND assembled=0 AND status IN (?, ?)",
+            (message_id, fuel_photos.UNREAD, fuel_photos.ERROR),
+        ).fetchone():
             raise HTTPException(status_code=404, detail="Không tìm thấy ảnh chứng từ")
     photo = fuel_photos.saved_photo(message_id)
     if not photo:
@@ -130,11 +135,24 @@ def evidence_image(message_id: int):
     return Response(photo[1], media_type=photo[0], headers={"X-Content-Type-Options": "nosniff"})
 
 
+@router.get("/unread")
+def list_unread():
+    return fuel_photos.unread_photos()
+
+
+@router.post("/unread/{message_id}/{action}")
+def resolve_unread(message_id: int, action: Literal["retry", "skip"]):
+    if not fuel_photos.resolve_unread(message_id, action == "retry"):
+        raise HTTPException(status_code=409, detail="Ảnh đã được xử lý. Vui lòng tải lại danh sách.")
+    return {"ok": True}
+
+
 @router.get("/stats")
 def get_stats(date_from: str = Query(""), date_to: str = Query(""),
               truck: str = Query("", max_length=64), sender: str = Query("", max_length=160),
-              q: str = Query("", max_length=250)):
-    return fuel.stats(*_range(date_from, date_to), truck, sender, q)
+              q: str = Query("", max_length=250), manual: str = Query("", pattern="^(pending|done)?$"),
+              role: str = Query("", pattern="^(guard|dispatcher|manager)?$")):
+    return fuel.stats(*_range(date_from, date_to), truck, sender, q, manual, role)
 
 
 @router.get("/summary")
@@ -161,3 +179,17 @@ def watch_thread(thread_id: str, body: WatchIn):
 def rescan():
     # photos nobody could read are tried again too (OCR, then Gemini)
     return {"added": fuel.sweep(reread=True), "photos": fuel_photos.requeue_failed()}
+
+@router.get("/groups/{group_id}/roles")
+def get_roles(group_id: str):
+    return _run(fuel.group_roles, group_id)
+
+
+@router.put("/groups/{group_id}/roles")
+def save_roles(group_id: str, roles: dict[str, str]):
+    return _run(fuel.group_roles, group_id, roles)
+
+
+@router.put("/entries/{entry_id}/manual-created")
+def manual_created(entry_id: int, created: bool):
+    return _run(fuel.set_manual_created, entry_id, created)

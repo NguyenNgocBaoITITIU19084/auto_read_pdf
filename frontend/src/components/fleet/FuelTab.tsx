@@ -1,23 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Camera, Check, Clock, FileSpreadsheet, Fuel, Info, Loader2, MessageCircle, Plus, RefreshCw, Search, X,
+  AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Camera, Check, Clock, FileCheck, FileSearch, RotateCcw, XCircle, FileSpreadsheet, Fuel, Loader2, MessageCircle, Plus, RefreshCw, Search, SlidersHorizontal, X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useToastActions } from '../../context/ToastContext';
 import { tf } from '../../services/i18nFormat';
-import {
-  createFuelEntryApi, getFuelEntriesApi, getFuelStatsApi, getFuelWatchedApi, rescanFuelApi, setFuelEntryStatusApi,
-  setFuelWatchApi, updateFuelEntryApi,
-} from '../../services/api';
+import * as api from '../../services/api';
+import { FuelUnread } from './FuelUnread';
 import { getZaloConversations } from '../../services/zaloApi';
+import { useRowSelection } from '../../hooks/useRowSelection';
+import { SelectCell, SelectHeader, runEach } from './FleetBulk';
+import { Pagination } from '../common/Pagination';
+import { RowContextMenu, useRowContextMenu, type MenuItem } from '../common/RowContextMenu';
 import { Modal } from '../common/Modal';
 import { Switch } from '../common/Switch';
 import { ExportModal } from '../common/ExportModal';
+import { ZaloConvAvatar } from '../zalo/ZaloGroupAvatar';
+import { FuelGroupRoles, roleLabels } from './FuelGroupRoles';
+import { FuelStatistics } from './FuelStatistics';
 import { FuelReviewPanel } from './FuelReviewPanel';
-import { ProofStrip, StatePill, byImportance, clock, nf, num, rowState, sortFuelRows, stamp } from './FuelParts';
+import { ProofStrip, StatePill, byImportance, canConfirmFuel, clock, nf, num, rowState, sortFuelRows, stamp } from './FuelParts';
 import type { FuelSort, FuelSortKey } from './FuelParts';
 import type {
-  ExportTab, FuelEntriesResponse, FuelEntry, FuelEntryInput, FuelStatRow, FuelStats, FuelView, FuelWatchedThread,
+  ExportTab, FuelRole, FuelEntriesResponse, FuelEntry, FuelEntryInput, FuelStatRow, FuelStats, FuelView, FuelWatchedThread,
   ZaloConversation,
 } from '../../types';
 import { apiError, todayVnIso } from './fleetUtils';
@@ -45,9 +50,9 @@ const lastDay = (month: string) => {
   const [y, m] = month.split('-').map(Number);
   return `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
 };
-const dayBefore = (iso: string) => {
-  const d = new Date(`${iso}T12:00:00`);
-  d.setDate(d.getDate() - 1);
+const daysBefore = (iso: string, days: number) => {
+  const d = new Date(iso);
+  d.setUTCDate(d.getUTCDate() - days);
   return d.toISOString().slice(0, 10);
 };
 
@@ -62,20 +67,33 @@ const BTN = 'inline-flex items-center gap-1.5 px-3 text-xs font-semibold hover:b
  *  plate / pump / ODO photos after filling and they join the ticket by its code, then the user checks the row against
  *  its four proof photos in the side panel and confirms it. Plus litres / km / L-per-100km per truck and month. */
 interface FuelTabProps {
+  focus?: { id: number };
+  onFocused?: () => void;
   /** opens the Zalo tab on that chat, scrolled to that message (the proof of a fill) */
   onOpenInZalo?: (threadId: string, messageId: number, createdAt: string, accountUid?: string) => void;
 }
 
-export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
+export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused }) => {
+  const [unreadOpen, setUnreadOpen] = useState(false);
   const { t } = useApp();
   const F = t.fuel;
   const { addToast } = useToastActions();
   const [view, setView] = useState<View>(readView);
+  const [moreFilters, setMoreFilters] = useState(false);
   const [filter, setFilter] = useState<FuelView>('all');
-  const [month, setMonth] = useState(() => todayVnIso().slice(0, 7));   // '' = all time
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  const today = todayVnIso();
+  const [period, setPeriod] = useState<
+    { month: string } | { days: 1 | 7 | 30 } | { from: string; to: string }
+  >(() => ({ month: today.slice(0, 7) }));
+  const month = 'month' in period ? period.month : '';
+  const rollingDays = 'days' in period ? period.days : null;
+  // Both ends are inclusive in the log and statistics APIs.
+  const dateFrom = rollingDays ? daysBefore(today, rollingDays - 1) : 'from' in period ? period.from : '';
+  const dateTo = rollingDays ? today : 'to' in period ? period.to : '';
+  const exportPeriod = month || (dateFrom || dateTo ? `${dateFrom}_${dateTo}` : 'tat_ca');
   const [truck, setTruck] = useState('');
+  const [manual, setManual] = useState('');
+  const [role, setRole] = useState('');
   const [sender, setSender] = useState('');
   const [query, setQuery] = useState('');
   const search = useDebouncedValue(query.trim());
@@ -83,12 +101,16 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
   const [stats, setStats] = useState<FuelStats | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [busyId, setBusyId] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
   const [watchOpen, setWatchOpen] = useState(false);
   const [watched, setWatched] = useState<FuelWatchedThread[]>([]);
   const [exportOpen, setExportOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const scrollArea = useRef<HTMLDivElement>(null);
+  const menu = useRowContextMenu<number>();
+  const [changing, setChanging] = useState(false);
   const [sort, setSort] = useState<FuelSort>(null);
   /** a header click: ascending, then descending, then back to the default order */
   const toggleSort = (key: FuelSortKey) =>
@@ -102,11 +124,15 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
       ...(validFrom && { date_from: validFrom }),
       ...(!invalidRange && validTo && { date_to: validTo }),
     }),
+    ...(manual && { manual }),
+    ...(role && { role }),
     ...(truck && { truck }),
     ...(sender && { sender }),
     ...(search && { q: search }),
-  }), [month, validFrom, validTo, invalidRange, truck, sender, search]);
+  }), [month, validFrom, validTo, invalidRange, truck, sender, search, manual, role]);
 
+  const entryView = view === 'stats' ? 'confirmed' : filter;
+  const extraFilters = [sender, role, manual].filter(Boolean).length;
   const loadVersion = useRef(0);
   const load = useCallback(async (quiet = false) => {
     const version = ++loadVersion.current;
@@ -115,7 +141,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
       setFailed(false);
     }
     try {
-      const [entries, st, w] = await Promise.all([getFuelEntriesApi({ ...params, view: filter }), getFuelStatsApi(params), getFuelWatchedApi()]);
+      const [entries, st, w] = await Promise.all([api.getFuelEntriesApi({ ...params, view: entryView }), api.getFuelStatsApi(params), api.getFuelWatchedApi()]);
       if (version !== loadVersion.current) return null;
       setFailed(false);
       setData(entries);
@@ -128,7 +154,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
     } finally {
       if (version === loadVersion.current) setLoading(false);
     }
-  }, [params, filter]);
+  }, [params, entryView]);
 
   useEffect(() => {
     void load();
@@ -144,6 +170,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
 
   const changeView = (v: View) => {
     setView(v);
+    setSelectedId(null);
     try {
       localStorage.setItem(VIEW_KEY, v);
     } catch { /* private mode */ }
@@ -155,39 +182,120 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
   const truckOptions = truck && !trucks.includes(truck) ? [truck, ...trucks] : trucks;
   const senderOptions = sender && !senders.includes(sender) ? [sender, ...senders] : senders;
   const clearFilters = () => {
-    setMonth('');
-    setDateFrom('');
-    setDateTo('');
+    setPeriod({ from: '', to: '' });
     setTruck('');
     setSender('');
+    setRole('');
+    setManual('');
     setQuery('');
     setFilter('all');
     setSelectedId(null);
   };
 
-  // rows by day, newest first, each day with its litres (a column sort shows one flat list instead)
-  const today = todayVnIso();
+  useEffect(() => {
+    if (!focus) return;
+    clearFilters();
+    changeView('log');
+    setSelectedId(focus.id);
+    onFocused?.();
+  }, [focus]);
+
+  const selection = useRowSelection(rows, r => r.id, [view, filter, params]);
+  const at = selectedId == null ? -1 : rows.findIndex(r => r.id === selectedId);
+  const selected = at >= 0 ? rows[at] : null;
+  const lastPage = Math.max(1, Math.ceil(rows.length / pageSize));
+  const currentPage = at >= 0 ? Math.floor(at / pageSize) + 1 : Math.min(page, lastPage);
+  useEffect(() => { setPage(1); }, [params, filter, sort, pageSize]);
+  useEffect(() => {
+    if (view === 'log' && (at >= 0 || page > lastPage)) setPage(currentPage);
+  }, [currentPage, view, at, page, lastPage]);
+  useEffect(() => {
+    if (scrollArea.current) scrollArea.current.scrollTop = 0;
+    menu.close();
+  }, [currentPage, pageSize, params, filter, sort, view, menu.close]);
+
+  const pageRows = useMemo(() => rows.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [rows, currentPage, pageSize]);
+
+  // Paginate after sorting. A date split across pages keeps its full daily totals.
   const days = useMemo(() => {
-    const out: { day: string; rows: FuelEntry[]; liters: number }[] = [];
-    if (sort) return [{ day: '', rows, liters: 0 }];
-    for (const r of rows) {
+    if (view !== 'log') return [];
+    if (sort) return [{ day: '', rows: pageRows, liters: 0, count: pageRows.length }];
+    const groups = new Map<string, { day: string; rows: FuelEntry[]; liters: number; count: number }>();
+    for (const r of pageRows) {
       const day = r.fuel_at.slice(0, 10);
-      if (out[out.length - 1]?.day !== day) out.push({ day, rows: [], liters: 0 });
-      const g = out[out.length - 1];
-      g.rows.push(r);
-      if (r.status === 'confirmed' && r.stage === 'filled' && (!r.reconciliation || r.reconciliation.state === 'matched')) g.liters += r.liters ?? 0;
+      if (!groups.has(day)) groups.set(day, { day, rows: [], liters: 0, count: 0 });
+      groups.get(day)!.rows.push(r);
     }
-    return out;
-  }, [rows, sort]);
+    for (const r of rows) {
+      const group = groups.get(r.fuel_at.slice(0, 10));
+      if (!group) continue;
+      group.count++;
+      if (r.status === 'confirmed' && r.stage === 'filled') group.liters += r.liters ?? 0;
+    }
+    return [...groups.values()];
+  }, [rows, sort, pageRows, view]);
   const dayLabel = (day: string) => {
     const d = `${day.slice(8, 10)}/${day.slice(5, 7)}`;
     if (day === today) return `${F.summary.today} · ${d}`;
-    if (day === dayBefore(today)) return `${F.summary.yesterday} · ${d}`;
+    if (day === daysBefore(today, 1)) return `${F.summary.yesterday} · ${d}`;
     return `${d}/${day.slice(0, 4)}`;
   };
 
-  const selected = rows.find((r) => r.id === selectedId) ?? null;
-  const at = selected ? rows.indexOf(selected) : -1;
+  const latestLoad = useRef(load);
+  useEffect(() => { latestLoad.current = load; }, [load]);
+  // A right-click outside the selection acts only on that row.
+  const menuRow = menu.state && !selected && !loading && !failed ? rows.find(r => r.id === menu.state?.row) : null;
+  const targets = menuRow ? (selection.isSelected(menuRow.id) ? selection.selectedRows : [menuRow]) : [];
+  const bulk = targets.length > 1;
+  const updateRows = async (eligible: FuelEntry[], save: (id: number) => Promise<unknown>, message: string) => {
+    if (changing || !eligible.length) return;
+    setChanging(true);
+    try {
+      const completed: number[] = [];
+      const { ok, errors } = await runEach(eligible, async r => {
+        await save(r.id);
+        completed.push(r.id);
+      }, F.toast.error);
+      selection.selectIds(completed, false);
+      const result = bulk ? tf(F.quick.result, {
+        ok, skipped: targets.length - eligible.length, failed: eligible.length - ok,
+      }) : message;
+      if (errors.length) addToast([bulk ? result : '', errors[0]].filter(Boolean).join(' · '), 'error');
+      else addToast(result, 'success');
+      if (ok) await latestLoad.current();
+    } finally {
+      setChanging(false);
+    }
+  };
+  const actions = (row: FuelEntry): MenuItem[] => {
+    const items: MenuItem[] = [
+      { key: 'open', label: [F.stats.open, bulk && (row.ticket_no || row.truck)].filter(Boolean).join(' '),
+        icon: FileSearch, onClick: () => setSelectedId(row.id) },
+    ];
+    const add = (key: string, label: string, icon: MenuItem['icon'], eligible: FuelEntry[],
+      save: (id: number) => Promise<unknown>, message: string, title?: string) => {
+      if (!eligible.length && !(key === 'approve' && targets.some(r => r.status === 'new'))) return;
+      items.push({ key, label: bulk ? `(${eligible.length}/${targets.length}) ${label}` : label,
+        icon, disabled: !eligible.length, danger: key === 'dismiss',
+        title: !eligible.length ? F.quick.blocked : title,
+        onClick: () => updateRows(eligible, save, message) });
+    };
+    add('approve', F.panel.confirm, Check, targets.filter(r => r.status === 'new' && canConfirmFuel(r)),
+      id => api.setFuelEntryStatusApi(id, 'confirmed'), F.toast.confirmed);
+    add('undo', F.quick.undo, RotateCcw, targets.filter(r => r.status === 'confirmed'),
+      id => api.setFuelEntryStatusApi(id, 'new'), F.quick.revoked);
+    add('restore', F.actions.restore, RotateCcw, targets.filter(r => r.status === 'dismissed'),
+      id => api.setFuelEntryStatusApi(id, 'new'), F.toast.restored);
+    const newApp = targets.filter(r => r.reconciliation?.app_kind === 'new');
+    add('mark', F.quick.mark, FileCheck, newApp.filter(r => !r.manual_created_at),
+      id => api.setFuelManualCreatedApi(id, true), F.quick.updated);
+    add('unmark', F.quick.unmark, FileCheck, newApp.filter(r => r.manual_created_at),
+      id => api.setFuelManualCreatedApi(id, false), F.quick.updated);
+    add('dismiss', F.panel.dismiss, XCircle, targets.filter(r => r.status !== 'dismissed'),
+      id => api.setFuelEntryStatusApi(id, 'dismissed'), F.toast.dismissed, F.actions.dismiss);
+    return items;
+  };
 
   /** After the panel changed a row: reload, and with `advance` open the next row still in the list */
   const afterChange = async (advance: boolean) => {
@@ -202,20 +310,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
     setSelectedId(todo ?? order[0] ?? null);
   };
 
-  const quickConfirm = async (entry: FuelEntry) => {
-    setBusyId(entry.id);
-    try {
-      await setFuelEntryStatusApi(entry.id, 'confirmed');
-      addToast(F.toast.confirmed, 'success');
-      await load();
-    } catch (e) {
-      addToast(apiError(e, F.toast.error), 'error');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  // ---- Excel export: the rows on screen (log) or the per truck & month table (stats) ----
+  // Exports contain only approved fills.
   const exportTab: ExportTab = view === 'log' ? 'fuel_log' : 'fuel_stats';
   const exportColumns = useMemo(() => (view === 'log'
     ? [
@@ -232,9 +327,9 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
     ]), [view, F, t.common.stt]);
   const exportRows = useMemo(() => {
     if (view === 'log') {
-      return fillBlanks(rows.map((r, i) => ({
+      return fillBlanks(rows.filter(r => r.status === 'confirmed' && r.stage === 'filled').map((r, i) => ({
         STT: i + 1, at: stamp(r.fuel_at), truck: r.truck, liters: r.liters ?? '', ticket: r.ticket_no, odo: r.odo ?? '',
-        km: r.interval_km ?? '', lPer100: r.l_per_100km ?? '', sender: r.sender_name, source: F.source[r.source],
+        km: r.interval_km ?? '', lPer100: r.l_per_100km ?? '', sender: r.reconciliation?.guard_name || r.sender_name, source: F.source[r.source],
         status: F.stage[rowState(r)], warnings: r.warnings.map((w) => F.warn[w]).join('; '), note: r.note, raw: r.raw_text,
       })), t.fleet.none);
     }
@@ -254,15 +349,49 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
   const cards: { id: FuelView; icon: React.ComponentType<{ className?: string }>; tone: string; active: string }[] = [
     { id: 'waiting', icon: Clock, tone: 'text-sky-600 dark:text-sky-400', active: 'ring-sky-400 bg-sky-50/70 dark:bg-sky-950/30' },
     { id: 'review', icon: AlertTriangle, tone: 'text-amber-600 dark:text-amber-400', active: 'ring-amber-400 bg-amber-50/70 dark:bg-amber-950/30' },
+    { id: 'pending', icon: Clock, tone: 'text-violet-600 dark:text-violet-400', active: 'ring-violet-400 bg-violet-50/70 dark:bg-violet-950/30' },
     { id: 'confirmed', icon: Check, tone: 'text-emerald-600 dark:text-emerald-400', active: 'ring-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30' },
   ];
+  const dateFilters = <>
+    <label className={FILTER_LABEL}>
+      {F.narrow.from}
+      <input type="date" value={dateFrom} min="1000-01-01" max={validTo || undefined} className={FILTER_INPUT} onChange={e => {
+        setPeriod({ from: e.target.value, to: dateTo });
+      }} />
+    </label>
+    <label className={FILTER_LABEL}>
+      {F.narrow.to}
+      <input type="date" value={dateTo} min={validFrom || '1000-01-01'} className={FILTER_INPUT} onChange={e => {
+        setPeriod({ from: dateFrom, to: e.target.value });
+      }} />
+    </label>
+  </>;
+  const senderFilters = <>
+    <label className={FILTER_LABEL}>
+      {F.narrow.sender}
+      <select value={sender} onChange={e => setSender(e.target.value)} className={`${FILTER_INPUT} max-w-48`}>
+        <option value="">{F.narrow.anySender}</option>
+        {senderOptions.map(option => <option key={option}>{option}</option>)}
+      </select>
+    </label>
+    <select aria-label="Vai trò gửi" className={FILTER_INPUT} value={role} onChange={e => setRole(e.target.value)}>
+      <option value="">Mọi vai trò</option>
+      {Object.entries(roleLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+    </select>
+    <select aria-label="Nhập app cũ" className={FILTER_INPUT} value={manual} onChange={e => setManual(e.target.value)}>
+      <option value="">Tất cả mẫu phiếu</option>
+      <option value="pending">Chưa tạo phiếu thủ công</option>
+      <option value="done">Đã tạo phiếu thủ công</option>
+    </select>
+  </>;
+
   const pickFilter = (f: FuelView) => {
     setFilter(filter === f ? 'all' : f);
     setSelectedId(null);
   };
 
   return (
-    <div className="flex-1 flex flex-col h-full overflow-hidden p-4 gap-3 bg-slate-50/50 dark:bg-slate-950/50" data-testid="fuel-tab">
+    <div className={`flex-1 flex flex-col h-full bg-slate-50/50 dark:bg-slate-950/50 ${view === 'stats' ? 'overflow-auto p-2 gap-2' : 'overflow-hidden p-4 gap-3'}`} data-testid="fuel-tab">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 shrink-0">
         <div role="tablist" className="inline-flex p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800">
           {(['log', 'stats'] as View[]).map((v) => (
@@ -287,7 +416,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
             <button type="button" onClick={() => setAdding(true)} className={`${BTN} text-primary-700 dark:text-primary-400`}>
               <Plus className="w-3.5 h-3.5" />{F.actions.add}
             </button>
-            <button type="button" onClick={() => setExportOpen(true)} disabled={!exportRows.length}
+            <button type="button" onClick={() => setExportOpen(true)} disabled={loading || failed || !exportRows.length}
               className={`${BTN} text-emerald-700 dark:text-emerald-400`}>
               <FileSpreadsheet className="w-3.5 h-3.5" />{t.common.exportExcel}
             </button>
@@ -301,30 +430,25 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
 
       <div role="group" aria-label={F.narrow.label}
         className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900">
+        <div role="group" aria-label={F.stats.period} className="inline-flex rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+          {([1, 7, 30] as const).map(days => (
+            <button key={days} type="button" aria-pressed={rollingDays === days}
+              title={days === 30 ? F.stats.last30 : undefined}
+              onClick={() => setPeriod({ days })}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold ${rollingDays === days
+                ? 'bg-white text-sky-700 shadow-sm dark:bg-slate-700 dark:text-sky-300'
+                : 'text-slate-600 hover:text-sky-700 dark:text-slate-300 dark:hover:text-white'}`}>
+              {days === 1 ? F.summary.today : days === 7 ? F.stats.week : F.stats.month}
+            </button>
+          ))}
+        </div>
         <label className={FILTER_LABEL}>
           {F.month}
           <input type="month" value={month} className={FILTER_INPUT} onChange={e => {
-            setMonth(e.target.value);
-            setDateFrom('');
-            setDateTo('');
+            setPeriod({ month: e.target.value });
           }} />
         </label>
-        <label className={FILTER_LABEL}>
-          {F.narrow.from}
-          <input type="date" value={dateFrom} min="1000-01-01" max={validTo || undefined} className={FILTER_INPUT} onChange={e => {
-            const day = e.target.value;
-            setMonth('');
-            setDateFrom(day);
-          }} />
-        </label>
-        <label className={FILTER_LABEL}>
-          {F.narrow.to}
-          <input type="date" value={dateTo} min={validFrom || '1000-01-01'} className={FILTER_INPUT} onChange={e => {
-            const day = e.target.value;
-            setMonth('');
-            setDateTo(day);
-          }} />
-        </label>
+        {view === 'log' && dateFilters}
         <label className={FILTER_LABEL}>
           {F.narrow.truck}
           <select value={truck} onChange={e => setTruck(e.target.value)} className={`${FILTER_INPUT} max-w-40`}>
@@ -332,13 +456,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
             {truckOptions.map(option => <option key={option}>{option}</option>)}
           </select>
         </label>
-        <label className={FILTER_LABEL}>
-          {F.narrow.sender}
-          <select value={sender} onChange={e => setSender(e.target.value)} className={`${FILTER_INPUT} max-w-48`}>
-            <option value="">{F.narrow.anySender}</option>
-            {senderOptions.map(option => <option key={option}>{option}</option>)}
-          </select>
-        </label>
+        {view === 'log' && senderFilters}
         <div className="relative min-w-40 flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
           <input type="search" maxLength={250} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={F.search} aria-label={F.search}
@@ -348,17 +466,34 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
               className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600"><X className="w-4 h-4" /></button>
           )}
         </div>
+        {view === 'stats' && <button type="button" aria-expanded={moreFilters} onClick={() => setMoreFilters(!moreFilters)}
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium dark:border-slate-700">
+          <SlidersHorizontal className="h-3.5 w-3.5" />{F.stats.more}
+          {!moreFilters && (dateFrom || dateTo) && (dateFrom === dateTo ? [dateFrom] : [dateFrom, dateTo]).map(day => day ? day.split('-').reverse().join('/') : '…').join(' – ')}
+          {extraFilters > 0 && ` (${extraFilters})`}
+        </button>}
+        {view === 'log' && rows.length > 0 && !failed && (
+          <button type="button" onClick={() => selection.selectAll(true)}
+            disabled={selection.isAllSelected || changing || loading || invalidRange || search !== query.trim()}
+            className="h-8 rounded-lg border border-sky-200 px-2.5 text-xs font-semibold text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950">
+            {tf(F.quick.selectFiltered, { count: rows.length, pages: lastPage })}
+          </button>
+        )}
         <button type="button" onClick={clearFilters}
-          disabled={!month && !dateFrom && !dateTo && !truck && !sender && !query && filter === 'all'}
+          disabled={!month && !dateFrom && !dateTo && !truck && !sender && !manual && !role && !query && filter === 'all'}
           className="px-2 py-1 text-xs font-semibold text-sky-700 hover:underline disabled:text-slate-400 disabled:no-underline dark:text-sky-300">
           {F.narrow.clear}
         </button>
+        {view === 'stats' && moreFilters && <div className="flex w-full flex-wrap items-center gap-2">
+          {dateFilters}
+          {senderFilters}
+        </div>}
       </div>
 
       {invalidRange && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">{F.narrow.invalidRange}</p>}
 
       {view === 'log' && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 shrink-0">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 shrink-0">
           <button type="button" onClick={() => pickFilter('all')} aria-pressed={filter === 'all'} title={F.filterHints.all}
             className={`text-left rounded-xl px-3.5 py-2.5 bg-white dark:bg-slate-900 ring-1 transition ${filter === 'all'
               ? 'ring-primary-400' : 'ring-slate-200 dark:ring-slate-800 hover:ring-slate-300'}`}>
@@ -386,21 +521,29 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
       )}
 
       {view === 'log' && data?.photos && (data.photos.reading + data.photos.waiting + data.photos.unread > 0) && (
-        <p className="flex items-center gap-2 text-xs text-sky-800 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-900 rounded-lg px-3 py-2 shrink-0">
-          <Camera className="w-4 h-4 shrink-0" />
+        <div className="flex flex-wrap items-center gap-2 text-xs text-sky-800 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-900 rounded-lg shrink-0">
+          {!data.photos.unread && <Camera className="my-2 ml-3 h-4 w-4 shrink-0" />}
           {data.photos.reading > 0 && <span>Đang đọc {data.photos.reading} ảnh báo dầu…</span>}
           {data.photos.waiting > 0 && <span>{data.photos.waiting} ảnh đã đọc, chờ người gửi gửi xong (2 phút) để ghép thành lần đổ.</span>}
-          {data.photos.unread > 0 && <span className="text-amber-700 dark:text-amber-400">{data.photos.unread} ảnh chưa đọc được: bấm “Nhóm Zalo” → “Đọc lại tin nhóm”.</span>}
-        </p>
+          {data.photos.unread > 0 && <button type="button" onClick={() => setUnreadOpen(true)}
+            className="flex min-w-fit flex-1 items-center gap-3 rounded-lg px-3 py-2.5 text-left font-semibold text-amber-800 hover:bg-sky-100 dark:text-amber-300 dark:hover:bg-sky-900">
+            <Camera className="h-4 w-4 shrink-0 text-sky-700 dark:text-sky-300" />
+            <span className="mr-auto">{data.photos.unread} ảnh chưa đọc được</span>
+            <span className="text-sky-700 underline underline-offset-2 dark:text-sky-300">Xem ảnh và xử lý →</span>
+          </button>}
+        </div>
       )}
-      {view === 'stats' && (
-        <p className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-400 shrink-0">
-          <Info className="w-4 h-4 shrink-0" />{F.statsHint}
-        </p>
+      {view === 'log' && selection.count > 0 && (
+        <div className="flex shrink-0 items-center gap-3 rounded-lg bg-sky-50 px-3 py-1.5 text-xs text-sky-800 dark:bg-sky-950 dark:text-sky-200">
+          <strong role="status">{tf(F.quick.selected, { count: selection.count })}</strong>
+          {changing ? <Loader2 className="h-4 w-4 animate-spin" /> : <span>{F.quick.hint}</span>}
+          <button type="button" disabled={changing} onClick={selection.clear} className="ml-auto font-semibold hover:underline">
+            {t.bulk.clearSelection}
+          </button>
+        </div>
       )}
-
-      <div className="relative flex-1 min-h-0 flex gap-3">
-        <div className="flex-1 min-w-0 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+      <div className={`relative flex-1 flex gap-3 ${view === 'stats' ? 'min-h-[340px]' : 'min-h-0'}`}>
+        <div ref={scrollArea} className="flex-1 min-w-0 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           {failed ? (
             <div className="p-8 text-center text-sm text-rose-600">{F.toast.error}</div>
           ) : !data && loading ? (
@@ -412,6 +555,8 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
               <table className="min-w-full">
                 <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800/90 backdrop-blur">
                   <tr>
+                    <SelectHeader checked={selection.isPageAllSelected(pageRows)} partial={selection.isPagePartiallySelected(pageRows)}
+                      disabled={changing || loading} onChange={() => selection.selectPage(pageRows, !selection.isPageAllSelected(pageRows))} />
                     <SortTh col="at" label={F.cols.at} sort={sort} onSort={toggleSort} />
                     <SortTh col="truck" label={F.cols.truck} sort={sort} onSort={toggleSort} />
                     <SortTh col="liters" label={F.cols.liters} sort={sort} onSort={toggleSort} right />
@@ -420,27 +565,30 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
                     <SortTh col="lPer100" label={F.cols.lPer100} sort={sort} onSort={toggleSort} right />
                     <th className={TH}>{F.proofCol}</th>
                     <SortTh col="status" label={F.cols.status} sort={sort} onSort={toggleSort} />
-                    <th className={TH} />
+                    <th className={TH}>{F.cols.sender}</th>
                   </tr>
                 </thead>
                 {days.map((g) => (
                   <tbody key={g.day || 'sorted'} className="divide-y divide-slate-100 dark:divide-slate-800">
                     {g.day && <tr className="bg-slate-50/70 dark:bg-slate-800/40">
-                      <td colSpan={9} className="px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      <td colSpan={10} className="px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
                         {dayLabel(g.day)}
-                        <span className="ml-2 font-normal text-slate-400">{g.rows.length} {F.summary.tickets} · {nf.format(g.liters)} {F.summary.liters}</span>
+                        <span className="ml-2 font-normal text-slate-400">{g.count} {F.summary.tickets} · {nf.format(g.liters)} {F.summary.liters}</span>
                       </td>
                     </tr>}
                     {g.rows.map((r) => (
-                      <FuelRow key={r.id} r={r} selected={r.id === selectedId} busy={busyId === r.id}
-                        onOpen={() => setSelectedId(r.id === selectedId ? null : r.id)} onConfirm={() => void quickConfirm(r)} />
+                      <FuelRow key={r.id} r={r} selected={r.id === selectedId || r.id === menuRow?.id}
+                        checked={selection.isSelected(r.id)} disabled={changing || loading}
+                        onToggle={shift => selection.toggle(r.id, shift)}
+                        onMenu={(x, y) => { if (!changing && !loading) menu.open(r.id, x, y); }}
+                        onOpen={() => { if (!changing) setSelectedId(r.id); }} />
                     ))}
                   </tbody>
                 ))}
               </table>
             )
           ) : (
-            <StatsTables byTruck={stats?.by_truck ?? []} byMonth={stats?.by_month ?? []} total={stats?.total ?? null} />
+            <FuelStatistics stats={stats} entries={data?.items ?? []} onOpenInZalo={onOpenInZalo} onRefresh={() => void load()} />
           )}
         </div>
         {view === 'log' && selected && (
@@ -449,6 +597,11 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
             onClose={() => setSelectedId(null)} onChanged={(advance) => void afterChange(advance)} onOpenInZalo={onOpenInZalo} />
         )}
       </div>
+      {view === 'log' && menuRow && <RowContextMenu position={menu.state} onClose={menu.close}
+        groups={[{ label: bulk ? tf(F.quick.selected, { count: targets.length }) : [menuRow.truck, menuRow.ticket_no].filter(Boolean).join(' · '), items: actions(menuRow) }]} />}
+      {view === 'log' && rows.length > 0 && <Pagination className="-mt-2 rounded-lg"
+        currentPage={currentPage} totalItems={rows.length} pageSize={pageSize} pageSizeOptions={[10, 25, 50, 100]}
+        onPageChange={setPage} onPageSizeChange={setPageSize} />}
       {view === 'log' && !!counts?.dismissed && (
         <div className="shrink-0 -mt-1 text-right">
           <button type="button" onClick={() => pickFilter('dismissed')} aria-pressed={filter === 'dismissed'}
@@ -458,6 +611,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
         </div>
       )}
 
+      {unreadOpen && <FuelUnread close={() => setUnreadOpen(false)} changed={() => void load(true)} openSource={onOpenInZalo} />}
       {adding && (
         <FuelFormModal entry={null} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); void load(); }} />
       )}
@@ -465,7 +619,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo }) => {
         <FuelWatchModal watched={watched} onClose={() => setWatchOpen(false)} onChanged={() => void load()} />
       )}
       <ExportModal isOpen={exportOpen} onClose={() => setExportOpen(false)} data={exportRows} allColumns={exportColumns}
-        tab={exportTab} filenamePrefix={view === 'log' ? `so_do_dau_${month || 'tat_ca'}` : `thong_ke_dau_${month || 'tat_ca'}`} />
+        tab={exportTab} filenamePrefix={view === 'log' ? `so_do_dau_${exportPeriod}` : `thong_ke_dau_${exportPeriod}`} />
     </div>
   );
 };
@@ -489,8 +643,11 @@ const SortTh: React.FC<{ col: FuelSortKey; label: string; sort: FuelSort; onSort
   );
 };
 
-const FuelRow: React.FC<{ r: FuelEntry; selected: boolean; busy: boolean; onOpen: () => void; onConfirm: () => void }> = ({
-  r, selected, busy, onOpen, onConfirm,
+const FuelRow: React.FC<{
+  r: FuelEntry; selected: boolean; checked: boolean; disabled: boolean;
+  onOpen: () => void; onMenu: (x: number, y: number) => void; onToggle: (shift: boolean) => void;
+}> = ({
+  r, selected, checked, disabled, onOpen, onMenu, onToggle,
 }) => {
   const { t } = useApp();
   const F = t.fuel;
@@ -499,9 +656,28 @@ const FuelRow: React.FC<{ r: FuelEntry; selected: boolean; busy: boolean; onOpen
   const category = r.vehicle_category === 'truck' || r.vehicle_category === 'tractor' ? F.category[r.vehicle_category] : '';
   const shown = state === 'confirmed' ? [] : byImportance(r.warnings);
   return (
-    <tr onClick={onOpen} aria-selected={selected}
-      className={`cursor-pointer transition-colors ${selected ? 'bg-primary-50 dark:bg-primary-950/30 shadow-[inset_3px_0_0] shadow-primary-500'
+    <tr onClick={event => {
+      if (disabled) return;
+      if (event.shiftKey || event.ctrlKey || event.metaKey) onToggle(event.shiftKey);
+      else onOpen();
+    }} aria-selected={checked} tabIndex={0} aria-haspopup="menu" title={F.quick.hint}
+      onContextMenu={event => {
+        event.preventDefault();
+        onMenu(event.clientX, event.clientY);
+      }}
+      onKeyDown={event => {
+        if (disabled) return;
+        if (event.target === event.currentTarget && event.key === 'Enter') onOpen();
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault();
+          const rect = event.currentTarget.getBoundingClientRect();
+          onMenu(rect.left + 20, rect.bottom);
+        }
+      }}
+      className={`cursor-pointer transition-colors ${selected || checked ? 'bg-primary-50 dark:bg-primary-950/30 shadow-[inset_3px_0_0] shadow-primary-500'
         : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'} ${state === 'dismissed' ? 'opacity-50' : ''}`}>
+      <SelectCell checked={checked} disabled={disabled} onToggle={onToggle}
+        label={tf(t.fleet.bulk.rowLabel, { name: r.ticket_no || r.truck || r.id })} />
       <td className={`${TD} tabular-nums text-slate-500`}>{clock(r.fuel_at)}</td>
       <td className={TD} title={plateTitle}>
         <div className="font-semibold text-slate-900 dark:text-slate-50">{r.truck || <span className="text-slate-400">—</span>}</div>
@@ -522,90 +698,31 @@ const FuelRow: React.FC<{ r: FuelEntry; selected: boolean; busy: boolean; onOpen
       <td className="px-3 py-1.5">
         <ProofStrip r={r} />
         {r.reconciliation && <div className="mt-1.5 flex gap-2 whitespace-nowrap text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
-          <span title="Quản lý">QL {r.reconciliation.counts.manager}/1</span>
-          <span title="Tài xế">TX {r.reconciliation.counts.driver}/4</span>
+          {!!r.reconciliation.counts.manager && <span title={r.reconciliation.issuer}>QL 1/1</span>}
+          {!!r.reconciliation.counts.dispatcher && <span title={r.reconciliation.issuer}>ĐĐ 1/1</span>}
           <span title="Bảo vệ">BV {r.reconciliation.counts.guard}/4</span>
         </div>}
       </td>
       <td className="px-3 py-2">
         <StatePill state={state} />
+        {r.reconciliation?.app_kind === 'new' && <p className={r.manual_created_at ? 'mt-1 text-xs text-emerald-600' : 'mt-1 text-xs text-amber-700 dark:text-amber-300'}>
+          {r.manual_created_at ? 'Đã tạo phiếu thủ công' : 'Chưa tạo phiếu thủ công'}
+        </p>}
+        {r.reconciliation?.app_kind === 'old' && <p className="text-xs text-slate-500">App cũ</p>}
+        {r.reconciliation?.app_kind === 'unknown' && <p className="text-xs text-amber-600">Chưa rõ mẫu phiếu</p>}
         {shown.length > 0 && (
           <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400 max-w-[14rem] truncate" title={shown.map((w) => F.warn[w]).join('\n')}>
             {F.warn[shown[0]]}{shown.length > 1 ? ` +${shown.length - 1}` : ''}
           </div>
         )}
       </td>
-      <td className="px-2 py-1 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-        {busy ? <Loader2 className="inline w-4 h-4 animate-spin text-slate-400" /> : (state === 'new' || state === 'review') && r.stage === 'filled' && (!r.reconciliation || r.reconciliation.state === 'matched') && (
-          <button type="button" onClick={onConfirm} title={F.actions.confirm} aria-label={F.actions.confirm}
-            className="p-1.5 rounded-md text-slate-400 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-emerald-950/30">
-            <Check className="w-4 h-4" />
-          </button>
-        )}
+      <td className="max-w-44 px-3 py-2 text-xs">
+        <div className="truncate">{r.reconciliation?.guard_name ? 'BV · ' + r.reconciliation.guard_name : !r.reconciliation?.issuer && r.sender_name}</div>
+        {r.reconciliation?.issuer && <div className="truncate text-slate-500">
+          {r.reconciliation.issuer_role === 'manager' ? 'QL' : 'ĐĐ'} · {r.reconciliation.issuer}
+        </div>}
       </td>
     </tr>
-  );
-};
-
-const StatsTables: React.FC<{ byTruck: FuelStatRow[]; byMonth: FuelStatRow[]; total: FuelStatRow | null }> = ({ byTruck, byMonth, total }) => {
-  const { t } = useApp();
-  const F = t.fuel;
-  if (!byTruck.length) return <div className="p-8 text-center text-sm text-slate-500">{F.empty}</div>;
-  const head = (withMonth: boolean) => (
-    <thead className="bg-slate-50 dark:bg-slate-800/80">
-      <tr>
-        <th className={TH}>{F.cols.truck}</th>
-        {withMonth && <th className={TH}>{F.cols.month}</th>}
-        <th className={`${TH} text-right`}>{F.cols.fills}</th>
-        <th className={`${TH} text-right`}>{F.cols.liters}</th>
-        <th className={`${TH} text-right`}>{F.cols.km}</th>
-        <th className={`${TH} text-right`}>{F.cols.lPer100}</th>
-        <th className={`${TH} text-right`}>{F.cols.odoRange}</th>
-      </tr>
-    </thead>
-  );
-  const line = (r: FuelStatRow, withMonth: boolean, key: string) => (
-    <tr key={key} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-      <td className={`${TD} font-semibold`}>{r.truck || F.noTruck}</td>
-      {withMonth && <td className={TD}>{monthLabel(r.month)}</td>}
-      <td className={NUM}>{r.fills}</td>
-      <td className={NUM}>{num(r.liters)}</td>
-      <td className={NUM}>{num(r.km)}</td>
-      <td className={`${NUM} font-semibold`}>{num(r.l_per_100km)}</td>
-      <td className={NUM}>{r.odo_min != null ? `${num(r.odo_min)} – ${num(r.odo_max)}` : ''}</td>
-    </tr>
-  );
-  return (
-    <div className="p-3 space-y-4">
-      <section>
-        <h3 className="mb-1.5 text-sm font-semibold text-slate-700 dark:text-slate-200">{F.byTruck}</h3>
-        <table className="min-w-full divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-lg">
-          {head(false)}
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {byTruck.map((r) => line(r, false, r.truck))}
-            {total && (
-              <tr className="bg-slate-50 dark:bg-slate-800/60 font-semibold">
-                <td className={`${TD} font-bold`}>{F.total}</td>
-                <td className={NUM}>{total.fills}</td>
-                <td className={NUM}>{num(total.liters)}</td>
-                <td className={NUM}>{num(total.km)}</td>
-                <td className={NUM}>{num(total.l_per_100km)}</td>
-                <td className={TD} />
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </section>
-      <section>
-        <h3 className="mb-1.5 text-sm font-semibold text-slate-700 dark:text-slate-200">{F.byMonth}</h3>
-        <table className="min-w-full divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-lg">
-          {head(true)}
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {byMonth.map((r) => line(r, true, `${r.truck}|${r.month}`))}
-          </tbody>
-        </table>
-      </section>
-    </div>
   );
 };
 
@@ -634,8 +751,8 @@ const FuelFormModal: React.FC<{ entry: FuelEntry | null; onClose: () => void; on
     setSaving(true);
     const body: FuelEntryInput = { ...v, fuel_at: v.fuel_at.replace('T', ' '), liters: v.liters || null, odo: v.odo || null };
     try {
-      if (entry) await updateFuelEntryApi(entry.id, body);
-      else await createFuelEntryApi(body);
+      if (entry) await api.updateFuelEntryApi(entry.id, body);
+      else await api.createFuelEntryApi(body);
       addToast(F.toast.saved, 'success');
       onSaved();
     } catch (err) {
@@ -672,7 +789,7 @@ const FuelFormModal: React.FC<{ entry: FuelEntry | null; onClose: () => void; on
             {F.actions.cancel}
           </button>
           <button type="submit" disabled={saving} className="h-9 px-4 rounded-lg text-sm font-semibold bg-primary-600 text-white hover:bg-primary-700 disabled:opacity-50 inline-flex items-center gap-1.5">
-            {saving && <Loader2 className="w-4 h-4 animate-spin" />}{F.actions.save}
+            {saving && <Loader2 className="w-4 h-4 animate-spin" />}{F.panel.confirm}
           </button>
         </div>
       </form>
@@ -685,6 +802,8 @@ const FuelWatchModal: React.FC<{ watched: FuelWatchedThread[]; onClose: () => vo
   const F = t.fuel;
   const { addToast } = useToastActions();
   const [q, setQ] = useState('');
+  const [group, setGroup] = useState<ZaloConversation | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, Record<string, FuelRole>>>({});
   const [convs, setConvs] = useState<ZaloConversation[] | null>(null);
   const [on, setOn] = useState<Set<string>>(() => new Set(watched.map((w) => w.thread_id)));
   const [busy, setBusy] = useState<string | null>(null);
@@ -705,11 +824,15 @@ const FuelWatchModal: React.FC<{ watched: FuelWatchedThread[]; onClose: () => vo
       || Number(b.thread_type === 'group') - Number(a.thread_type === 'group'));
   }, [convs, on]);
 
+  useEffect(() => {
+    if (!group) setGroup(list.find(c => c.thread_type === 'group' && on.has(c.thread_id)) ?? null);
+  }, [list, group, on]);
+
   const toggle = async (c: ZaloConversation) => {
     const next = !on.has(c.thread_id);
     setBusy(c.thread_id);
     try {
-      const r = await setFuelWatchApi(c.thread_id, next);
+      const r = await api.setFuelWatchApi(c.thread_id, next);
       const s = new Set(on);
       if (next) s.add(c.thread_id); else s.delete(c.thread_id);
       setOn(s);
@@ -725,7 +848,7 @@ const FuelWatchModal: React.FC<{ watched: FuelWatchedThread[]; onClose: () => vo
   const rescan = async () => {
     setRescanning(true);
     try {
-      const r = await rescanFuelApi();
+      const r = await api.rescanFuelApi();
       addToast(tf(F.watch.rescanned, { count: r.added }) + (r.photos ? ` · đọc lại ${r.photos} ảnh` : ''), 'success');
       onChanged();
     } catch (e) {
@@ -736,9 +859,11 @@ const FuelWatchModal: React.FC<{ watched: FuelWatchedThread[]; onClose: () => vo
   };
 
   return (
-    <Modal isOpen onClose={onClose} title={F.watch.title} maxWidth="max-w-lg">
-      <div className="space-y-3">
-        <p className="text-xs text-slate-600 dark:text-slate-400">{F.watch.hint}</p>
+    <Modal isOpen onClose={onClose} title={F.watch.title} maxWidth="max-w-5xl">
+      <p className="mb-4 text-xs text-slate-600 dark:text-slate-400">{F.watch.hint}</p>
+      <div className="grid gap-5 md:h-[min(62vh,620px)] md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
+      <section aria-label="Hội thoại Zalo" className="flex min-h-0 min-w-0 flex-col gap-3">
+        <h4 className="text-sm font-semibold">Hội thoại Zalo</h4>
         <div className="flex gap-2">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
@@ -750,25 +875,58 @@ const FuelWatchModal: React.FC<{ watched: FuelWatchedThread[]; onClose: () => vo
             <RefreshCw className={`w-3.5 h-3.5 ${rescanning ? 'animate-spin' : ''}`} />{F.watch.rescan}
           </button>
         </div>
-        <div className="max-h-[50vh] overflow-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
+        <div className="max-h-[30vh] min-h-0 overflow-auto md:max-h-none md:flex-1 divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
           {convs === null ? (
             <div className="p-6 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-slate-400" /></div>
           ) : list.length === 0 ? (
             <div className="p-6 text-center text-sm text-slate-500">{F.watch.noZalo}</div>
-          ) : list.map((c) => (
-            <div key={c.thread_id} className="flex items-center gap-3 px-3 py-2">
-              {c.avatar
-                ? <img src={c.avatar} alt="" className="w-8 h-8 rounded-full object-cover" />
-                : <div className="w-8 h-8 rounded-full bg-slate-200 dark:bg-slate-700" />}
-              <div className="flex-1 min-w-0">
-                <div className="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">{c.display_name || c.thread_id}</div>
-                {on.has(c.thread_id) && <div className="text-[11px] text-emerald-600">{F.watch.watching}</div>}
-              </div>
-              <Switch checked={on.has(c.thread_id)} onChange={() => void toggle(c)} label={c.display_name || c.thread_id}
+          ) : list.map(c => {
+            const name = c.display_name || c.thread_id;
+            const isGroup = c.thread_type === 'group';
+            const selected = group?.thread_id === c.thread_id;
+            const identity = <>
+              <ZaloConvAvatar conv={c} title={name} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium" title={name}>{name}</span>
+                <span className="flex flex-wrap gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>{isGroup ? (c.member_count ? `${c.member_count} thành viên` : 'Nhóm') : 'Tin riêng'}</span>
+                  {on.has(c.thread_id) && <span className="text-emerald-600">{F.watch.watching}</span>}
+                  {drafts[c.thread_id] && <span className="text-amber-600">Chưa lưu</span>}
+                </span>
+              </span>
+            </>;
+            return <div key={c.thread_id} className={`flex items-center gap-3 px-3 ${selected
+              ? 'bg-sky-50 text-sky-900 shadow-[inset_3px_0_0_#0284c7] dark:bg-sky-950 dark:text-sky-100'
+              : 'text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
+              {isGroup ? <button type="button" aria-pressed={selected} aria-label={`Phân vai ${name}`}
+                className="flex min-w-0 flex-1 items-center gap-3 py-2.5 text-left" onClick={() => setGroup(c)}>
+                {identity}
+              </button> : <div className="flex min-w-0 flex-1 items-center gap-3 py-2.5">{identity}</div>}
+              <Switch checked={on.has(c.thread_id)} onChange={() => void toggle(c)} label={name}
                 busy={busy === c.thread_id} disabled={busy !== null} />
-            </div>
-          ))}
+            </div>;
+          })}
         </div>
+      </section>
+      <section aria-label="Phân vai thành viên" className="flex min-h-0 min-w-0 flex-col gap-3 border-slate-200 dark:border-slate-700 md:border-l md:pl-5">
+        <h4 className="text-sm font-semibold">Phân vai thành viên</h4>
+        {group ? <FuelGroupRoles key={group.thread_id} group={group} draft={drafts[group.thread_id]}
+          onDraft={roles => setDrafts(prev => ({ ...prev, [group.thread_id]: roles }))}
+          saved={() => {
+            setDrafts(prev => {
+              const next = { ...prev };
+              delete next[group.thread_id];
+              return next;
+            });
+            addToast('Đã lưu phân vai', 'success');
+            onChanged();
+          }} /> : (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500 dark:border-slate-700">
+            <MessageCircle className="h-7 w-7 text-sky-600" />
+            Chọn tên nhóm để phân vai Quản lý, Điều phối và Bảo vệ.
+          </div>
+        )}
+      </section>
       </div>
     </Modal>
   );

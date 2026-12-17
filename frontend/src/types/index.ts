@@ -517,7 +517,7 @@ export interface ElectronAPI {
   /** Desktop only: fires once per batch of new notifications (plays the "Có thông báo mới" voice). Returns unsubscribe. */
   onNotificationVoice?: (callback: (ids: number[]) => void) => () => void;
   /** Desktop only: a system popup was clicked — open that notification's detail (or the matching tab). Returns unsubscribe. */
-  onNotificationNavigate?: (callback: (target: { tab: 'vessel' | 'container' | null; query: string | null; notificationId?: number | null }) => void) => () => void;
+  onNotificationNavigate?: (callback: (target: { tab: 'fuel' | 'vessel' | 'container' | null; query: string | null; notificationId?: number | null }) => void) => () => void;
   /** Quit and install a downloaded update; false when nothing is ready. */
   installUpdate?: () => Promise<boolean>;
   /** CPU/RAM of all Electron processes (dashboard resource monitor). */
@@ -1028,6 +1028,7 @@ export type NotificationKind =
   | 'booking_cutoff'
   /** the daily summary of today's cut-offs (detail.today / late / tomorrow / items) */
   | 'morning_brief'
+  | 'fuel_manual'
   /** PDFs read from the watched folder (detail.imported / detail.skipped) */
   | 'booking_auto_import'
   /** truck registration / insurance or driving licences about to expire (detail.documents) */
@@ -1075,12 +1076,13 @@ export interface AppNotification {
     // morning_brief
     date?: string; today?: number; late?: number; tomorrow?: number; vessels_today?: number; items?: BriefItem[];
     collections?: { name: string; today: number; late: number; tomorrow: number }[];
+    photo_id?: number;
     // booking_auto_import (count = bookings added)
     skipped_count?: number; imported?: AutoImportNoticeItem[]; skipped?: AutoImportNoticeItem[];
     // fleet_expiry (count = documents; expired = how many of them already expired)
     expired?: number; documents?: FleetDocument[];
   };
-  nav_tab: 'vessel' | 'container' | 'booking' | 'fleet' | 'trucks' | 'drivers' | 'trailers' | null;
+  nav_tab: 'fuel' | 'vessel' | 'container' | 'booking' | 'fleet' | 'trucks' | 'drivers' | 'trailers' | null;
   nav_query: string | null;
   source: 'auto_sync' | 'manual';
   created_at: string;
@@ -1433,8 +1435,12 @@ export type FuelProof = Partial<Record<FuelProofSlot, FuelProofPhoto>> & {
   /** a typed message that is part of the row */
   text?: number;
 };
-export type FuelRole = 'manager' | 'driver' | 'guard';
+export type FuelRole = 'manager' | 'dispatcher' | 'guard';
 export interface FuelReconciliation {
+  app_kind?: 'new' | 'old' | 'unknown' | '';
+  issuer?: string;
+  issuer_role?: FuelRole | '';
+  guard_name?: string;
   state: 'waiting' | 'review' | 'matched';
   counts: Record<FuelRole, number>;
   missing: string[];
@@ -1451,9 +1457,10 @@ export interface FuelPhotoLabel {
   slot: FuelProofSlot;
   remember: boolean;
   attach_ticket: string;
-  fields: Partial<Pick<FuelPhotoRead, 'plate' | 'liters' | 'odo' | 'ticket_no' | 'at'>>;
+  fields: Partial<Pick<FuelPhotoRead, 'app_kind' | 'plate' | 'liters' | 'odo' | 'ticket_no' | 'at'>>;
 }
 export interface FuelEntry {
+  manual_created_at?: string;
   id: number;
   message_id: number | null;
   thread_id: string;
@@ -1489,8 +1496,10 @@ export interface FuelEntry {
   /** 'tractor' (đầu kéo) | 'truck' (xe tải) | '' (not in the fleet) */
   vehicle_category: string;
 }
-export type FuelView = 'all' | 'waiting' | 'review' | 'confirmed' | 'dismissed';
+export type FuelView = 'all' | 'waiting' | 'pending' | 'review' | 'confirmed' | 'dismissed';
 export interface FuelFilters {
+  manual?: string;
+  role?: string;
   date_from?: string;
   date_to?: string;
   truck?: string;
@@ -1507,6 +1516,7 @@ export interface FuelEntriesResponse {
   photos?: { reading: number; waiting: number; unread: number };
 }
 export interface FuelPhotoRead {
+  app_kind?: 'new' | 'old' | 'unknown';
   kind?: string;
   plate?: string;
   liters?: number | null;

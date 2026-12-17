@@ -248,7 +248,7 @@ def get_messages(
     return rows
 
 
-def _after_record(res: dict) -> dict:
+def _after_record(res: dict, history: bool = False) -> dict:
     msg = res.get("message")
     if msg and not res.get("duplicate"):
         # Every photo and file goes to the permanent archive; a failure here must never block message intake
@@ -261,18 +261,18 @@ def _after_record(res: dict) -> dict:
         # A booking file in a watched chat (sent by anyone, the user included) goes to the scan queue
         zalo_booking.on_message(msg, res.get("conversation"))
         # A fuel report typed in a chat watched for fuel goes to the fuel log
-        fuel.on_message(msg, res.get("conversation"))
+        fuel.on_message(msg, res.get("conversation"), history=history)
     return res
 
 
 @router.post("/messages/incoming")
 def record_incoming_message(body: MessageIn):
-    return _after_record(zalo_core.record_message(direction="in", **body.model_dump()))
+    return _after_record(zalo_core.record_message(direction="in", **body.model_dump()), history=body.is_history)
 
 
 @router.post("/messages/outgoing")
 def record_outgoing_message(body: OutgoingMessageIn):
-    return _after_record(zalo_core.record_message(direction="out", **body.model_dump()))
+    return _after_record(zalo_core.record_message(direction="out", **body.model_dump()), history=body.is_history)
 
 
 class BatchMessageItemIn(BaseModel):

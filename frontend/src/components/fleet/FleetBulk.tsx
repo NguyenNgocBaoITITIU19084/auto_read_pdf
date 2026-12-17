@@ -26,9 +26,9 @@ export const SelectHeader: React.FC<{ checked: boolean; partial: boolean; disabl
 };
 
 /** Row cell: its own clicks (and double-clicks) never reach the row (no details, no row menu). */
-export const SelectCell: React.FC<{ checked: boolean; label: string; onToggle: (shiftKey: boolean) => void }> = ({ checked, label, onToggle }) => (
+export const SelectCell: React.FC<{ checked: boolean; label: string; disabled?: boolean; onToggle: (shiftKey: boolean) => void }> = ({ checked, label, disabled, onToggle }) => (
   <td className="pl-4 pr-1 py-3 w-8 align-middle" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-    <input type="checkbox" checked={checked} aria-label={label} onChange={() => undefined}
+    <input type="checkbox" checked={checked} disabled={disabled} aria-label={label} onChange={() => undefined}
       onClick={(e) => onToggle(e.shiftKey)} className={CHECKBOX} />
   </td>
 );

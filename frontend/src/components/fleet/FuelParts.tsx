@@ -27,12 +27,15 @@ export const SLOT_ICON: Record<FuelProofSlot, React.ComponentType<{ className?: 
   ticket: ReceiptText, plate: Truck, pump: Camera, odo: Gauge,
 };
 
+export const canConfirmFuel = (entry: FuelEntry) =>
+  entry.stage === 'filled' && (!entry.reconciliation || entry.reconciliation.state === 'matched');
+
 /** What a row needs from the user, in the order they are worked through */
 export type RowState = 'waiting' | 'review' | 'new' | 'confirmed' | 'dismissed';
 export const rowState = (r: FuelEntry): RowState => {
   if (r.status === 'dismissed') return 'dismissed';
-  if (r.reconciliation && r.reconciliation.state !== 'matched') return r.reconciliation.state;
   if (r.status === 'confirmed') return 'confirmed';
+  if (r.reconciliation && r.reconciliation.state !== 'matched') return r.reconciliation.state;
   if (r.stage === 'waiting' && !r.needs_review) return 'waiting';
   return r.needs_review ? 'review' : 'new';
 };
@@ -121,7 +124,7 @@ export const ProofStrip: React.FC<{ r: FuelEntry }> = ({ r }) => {
         const Icon = SLOT_ICON[slot];
         const label = p ? `${F.slots[slot]}${proofValue(slot, p) ? `: ${proofValue(slot, p)}` : ''}` : F.slotMissing[slot];
         const savedSrc = p ? fuelEvidenceImageUrl(p.message_id) : "";
-        const src = p ? proofSrc(p) || savedSrc : "";
+        const src = p ? proofSrc(p) || savedSrc : savedSrc;
         return p ? (
           <span key={slot} title={label} data-slot={slot}
             className="relative w-8 h-8 rounded-md overflow-hidden ring-1 ring-slate-200 dark:ring-slate-700 bg-slate-100 dark:bg-slate-800">
