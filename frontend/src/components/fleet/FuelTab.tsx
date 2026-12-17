@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Camera, Check, Clock, FileCheck, FileSearch, RotateCcw, XCircle, FileSpreadsheet, Fuel, Loader2, MessageCircle, Plus, RefreshCw, Search, SlidersHorizontal, X,
 } from 'lucide-react';
@@ -131,7 +131,6 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
     ...(search && { q: search }),
   }), [month, validFrom, validTo, invalidRange, truck, sender, search, manual, role]);
 
-  const entryView = view === 'stats' ? 'confirmed' : filter;
   const extraFilters = [sender, role, manual].filter(Boolean).length;
   const loadVersion = useRef(0);
   const load = useCallback(async (quiet = false) => {
@@ -141,7 +140,12 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
       setFailed(false);
     }
     try {
-      const [entries, st, w] = await Promise.all([api.getFuelEntriesApi({ ...params, view: entryView }), api.getFuelStatsApi(params), api.getFuelWatchedApi()]);
+      const needConfirmed = filter !== 'all' && filter !== 'confirmed';
+      const [entries, st, w] = await Promise.all([
+        api.getFuelEntriesApi({ ...params, view: filter, ...(needConfirmed && { include_confirmed: true }) }),
+        api.getFuelStatsApi(params),
+        api.getFuelWatchedApi(),
+      ]);
       if (version !== loadVersion.current) return null;
       setFailed(false);
       setData(entries);
@@ -154,7 +158,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
     } finally {
       if (version === loadVersion.current) setLoading(false);
     }
-  }, [params, entryView]);
+  }, [params, filter]);
 
   useEffect(() => {
     void load();
@@ -209,8 +213,17 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
   useEffect(() => {
     if (view === 'log' && (at >= 0 || page > lastPage)) setPage(currentPage);
   }, [currentPage, view, at, page, lastPage]);
-  useEffect(() => {
-    if (scrollArea.current) scrollArea.current.scrollTop = 0;
+  const scrollPositions = useRef({ log: 0, stats: 0 });
+  useLayoutEffect(() => {
+    scrollPositions.current = { log: 0, stats: 0 };
+  }, [params, filter]);
+  useLayoutEffect(() => {
+    scrollPositions.current.log = 0;
+  }, [currentPage, pageSize, sort]);
+  useLayoutEffect(() => {
+    const area = scrollArea.current;
+    if (!area) return;
+    area.scrollTop = scrollPositions.current[view];
     menu.close();
   }, [currentPage, pageSize, params, filter, sort, view, menu.close]);
 
@@ -326,6 +339,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
       { key: 'lPer100', label: F.cols.lPer100 }, { key: 'odoRange', label: F.cols.odoRange },
     ]), [view, F, t.common.stt]);
   const exportRows = useMemo(() => {
+    if (!exportOpen) return [];
     if (view === 'log') {
       return fillBlanks(rows.filter(r => r.status === 'confirmed' && r.stage === 'filled').map((r, i) => ({
         STT: i + 1, at: stamp(r.fuel_at), truck: r.truck, liters: r.liters ?? '', ticket: r.ticket_no, odo: r.odo ?? '',
@@ -341,8 +355,11 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
     const out: Record<string, string | number>[] = (stats?.by_month ?? []).map((r, i) => line(r, i + 1));
     if (stats) out.push({ ...line(stats.total, '', F.total), month: '' });
     return fillBlanks(out, t.fleet.none);
-  }, [view, rows, stats, F, month, t.fleet.none]);
+  }, [exportOpen, view, rows, stats, F, month, t.fleet.none]);
 
+  const canExport = view === 'log'
+    ? rows.some(r => r.status === 'confirmed' && r.stage === 'filled')
+    : !!stats?.by_truck.length;
   const counts = data?.counts;
   const totals = data?.totals;
   // the cards on top are the filters: what waits for the guard, what needs a look, what is checked
@@ -391,9 +408,9 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
   };
 
   return (
-    <div className={`flex-1 flex flex-col h-full bg-slate-50/50 dark:bg-slate-950/50 ${view === 'stats' ? 'overflow-auto p-2 gap-2' : 'overflow-hidden p-4 gap-3'}`} data-testid="fuel-tab">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 shrink-0">
-        <div role="tablist" className="inline-flex p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800">
+    <div className="flex-1 flex flex-col h-full min-h-0 overflow-auto p-2 gap-2 bg-slate-50/50 dark:bg-slate-950/50" data-testid="fuel-tab">
+      <div className="flex items-center gap-2 shrink-0 overflow-x-auto">
+        <div role="tablist" className="inline-flex shrink-0 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800">
           {(['log', 'stats'] as View[]).map((v) => (
             <button key={v} type="button" role="tab" aria-selected={view === v} onClick={() => changeView(v)}
               className={`h-8 px-3.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-colors ${view === v
@@ -406,7 +423,14 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
             </button>
           ))}
         </div>
-        <div className="ml-auto">
+        {view === 'log' && rows.length > 0 && !failed && (
+          <button type="button" onClick={() => selection.selectAll(true)}
+            disabled={selection.isAllSelected || changing || loading || invalidRange || search !== query.trim()}
+            className="h-8 min-w-0 truncate rounded-lg border border-sky-200 px-2.5 text-xs font-semibold text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950">
+            {tf(F.quick.selectFiltered, { count: rows.length, pages: lastPage })}
+          </button>
+        )}
+        <div className="ml-auto shrink-0">
           <div role="toolbar"
             className="inline-flex items-stretch h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-700 overflow-hidden">
             <button type="button" onClick={() => setWatchOpen(true)} title={F.watch.hint} className={`${BTN} text-sky-700 dark:text-sky-400`}>
@@ -416,7 +440,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
             <button type="button" onClick={() => setAdding(true)} className={`${BTN} text-primary-700 dark:text-primary-400`}>
               <Plus className="w-3.5 h-3.5" />{F.actions.add}
             </button>
-            <button type="button" onClick={() => setExportOpen(true)} disabled={loading || failed || !exportRows.length}
+            <button type="button" onClick={() => setExportOpen(true)} disabled={loading || failed || !canExport}
               className={`${BTN} text-emerald-700 dark:text-emerald-400`}>
               <FileSpreadsheet className="w-3.5 h-3.5" />{t.common.exportExcel}
             </button>
@@ -448,7 +472,6 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
             setPeriod({ month: e.target.value });
           }} />
         </label>
-        {view === 'log' && dateFilters}
         <label className={FILTER_LABEL}>
           {F.narrow.truck}
           <select value={truck} onChange={e => setTruck(e.target.value)} className={`${FILTER_INPUT} max-w-40`}>
@@ -456,7 +479,6 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
             {truckOptions.map(option => <option key={option}>{option}</option>)}
           </select>
         </label>
-        {view === 'log' && senderFilters}
         <div className="relative min-w-40 flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
           <input type="search" maxLength={250} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={F.search} aria-label={F.search}
@@ -466,25 +488,18 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
               className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600"><X className="w-4 h-4" /></button>
           )}
         </div>
-        {view === 'stats' && <button type="button" aria-expanded={moreFilters} onClick={() => setMoreFilters(!moreFilters)}
+        <button type="button" aria-expanded={moreFilters} onClick={() => setMoreFilters(!moreFilters)}
           className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium dark:border-slate-700">
           <SlidersHorizontal className="h-3.5 w-3.5" />{F.stats.more}
           {!moreFilters && (dateFrom || dateTo) && (dateFrom === dateTo ? [dateFrom] : [dateFrom, dateTo]).map(day => day ? day.split('-').reverse().join('/') : '…').join(' – ')}
           {extraFilters > 0 && ` (${extraFilters})`}
-        </button>}
-        {view === 'log' && rows.length > 0 && !failed && (
-          <button type="button" onClick={() => selection.selectAll(true)}
-            disabled={selection.isAllSelected || changing || loading || invalidRange || search !== query.trim()}
-            className="h-8 rounded-lg border border-sky-200 px-2.5 text-xs font-semibold text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-sky-800 dark:text-sky-300 dark:hover:bg-sky-950">
-            {tf(F.quick.selectFiltered, { count: rows.length, pages: lastPage })}
-          </button>
-        )}
+        </button>
         <button type="button" onClick={clearFilters}
           disabled={!month && !dateFrom && !dateTo && !truck && !sender && !manual && !role && !query && filter === 'all'}
           className="px-2 py-1 text-xs font-semibold text-sky-700 hover:underline disabled:text-slate-400 disabled:no-underline dark:text-sky-300">
           {F.narrow.clear}
         </button>
-        {view === 'stats' && moreFilters && <div className="flex w-full flex-wrap items-center gap-2">
+        {moreFilters && <div className="flex w-full flex-wrap items-center gap-2">
           {dateFilters}
           {senderFilters}
         </div>}
@@ -542,8 +557,8 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
           </button>
         </div>
       )}
-      <div className={`relative flex-1 flex gap-3 ${view === 'stats' ? 'min-h-[340px]' : 'min-h-0'}`}>
-        <div ref={scrollArea} className="flex-1 min-w-0 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+      <div className="relative flex-1 flex min-h-[240px] gap-3">
+        <div ref={scrollArea} onScroll={e => { scrollPositions.current[view] = e.currentTarget.scrollTop; }} className="flex-1 min-w-0 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           {failed ? (
             <div className="p-8 text-center text-sm text-rose-600">{F.toast.error}</div>
           ) : !data && loading ? (
@@ -588,7 +603,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
               </table>
             )
           ) : (
-            <FuelStatistics stats={stats} entries={data?.items ?? []} onOpenInZalo={onOpenInZalo} onRefresh={() => void load()} />
+            <FuelStatistics stats={stats} entries={data?.confirmed_items ?? data?.items ?? []} onOpenInZalo={onOpenInZalo} onRefresh={() => void load()} />
           )}
         </div>
         {view === 'log' && selected && (
@@ -618,8 +633,8 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
       {watchOpen && (
         <FuelWatchModal watched={watched} onClose={() => setWatchOpen(false)} onChanged={() => void load()} />
       )}
-      <ExportModal isOpen={exportOpen} onClose={() => setExportOpen(false)} data={exportRows} allColumns={exportColumns}
-        tab={exportTab} filenamePrefix={view === 'log' ? `so_do_dau_${exportPeriod}` : `thong_ke_dau_${exportPeriod}`} />
+      {exportOpen && <ExportModal isOpen onClose={() => setExportOpen(false)} data={exportRows} allColumns={exportColumns}
+        tab={exportTab} filenamePrefix={view === 'log' ? `so_do_dau_${exportPeriod}` : `thong_ke_dau_${exportPeriod}`} />}
     </div>
   );
 };

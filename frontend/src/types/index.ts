@@ -1508,6 +1508,7 @@ export interface FuelFilters {
 }
 export interface FuelEntriesResponse {
   items: FuelEntry[];
+  confirmed_items?: FuelEntry[];
   counts: Record<FuelView, number>;
   filter_options?: { trucks: string[]; senders: string[] };
   /** the period's fills (tickets still waiting and dismissed rows left out) */

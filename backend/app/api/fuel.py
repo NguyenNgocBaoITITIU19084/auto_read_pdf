@@ -82,10 +82,10 @@ def _run(fn, *args):
 def list_entries(date_from: str = Query(""), date_to: str = Query(""), view: str = Query("all"),
                  truck: str = Query("", max_length=64), sender: str = Query("", max_length=160),
                  q: str = Query("", max_length=250), manual: str = Query("", pattern="^(pending|done)?$"),
-                 role: str = Query("", pattern="^(guard|dispatcher|manager)?$")):
+                 role: str = Query("", pattern="^(guard|dispatcher|manager)?$"), include_confirmed: bool = False):
     if view not in ("all", "waiting", "pending", "review", "confirmed", "dismissed"):
         raise HTTPException(status_code=400, detail="view không hợp lệ")
-    res = fuel.list_entries(*_range(date_from, date_to), view, truck, sender, q, manual, role)
+    res = fuel.list_entries(*_range(date_from, date_to), view, truck, sender, q, manual, role, include_confirmed)
     res["photos"] = fuel_photos.summary()
     return res
 

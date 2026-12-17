@@ -98,6 +98,11 @@ def test_flags_and_review(client):
     client.post(f"/api/v1/fuel/entries/{stray['id']}/status", json={"status": "dismissed"})
     counts = _entries(client)["counts"]
     assert counts == {"all": 2, "waiting": 0, "pending": 1, "review": 0, "confirmed": 1, "dismissed": 1}
+    pending = _entries(client, view="pending", include_confirmed=True)
+    assert [item["status"] for item in pending["items"]] == ["new"]
+    assert [item["id"] for item in pending["confirmed_items"]] == [row["id"]]
+    assert "confirmed_items" not in _entries(client, view="all", include_confirmed=True)
+    assert _entries(client, view="pending", include_confirmed=True, q="no-match")["confirmed_items"] == []
 
 
 def test_recalled_message_is_flagged(client):

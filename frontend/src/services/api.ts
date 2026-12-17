@@ -1027,7 +1027,7 @@ export const getFleetExpiringApi = async (days = 30): Promise<FleetDocument[]> =
   (await apiClient.get<FleetDocument[]>('/fleet/expiring', { params: { days } })).data;
 
 // ---- Fuel log (sổ đổ dầu) ----
-export const getFuelEntriesApi = async (params: FuelFilters & { view?: FuelView }): Promise<FuelEntriesResponse> =>
+export const getFuelEntriesApi = async (params: FuelFilters & { view?: FuelView; include_confirmed?: boolean }): Promise<FuelEntriesResponse> =>
   (await apiClient.get<FuelEntriesResponse>('/fuel/entries', { params })).data;
 export const createFuelEntryApi = async (data: FuelEntryInput): Promise<FuelEntry> =>
   (await apiClient.post<FuelEntry>('/fuel/entries', data)).data;

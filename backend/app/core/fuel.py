@@ -1096,7 +1096,8 @@ def _filter_entries(rows: list[dict], truck: str, sender: str, q: str, manual: s
 
 
 def list_entries(date_from: str = "", date_to: str = "", view: str = "all",
-                 truck: str = "", sender: str = "", q: str = "", manual: str = "", role: str = "") -> dict:
+                 truck: str = "", sender: str = "", q: str = "", manual: str = "", role: str = "",
+                 include_confirmed: bool = False) -> dict:
     """view: all (not dismissed) / waiting (ticket sent, guard not reported) / review / confirmed / dismissed."""
     period = [r for r in _derived() if _in_range(r, date_from, date_to)]
     options = {
@@ -1118,9 +1119,12 @@ def list_entries(date_from: str = "", date_to: str = "", view: str = "all",
     done = [r for r in rows if _counts_as_fill(r)]
     totals = {"fills": len(done), "liters": round(sum(r["liters"] or 0 for r in done), 2),
               "trucks": len({r["truck"] for r in done if r["truck"]})}
+    # The statistics detail needs approved fills even when the log shows a different status.
+    # Reuse the same filtered snapshot instead of deriving every entry again on tab switches.
+    extra = {"confirmed_items": done} if include_confirmed and view not in ("all", "confirmed") else {}
     rows = [r for r in rows if tests.get(view, tests["all"])(r)]
     rows.sort(key=lambda r: (r["fuel_at"], r["id"]), reverse=True)
-    return {"items": rows, "counts": counts, "totals": totals, "filter_options": options}
+    return {"items": rows, "counts": counts, "totals": totals, "filter_options": options, **extra}
 
 
 def review_count() -> int:

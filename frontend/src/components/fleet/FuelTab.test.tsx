@@ -175,6 +175,7 @@ it('sends the combined date, vehicle, sender and search filters to the log and s
   });
   render(<FuelTab />);
   await screen.findByRole('option', { name: '50E-760.04' });
+  fireEvent.click(screen.getByRole('button', { name: /Lọc thêm/ }));
   fireEvent.change(screen.getByLabelText('Từ ngày'), { target: { value: '2026-12-16' } });
   fireEvent.change(screen.getByLabelText('Đến ngày'), { target: { value: '2026-12-16' } });
   fireEvent.change(screen.getByLabelText('Xe', { exact: true }), { target: { value: '50E-760.04' } });
@@ -291,19 +292,19 @@ it('drills into approved fills for a selected truck and month, including its ori
     by_truck: [a, b], total: { ...a, liters: 1200, fills: 3 },
     by_month: [{ ...b, month: '2026-12' }, ...['2026-11', '2026-12'].map(month => ({ ...a, month, fills: 1, liters: 400 }))],
   });
-  api.getFuelEntriesApi.mockResolvedValue(response([
+  api.getFuelEntriesApi.mockResolvedValue({ ...response([waiting]), confirmed_items: [
     entry({ id: 1, status: 'confirmed', ticket_no: 'DEC', l_per_100km: 40 }),
     entry({ id: 2, status: 'confirmed', ticket_no: 'NOV', fuel_at: '2026-11-20 07:30:00' }),
     entry({ id: 3, status: 'confirmed', ticket_no: 'OTHER', truck: b.truck }),
     entry({ id: 4, ticket_no: 'DRAFT' }),
-  ]));
+  ] });
   render(<FuelTab />);
   fireEvent.click(await screen.findByRole('button', { name: /Chờ BV báo/ }));
   fireEvent.click(screen.getByRole('tab', { name: 'Thống kê' }));
   const dialog = () => screen.getByRole('dialog', { name: /Chi tiết xe/ });
   const history = () => within(dialog());
   const table = within(await screen.findByRole('table', { name: 'Theo xe' }));
-  expect(api.getFuelEntriesApi).toHaveBeenLastCalledWith(expect.objectContaining({ view: 'confirmed' }));
+  expect(api.getFuelEntriesApi).toHaveBeenLastCalledWith(expect.objectContaining({ view: 'waiting', include_confirmed: true }));
   expect(screen.queryByRole('dialog')).toBeNull();
   fireEvent.click(table.getByRole('button', { name: a.truck }));
   expect(history().getAllByRole('listitem')).toHaveLength(2);
@@ -480,7 +481,7 @@ it('filters stats and approved details by Vietnam today, last 7 and last 30 days
       expect(button).toHaveAttribute('aria-pressed', 'true');
       const filters = { date_from, date_to: '2027-01-01', truck: '50E-760.04' };
       expect(api.getFuelStatsApi).toHaveBeenLastCalledWith(filters);
-      expect(api.getFuelEntriesApi).toHaveBeenLastCalledWith({ ...filters, view: 'confirmed' });
+      expect(api.getFuelEntriesApi).toHaveBeenLastCalledWith({ ...filters, view: 'all' });
     }
     fireEvent.click(screen.getByRole('button', { name: /Lọc thêm/ }));
     fireEvent.change(screen.getByLabelText('Từ ngày'), { target: { value: '2026-12-22' } });
@@ -502,6 +503,7 @@ it('applies quick date filters in the log, resets paging and clears previous sel
       entry({ id: i + 1, ticket_no: 'LOG-' + (i + 1) }))));
     render(<FuelTab />);
     fireEvent.click(await screen.findByRole('button', { name: '2' }));
+    fireEvent.click(screen.getByRole('button', { name: /Lọc thêm/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Chọn LOG-1' }));
     expect(screen.getByText('Đã chọn 1 phiếu')).toBeVisible();
     for (const [name, date_from] of [['Hôm nay', '2026-12-17'], ['7 ngày', '2026-12-11'], ['1 tháng', '2026-11-18']]) {
@@ -520,4 +522,26 @@ it('applies quick date filters in the log, resets paging and clears previous sel
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('switches tabs without loading again or replacing log rows with approved-only results', async () => {
+  render(<FuelTab />);
+  await screen.findByText(waiting.ticket_no);
+  const log = screen.getByRole('tab', { selected: true });
+  const stats = screen.getByRole('tab', { name: 'Thống kê' });
+  fireEvent.click(screen.getByRole('button', { name: /Lọc thêm/ }));
+  const from = screen.getByLabelText('Từ ngày');
+  const scroller = screen.getByRole('table').parentElement!;
+  fireEvent.scroll(scroller, { target: { scrollTop: 90 } });
+  for (let i = 0; i < 3; i++) {
+    fireEvent.click(stats);
+    expect(screen.getByLabelText('Từ ngày')).toBe(from);
+    expect(scroller.scrollTop).toBe(0);
+    fireEvent.click(log);
+    expect(screen.getByText(waiting.ticket_no)).toBeVisible();
+    expect(scroller.scrollTop).toBe(90);
+  }
+  expect(api.getFuelEntriesApi).toHaveBeenCalledTimes(1);
+  expect(api.getFuelStatsApi).toHaveBeenCalledTimes(1);
+  expect(api.getFuelWatchedApi).toHaveBeenCalledTimes(1);
 });
