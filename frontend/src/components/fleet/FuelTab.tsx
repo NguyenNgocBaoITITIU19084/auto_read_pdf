@@ -19,7 +19,9 @@ import { ZaloConvAvatar } from '../zalo/ZaloGroupAvatar';
 import { FuelGroupRoles, roleLabels } from './FuelGroupRoles';
 import { FuelStatistics } from './FuelStatistics';
 import { FuelReviewPanel } from './FuelReviewPanel';
-import { ProofStrip, StatePill, byImportance, canConfirmFuel, clock, isChecked, nf, num, rowState, sortFuelRows, stamp } from './FuelParts';
+import {
+  ProofStrip, StatePill, byImportance, canConfirmFuel, clock, isChecked, litersDiffText, litersGap, nf, num, rowState, sortFuelRows, stamp,
+} from './FuelParts';
 import type { FuelSort, FuelSortKey } from './FuelParts';
 import type {
   ExportTab, FuelFocus, FuelRole, FuelEntriesResponse, FuelEntry, FuelEntryInput, FuelStatRow, FuelStats, FuelView, FuelWatchedThread,
@@ -686,6 +688,7 @@ const FuelRow: React.FC<{
   const F = t.fuel;
   const state = rowState(r);
   const plateTitle = r.vehicle_plate && r.vehicle_plate !== r.plate ? `${F.form.raw}: ${r.plate}` : undefined;
+  const gap = litersGap(r);
   const category = r.vehicle_category === 'truck' || r.vehicle_category === 'tractor' ? F.category[r.vehicle_category] : '';
   const shown = state === 'confirmed' ? [] : byImportance(r.warnings);
   const reporter = r.reconciliation?.guard_name ? 'BV · ' + r.reconciliation.guard_name
@@ -726,7 +729,12 @@ const FuelRow: React.FC<{
       </td>
       <td className={`${NUM} text-base font-semibold text-slate-900 dark:text-slate-50`}>
         {num(r.reconciliation ? r.reconciliation.actual_liters : r.liters)}
-        {r.reconciliation?.issued_liters != null && (
+        {gap ? (
+          <div className={`text-[11px] font-normal ${gap.ok ? 'text-slate-500' : 'text-amber-700 dark:text-amber-400'}`}>
+            {F.panel.ticketShort} {num(gap.ticket)} L{litersDiffText(gap) && ` · ${litersDiffText(gap)}`}
+            {gap.full && <span className="ml-1 rounded bg-sky-100 px-1 font-medium text-sky-800 dark:bg-sky-950/50 dark:text-sky-300">{F.panel.fullTank}</span>}
+          </div>
+        ) : r.reconciliation?.issued_liters != null && (
           <div className="text-[11px] font-normal text-slate-500">Cấp {num(r.reconciliation.issued_liters)} L</div>
         )}
       </td>
@@ -786,13 +794,17 @@ const FuelFormModal: React.FC<{ entry: FuelEntry | null; onClose: () => void; on
     ticket_no: entry?.ticket_no ?? '',
     odo: entry?.odo != null ? String(entry.odo) : '',
     note: entry?.note ?? '',
+    ticket_liters: entry?.ticket_liters != null ? String(entry.ticket_liters).replace('.', ',') : '',
+    full_tank: !!entry?.full_tank,
   });
   const [saving, setSaving] = useState(false);
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
-    const body: FuelEntryInput = { ...v, fuel_at: v.fuel_at.replace('T', ' '), liters: v.liters || null, odo: v.odo || null };
+    const body: FuelEntryInput = {
+      ...v, fuel_at: v.fuel_at.replace('T', ' '), liters: v.liters || null, odo: v.odo || null, ticket_liters: v.ticket_liters || null,
+    };
     try {
       if (entry) await api.updateFuelEntryApi(entry.id, body);
       else await api.createFuelEntryApi(body);
@@ -825,7 +837,12 @@ const FuelFormModal: React.FC<{ entry: FuelEntry | null; onClose: () => void; on
           {field(F.cols.liters, <input value={v.liters} onChange={set('liters')} placeholder={F.form.litersHint} inputMode="decimal" className={INPUT} />)}
           {field(F.cols.ticket, <input value={v.ticket_no} onChange={set('ticket_no')} className={INPUT} />)}
           {field(F.cols.odo, <input value={v.odo} onChange={set('odo')} inputMode="numeric" className={INPUT} />)}
-          {field(F.cols.note, <input value={v.note} onChange={set('note')} className={INPUT} />)}
+          {field(F.panel.ticketLiters, <input value={v.ticket_liters} onChange={set('ticket_liters')} inputMode="decimal" className={INPUT} />)}
+          <label className="flex items-end gap-2 pb-2 text-sm" title={F.panel.fullTankHint}>
+            <input type="checkbox" checked={v.full_tank} onChange={(e) => setV({ ...v, full_tank: e.target.checked })} className="h-4 w-4 rounded border-slate-300" />
+            {F.panel.fullTank}
+          </label>
+          <div className="col-span-2">{field(F.cols.note, <input value={v.note} onChange={set('note')} className={INPUT} />)}</div>
         </div>
         <div className="flex justify-end gap-2 pt-1">
           <button type="button" onClick={onClose} className="h-9 px-4 rounded-lg text-sm font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800">

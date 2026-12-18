@@ -27,6 +27,21 @@ export const SLOT_ICON: Record<FuelProofSlot, React.ComponentType<{ className?: 
   ticket: ReceiptText, plate: Truck, pump: Camera, odo: Gauge,
 };
 
+/** Litres on the ticket against litres pumped. `ok`: nothing to look at (within 1 L, or less than the ticket on a full
+ * tank). Null when either figure is missing. Same rule as the backend's liters_mismatch warning. */
+export interface LitersGap { ticket: number; pumped: number; diff: number; full: boolean; ok: boolean }
+export const litersGap = (r: Pick<FuelEntry, 'liters' | 'ticket_liters' | 'full_tank' | 'proof'>): LitersGap | null => {
+  const ticket = r.ticket_liters ?? r.proof?.ticket?.liters ?? null;
+  const pumped = r.proof?.pump?.liters ?? r.liters ?? null;
+  if (ticket == null || pumped == null) return null;
+  const diff = Math.round((pumped - ticket) * 100) / 100;
+  const full = !!r.full_tank;
+  return { ticket, pumped, diff, full, ok: Math.abs(diff) <= 1 || (full && diff < 0) };
+};
+/** '−110 L' / '+5 L' / '' when the same */
+export const litersDiffText = (g: LitersGap) =>
+  Math.abs(g.diff) <= 1 ? '' : `${g.diff > 0 ? '+' : '−'}${nf.format(Math.abs(g.diff))} L`;
+
 export const canConfirmFuel = (entry: FuelEntry) =>
   entry.stage === 'filled' && (!entry.reconciliation || entry.reconciliation.state === 'matched');
 

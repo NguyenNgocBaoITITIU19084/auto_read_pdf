@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sortFuelRows } from './FuelParts';
+import { litersDiffText, litersGap, sortFuelRows } from './FuelParts';
 import type { FuelEntry } from '../../types';
 
 const row = (id: number, fuel_at: string, extra: Partial<FuelEntry> = {}) =>
@@ -28,5 +28,28 @@ describe('sortFuelRows', () => {
   it('sorts plates naturally', () => {
     const rows = [row(1, 'x', { truck: '51D-678.90' }), row(2, 'x', { truck: '50E-751.14' }), row(3, 'x', { truck: '51C-123.45' })];
     expect(sortFuelRows(rows, { key: 'truck', dir: 'asc' }).map((r) => r.truck)).toEqual(['50E-751.14', '51C-123.45', '51D-678.90']);
+  });
+});
+
+describe('litersGap', () => {
+  const g = (extra: Partial<FuelEntry>) => litersGap(row(1, 'x', { proof: {}, ...extra }));
+
+  it('is nothing to look at when the pump matches the ticket', () => {
+    expect(g({ liters: 400, ticket_liters: 400.5 })).toMatchObject({ diff: -0.5, ok: true });
+    expect(litersDiffText(g({ liters: 400, ticket_liters: 400.5 })!)).toBe('');
+  });
+
+  it('flags less than the ticket unless the tank was full, and more than the ticket always', () => {
+    expect(g({ liters: 190, ticket_liters: 300 })).toMatchObject({ diff: -110, full: false, ok: false });
+    expect(g({ liters: 190, ticket_liters: 300, full_tank: true })).toMatchObject({ diff: -110, full: true, ok: true });
+    expect(g({ liters: 320, ticket_liters: 300, full_tank: true })).toMatchObject({ diff: 20, ok: false });
+    expect(litersDiffText(g({ liters: 190, ticket_liters: 300 })!)).toBe('−110 L');
+    expect(litersDiffText(g({ liters: 320, ticket_liters: 300 })!)).toBe('+20 L');
+  });
+
+  it('uses the ticket photo and the pump display when the row has no typed figures', () => {
+    const proof = { ticket: { liters: 300 }, pump: { liters: 190 } } as unknown as FuelEntry['proof'];
+    expect(g({ liters: 300, proof })).toMatchObject({ ticket: 300, pumped: 190, diff: -110 });
+    expect(g({ liters: 190 })).toBeNull();
   });
 });

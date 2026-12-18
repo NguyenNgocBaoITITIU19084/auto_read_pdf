@@ -23,6 +23,9 @@ class EntryIn(BaseModel):
     plate: Optional[str] = None
     odo: Optional[int | str] = None
     note: Optional[str] = None
+    # litres the ticket allowed; `liters` is what was pumped
+    ticket_liters: Optional[float | str] = None
+    full_tank: Optional[bool] = None
 
 
 class StatusIn(BaseModel):

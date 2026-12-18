@@ -7,8 +7,12 @@ SLOTS = {"manager": ("ticket",), "dispatcher": ("ticket",), "guard": ("ticket", 
 SLOT_OF = {"ticket": "ticket", "form": "ticket", "plate": "plate", "pump": "pump", "odometer": "odo"}
 
 
-def reconcile(photos, plate_key, reports=()):
+def reconcile(photos, plate_key, reports=(), full_tank=False):
+    """`full_tank`: the guard (or the reviewer) said the tank was full before the ticket's litres ran out, so the pump
+    may read less than the ticket; it still may not read more."""
     photos = list(photos)
+    reports = list(reports)
+    full_tank = bool(full_tank or any(r.get("full_tank") for r in reports))
     parties = {role: {} for role in ROLES}
     issues = set()
     guards, issued = [], []
@@ -35,13 +39,19 @@ def reconcile(photos, plate_key, reports=()):
     if len({p["sender"] for p in guards}) > 1:
         issues.add("senders")
     values = {"ticket_no": [], "plate": [], "liters": [], "odo": []}
+    allowed = []
     for slot, photos_in_slot in guard.items():
         for photo in photos_in_slot:
             for key in {"ticket": ("ticket_no", "plate", "liters"), "plate": ("plate",),
                         "pump": ("liters",), "odo": ("odo",)}[slot]:
                 value = photo["read"].get(key)
-                if value not in ("", None):
-                    values[key].append(value)
+                if value in ("", None):
+                    continue
+                if slot == "ticket" and key == "liters":
+                    allowed.append(value)
+                    if full_tank:
+                        continue
+                values[key].append(value)
     for report in reports:
         for key in values:
             if report.get(key) not in ("", None):
@@ -61,6 +71,8 @@ def reconcile(photos, plate_key, reports=()):
         observed = {normalize(v) for v in values[key]}
         if len(observed) > 1:
             issues.add(key)
+    if full_tank and figures["liters"] is not None and any(float(figures["liters"]) > float(v) + 1.0 for v in allowed):
+        issues.add("liters")
     # Requested litres can legitimately differ. Show the discrepancy for manual review.
     if any(p["read"].get("plate") and figures["plate"] and
            plate_key(p["read"]["plate"]) != plate_key(figures["plate"]) for p in issued):
@@ -81,6 +93,9 @@ def reconcile(photos, plate_key, reports=()):
         "actual_plate": figures["plate"], "actual_ticket": figures["ticket_no"],
         "actual_at": next((p["read"]["at"] for p in guard.get("pump", []) if p["read"].get("at")), ""),
         "issued_at": ticket_at, "issued_liters": info.get("liters"),
+        "ticket_liters": next(iter(allowed), next((r["ticket_liters"] for r in reports if r.get("ticket_liters")),
+                                                  info.get("liters"))),
+        "full_tank": full_tank,
         "issuer": issuer.get("sender_name", ""), "issuer_role": issuer.get("role", ""),
         "guard_name": guards[0]["sender_name"] if guards else "",
         "app_kind": info.get("app_kind", "unknown") if issued else "",

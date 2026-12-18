@@ -142,7 +142,8 @@ def _key(plate: str) -> str:
 
 def assemble(photos: list[dict]) -> list[dict]:
     """`photos`: one run in send order, each {message_id, created_at, read: {...}}. Returns the fills:
-    {plate, liters, ticket_no, odo, fuel_at, anchor, evidence: [message_id...], parts: [(kind, read)...]}."""
+    {plate, liters, ticket_liters, pump_liters, ticket_no, odo, fuel_at, anchor, evidence: [message_id...],
+    parts: [(kind, read)...]}. `liters` is the pump's figure when there is one, `ticket_liters` the ticket's."""
     owner: list[Optional[str]] = [None] * len(photos)
     fills: dict[str, dict] = {}
     tickets_by_plate: dict[str, set[str]] = {}
@@ -216,9 +217,14 @@ def assemble(photos: list[dict]) -> list[dict]:
             return None
 
         ticket = next((p for p in ranked if p["read"].get("kind") == "ticket"), None)
+        pumped = first("liters", ("pump",))
+        allowed = first("liters", ("ticket", "form"))
         out.append({
             "plate": first("plate") or "",
-            "liters": first("liters", ("ticket", "form", "pump")) or first("liters"),
+            # what was pumped counts; the ticket's litres stand in only when no pump display was read
+            "liters": pumped if pumped is not None else allowed if allowed is not None else first("liters"),
+            "ticket_liters": allowed,
+            "pump_liters": pumped,
             "ticket_no": first("ticket_no") or "",
             "odo": first("odo", ("form", "odometer")) or first("odo"),
             "fuel_at": first("at") or items[0]["created_at"],

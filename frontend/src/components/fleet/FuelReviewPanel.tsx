@@ -8,7 +8,10 @@ import * as api from '../../services/api';
 import type { FuelEntry, FuelEntryInput, FuelEvidence, FuelProofSlot } from '../../types';
 import { apiError } from './fleetUtils';
 import { FuelReconciliation } from './FuelReconciliation';
-import { FuelReviewColumns, SLOTS, SLOT_ICON, StatePill, byImportance, canConfirmFuel, nf, plateKey, proofSrc, proofValue, rowState, stamp } from './FuelParts';
+import {
+  FuelReviewColumns, SLOTS, SLOT_ICON, StatePill, byImportance, canConfirmFuel, litersDiffText, litersGap, nf, plateKey, proofSrc, proofValue,
+  rowState, stamp,
+} from './FuelParts';
 
 const INPUT = 'w-full h-9 px-2.5 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500/40';
 
@@ -31,6 +34,8 @@ const formOf = (e: FuelEntry) => ({
   ticket_no: e.ticket_no,
   odo: e.odo != null ? String(e.odo) : '',
   note: e.note,
+  ticket_liters: e.ticket_liters != null ? String(e.ticket_liters).replace('.', ',') : '',
+  full_tank: !!e.full_tank,
 });
 
 export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPrev, onNext, onClose, onChanged, onOpenInZalo }) => {
@@ -48,8 +53,18 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
   const [messages, setMessages] = useState<FuelEvidence[] | null>(null);
   const state = rowState(entry);
   const initial = formOf(entry);
-  const dirty = entry.reconciliation ? v.note !== entry.note : (Object.keys(v) as (keyof typeof v)[]).some((k) => v[k] !== initial[k]);
-  const canConfirm = canConfirmFuel(entry);
+  const dirty = entry.reconciliation
+    ? v.note !== entry.note || v.full_tank !== initial.full_tank
+    : (Object.keys(v) as (keyof typeof v)[]).some((k) => v[k] !== initial[k]);
+  // photo rows take their figures from the photos: only the note and "full tank" are typed
+  const bodyOf = (): FuelEntryInput => (entry.reconciliation ? { note: v.note, full_tank: v.full_tank } : {
+    ...v, fuel_at: v.fuel_at.replace('T', ' '), liters: v.liters || null, odo: v.odo || null, ticket_liters: v.ticket_liters || null,
+  });
+  const pendingGap = litersGap({ ...entry, full_tank: v.full_tank });
+  const rec = entry.reconciliation;
+  // ticking "Đầy bình" clears a ticket-vs-pump difference: approving saves the tick with it (the backend checks again)
+  const canConfirm = canConfirmFuel(entry) || (entry.stage === 'filled' && v.full_tank && !entry.full_tank && !!pendingGap?.ok
+    && rec?.state === 'review' && rec.missing.length === 0 && rec.issues.every((i) => i === 'liters'));
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -96,8 +111,7 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
   const confirm = () => {
     if (!canConfirm) return;
     if (dirty) {
-      const body: FuelEntryInput = { ...v, fuel_at: v.fuel_at.replace('T', ' '), liters: v.liters || null, odo: v.odo || null };
-      return run(() => api.updateFuelEntryApi(entry.id, entry.reconciliation ? { note: v.note } : body, true), F.toast.confirmed, true);
+      return run(() => api.updateFuelEntryApi(entry.id, bodyOf(), true), F.toast.confirmed, true);
     }
     return run(() => api.setFuelEntryStatusApi(entry.id, 'confirmed'), F.toast.confirmed, true);
   };
@@ -121,10 +135,12 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
 
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
   const pf = entry.proof;
-  const compare: { label: string; ticket: string; actual: string; same: boolean | null }[] = [
+  const gap = pendingGap;
+  const compare: { label: string; ticket: string; actual: string; same: boolean | null; note?: string }[] = [
     {
-      label: P.liters, ticket: num1(pf.ticket?.liters), actual: num1(pf.pump?.liters),
-      same: pf.ticket?.liters != null && pf.pump?.liters != null ? Math.abs(pf.ticket.liters - pf.pump.liters) <= 1 : null,
+      label: P.liters, ticket: num1(gap?.ticket ?? pf.ticket?.liters), actual: num1(gap?.pumped ?? pf.pump?.liters),
+      same: gap ? gap.ok : null,
+      note: gap && (gap.full || !gap.ok) ? [gap.full ? P.fullTank : '', litersDiffText(gap)].filter(Boolean).join(' · ') : '',
     },
     {
       label: P.odo, ticket: num1(pf.ticket?.odo), actual: num1(pf.odo?.odo),
@@ -155,7 +171,7 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
   );
   const comparison = (
     <>
-      {entry.source === 'zalo_photo' && (
+      {(entry.source === 'zalo_photo' || gap) && (
         <section className="rounded-xl border border-slate-200 px-3.5 py-3 dark:border-slate-800">
           <h4 className="mb-2.5 text-sm font-semibold">{P.compare}</h4>
           {compare.length === 0 ? (
@@ -175,7 +191,12 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
                   <tr key={c.label}>
                     <td className="py-1.5 text-slate-500">{c.label}</td>
                     <td className="py-1.5 text-right tabular-nums text-slate-700 dark:text-slate-200">{c.ticket || '—'}</td>
-                    <td className={`py-1.5 text-right tabular-nums font-semibold ${c.same === false ? 'text-amber-700 dark:text-amber-400' : 'text-slate-800 dark:text-slate-100'}`}>{c.actual || '—'}</td>
+                    <td className={`py-1.5 text-right tabular-nums font-semibold ${c.same === false ? 'text-amber-700 dark:text-amber-400' : 'text-slate-800 dark:text-slate-100'}`}>
+                      {c.actual || '—'}
+                      {c.note && (
+                        <div data-testid="liters-gap" className={`text-[11px] font-medium ${c.same === false ? 'text-amber-700 dark:text-amber-400' : 'text-sky-700 dark:text-sky-400'}`}>{c.note}</div>
+                      )}
+                    </td>
                     <td className="py-1.5 text-right">
                       {c.same === true && <Check className="inline w-4 h-4 text-emerald-500" aria-label="khớp" />}
                       {c.same === false && <AlertTriangle className="inline w-4 h-4 text-amber-500" aria-label="lệch" />}
@@ -203,7 +224,13 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
           <Field label={F.cols.ticket}><input value={v.ticket_no} onChange={set('ticket_no')} className={INPUT} /></Field>
           <Field label={F.cols.odo}><input value={v.odo} onChange={set('odo')} inputMode="numeric" className={INPUT} /></Field>
           <Field label={F.form.at}><input type="datetime-local" value={v.fuel_at} onChange={set('fuel_at')} className={INPUT} /></Field>
+          <Field label={P.ticketLiters}><input value={v.ticket_liters} onChange={set('ticket_liters')} inputMode="decimal" className={INPUT} /></Field>
     </>}
+        <label className="col-span-2 flex items-start gap-2 text-sm" title={P.fullTankHint}>
+          <input type="checkbox" checked={v.full_tank} disabled={state === 'dismissed'} onChange={(e) => setV({ ...v, full_tank: e.target.checked })}
+            className="mt-0.5 h-4 w-4 rounded border-slate-300" />
+          <span>{P.fullTank}<span className="block text-[11px] text-slate-500">{P.fullTankHint}</span></span>
+        </label>
         <Field label={F.cols.note}><input value={v.note} onChange={set('note')} className={INPUT} /></Field>
       </div>
       {(entry.interval_km != null || entry.l_per_100km != null) && (
@@ -349,8 +376,7 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
           )}
         </div>
         {dirty && state !== 'dismissed' && <button type="button" disabled={busy} className="text-xs font-semibold text-sky-700"
-          onClick={() => void run(() => api.updateFuelEntryApi(entry.id, entry.reconciliation ? { note: v.note } :
-            { ...v, fuel_at: v.fuel_at.replace('T', ' '), liters: v.liters || null, odo: v.odo || null }), 'Đã lưu nháp', false)}>Lưu nháp</button>}
+          onClick={() => void run(() => api.updateFuelEntryApi(entry.id, bodyOf()), 'Đã lưu nháp', false)}>Lưu nháp</button>}
         {state !== 'dismissed' && (state !== 'confirmed' || dirty) && (
           <button type="button" onClick={() => void confirm()} disabled={busy || !canConfirm}
             className={`min-h-9 px-3 rounded-md text-xs font-semibold disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 inline-flex items-center justify-center gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700`}>

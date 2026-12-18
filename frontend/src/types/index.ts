@@ -1462,6 +1462,8 @@ export interface FuelReconciliation {
   guard_sent_at: string;
   issued_at: string;
   issued_liters: number | null;
+  ticket_liters?: number | null;
+  full_tank?: boolean;
   actual_at: string;
   actual_liters: number | null;
   actual_odo: number | null;
@@ -1482,7 +1484,14 @@ export interface FuelEntry {
   sender_name: string;
   /** Vietnam wall clock, 'YYYY-MM-DD HH:MM:SS' */
   fuel_at: string;
+  /** litres actually pumped: totals and L/100km use this */
   liters: number | null;
+  /** litres the ticket allowed, when known ("phiếu 300 l, đổ 190 đầy") */
+  ticket_liters?: number | null;
+  /** the guard (or the reviewer) said the tank was full before the ticket's litres ran out */
+  full_tank?: boolean;
+  /** pumped − ticket litres (negative: less than the ticket) */
+  liters_diff?: number | null;
   ticket_no: string;
   /** as typed */
   plate: string;
@@ -1596,4 +1605,6 @@ export interface FuelEntryInput {
   plate?: string;
   odo?: number | string | null;
   note?: string;
+  ticket_liters?: number | string | null;
+  full_tank?: boolean;
 }

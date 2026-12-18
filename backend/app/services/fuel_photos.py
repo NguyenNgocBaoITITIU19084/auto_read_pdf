@@ -2,7 +2,7 @@
 
 - A photo is read with local OCR first (no AI). When OCR gets nothing a fill needs from it, it goes to Gemini (the
   user's choice on 2026-12-16: "thử OCR trên máy trước nếu không được thì gửi cho AI"), when a key is set.
-- The photos one person sends in a row (no gap over RUN_GAP_MINUTES) are one run. Once every photo of a run is read
+- The photos one person sends in a row (no gap over RUN_GAP_MINUTES, whatever the number of messages) are one run. Once every photo of a run is read
   and nothing came for QUIET_MINUTES, the run is assembled into fills (services/fuel_photo_parser.assemble). A photo
   that arrives later joins the fill of the same truck if that fill is still unchecked.
 - Every fill keeps the messages it came from (`evidence`), so the user can open the chat at them as proof.
@@ -29,7 +29,12 @@ from backend.app.services.fuel_photo_parser import assemble, describe, read_phot
 
 logger = logging.getLogger("backend.services.fuel_photos")
 
-RUN_GAP_MINUTES = 10
+# One report can come over several messages (4 photos as 2+2, 3+1, 1+1+2, a line of text in between, a line split in
+# two by a bad network). Messages of the same person in the same chat with no gap over this many minutes between two
+# of them belong to one report. The photo's own time stamp can be minutes older than its message when the network is
+# bad, so the gap is measured between sends.
+REPORT_GAP_MINUTES = 15
+RUN_GAP_MINUTES = REPORT_GAP_MINUTES
 QUIET_MINUTES = 2
 # Turning a chat on reads the photos of the last few days only (older ones stay unread, so no surprise AI bill)
 HISTORY_DAYS = 3
@@ -559,7 +564,8 @@ def assemble_ready(now: Optional[str] = None) -> int:
         first = run[0]
         for fill in assemble(photos):
             if fuel.save_photo_fill(fill, account_uid=first["account_uid"], thread_id=first["thread_id"],
-                                    sender_name=first["sender_name"], raw_text=describe(fill["parts"])):
+                                    sender_name=first["sender_name"], raw_text=describe(fill["parts"]),
+                                    sender=first["sender"]):
                 touched += 1
     return touched
 

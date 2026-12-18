@@ -698,3 +698,46 @@ it('applies dashboard truck and queue targets without treating them as ticket ID
   expect(screen.getByRole('button', { name: '1 tháng' })).toHaveAttribute('aria-pressed', 'true');
   expect(api.getFuelEntriesApi.mock.lastCall?.[0].truck).toBeUndefined();
 });
+
+describe('ticket litres against litres pumped (full tank)', () => {
+  const full = entry({
+    id: 3, ticket_no: 'FLM000043050', liters: 190, ticket_liters: 300, full_tank: true, liters_diff: -110,
+    proof: { ticket: photo(10, 'ticket', { liters: 300 }), pump: photo(12, 'pump', { liters: 190 }) },
+  });
+
+  it('shows both figures, the difference and the full tank mark in the log and the dialog', async () => {
+    api.getFuelEntriesApi.mockResolvedValue(response([full]));
+    render(<FuelTab />);
+    const row = await screen.findByRole('row', { name: /FLM000043050/ });
+    expect(within(row).getByText(/Phiếu 300 L · −110 L/)).toBeInTheDocument();
+    expect(within(row).getByText('Đầy bình')).toBeInTheDocument();
+    fireEvent.click(within(row).getByText('FLM000043050'));
+    const panel = await screen.findByTestId('fuel-panel');
+    const litres = within(panel).getByText('Số lít', { selector: 'td' }).closest('tr')!;
+    expect(within(litres).getByText('300')).toBeInTheDocument();
+    expect(within(litres).getByText('190')).toBeInTheDocument();
+    expect(within(litres).getByTestId('liters-gap')).toHaveTextContent('Đầy bình · −110 L');
+    expect(within(litres).getByLabelText('khớp')).toBeInTheDocument();
+    expect(within(panel).getByRole('checkbox', { name: /Đầy bình/ })).toBeChecked();
+  });
+
+  it('ticking "Đầy bình" on a guard report held back by the litres lets it be approved with the tick', async () => {
+    const held = entry({
+      id: 4, ticket_no: 'FLM000043051', liters: 190, ticket_liters: 300, warnings: ['liters_mismatch'], needs_review: true,
+      proof: { ticket: photo(10, 'ticket', { liters: 300 }), pump: photo(12, 'pump', { liters: 190 }) },
+      reconciliation: {
+        state: 'review', counts: { manager: 0, dispatcher: 0, guard: 4 }, missing: [], issues: ['liters'],
+        guard_sent_at: '2026-12-16 11:53:00', issued_at: '', actual_at: '', issued_liters: null, actual_liters: 190, actual_odo: 54381,
+      },
+    });
+    api.getFuelEntriesApi.mockResolvedValue(response([held]));
+    api.updateFuelEntryApi.mockResolvedValue({});
+    render(<FuelTab />);
+    fireEvent.click(await screen.findByText('FLM000043051'));
+    const panel = await screen.findByTestId('fuel-panel');
+    expect(screen.getByRole('button', { name: 'Kiểm tra 4 ảnh Bảo vệ' })).toBeDisabled();
+    fireEvent.click(within(panel).getByRole('checkbox', { name: /Đầy bình/ }));
+    fireEvent.click(within(panel).getByRole('button', { name: /Lưu và duyệt báo cáo/ }));
+    await waitFor(() => expect(api.updateFuelEntryApi).toHaveBeenCalledWith(4, { note: '', full_tank: true }, true));
+  });
+});
