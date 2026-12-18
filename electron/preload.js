@@ -96,6 +96,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   installUpdate: () => ipcRenderer.invoke('update-install'),
 
   // --- Zalo messaging bridge ---
+  zaloOpenFuelEntry: (id) => ipcRenderer.invoke('zalo-open-fuel-entry', id),
   zaloOpenChatWindow: (payload) => ipcRenderer.invoke('zalo-open-chat-window', payload),
   zaloChatWindows: () => ipcRenderer.invoke('zalo-chat-windows'),
   zaloGetState: () => ipcRenderer.invoke('zalo-get-state'),

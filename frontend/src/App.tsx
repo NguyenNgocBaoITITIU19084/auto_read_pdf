@@ -223,6 +223,7 @@ export const App: React.FC = () => {
           {activeTab === 'zalo' && (
             <ZaloTab
               initialThreadId={zaloThreadId}
+              onThreadHandled={() => setZaloThreadId(undefined)}
               focusMessage={zaloFocus}
               onFocusHandled={() => setZaloFocus(null)}
               onUnreadCountChange={setZaloUnreadCount}

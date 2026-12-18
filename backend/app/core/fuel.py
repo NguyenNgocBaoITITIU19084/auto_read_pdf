@@ -427,6 +427,30 @@ def sweep(reread: bool = False) -> int:
     return added
 
 
+def message_statuses(ids: list[int]) -> dict[int, str]:
+    """Resolve a page at once. A queued photo is not proof of a logged fill."""
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    with _conn() as conn:
+        statuses = {mid: "reading" for mid, in conn.execute(f"""
+            SELECT message_id FROM fuel_photos WHERE message_id IN ({marks})
+            AND assembled=0 AND (status IN ('queued','reading','done') OR forced=1)
+        """, ids)}
+        rows = conn.execute(f"""
+            SELECT message_id FROM fuel_entries WHERE status!='dismissed' AND message_id IN ({marks})
+            UNION ALL
+            SELECT p.message_id FROM fuel_photos p JOIN fuel_entries e ON e.id=p.entry_id
+            WHERE e.status!='dismissed' AND p.message_id IN ({marks})
+            UNION ALL
+            SELECT CAST(j.value AS INTEGER) FROM fuel_entries e,
+                json_each(CASE WHEN json_valid(e.evidence) THEN e.evidence ELSE '[]' END) j
+            WHERE e.status!='dismissed' AND CAST(j.value AS INTEGER) IN ({marks})
+        """, ids * 3)
+        statuses.update((mid, "added") for mid, in rows)
+        return statuses
+
+
 def entry_for_message(conn, message_id: int) -> Optional[int]:
     """The row a message already belongs to (as its own message or as proof), if any."""
     row = conn.execute("SELECT id FROM fuel_entries WHERE message_id = ?;", (message_id,)).fetchone()

@@ -1060,6 +1060,8 @@ export interface FuelReadResult {
   queued?: number;
   parsed?: { liters: number | null; ticket_no: string; plate: string; odo: number | null };
 }
+export const getFuelEntryIdForMessage = async (messageId: number): Promise<number> =>
+  (await apiClient.get<{ entry_id: number }>(`/fuel/messages/${messageId}/entry`)).data.entry_id;
 export const readFuelMessageApi = async (messageId: number): Promise<FuelReadResult> =>
   (await apiClient.post<FuelReadResult>(`/fuel/messages/${messageId}/read`)).data;
 export const fuelEvidenceImageUrl = (id: number) => API_BASE + '/fuel/evidence/' + id + '/image';

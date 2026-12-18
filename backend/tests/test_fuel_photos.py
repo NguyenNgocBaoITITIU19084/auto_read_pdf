@@ -56,9 +56,16 @@ def _entries(c):
     return c.get("/api/v1/fuel/entries").json()
 
 
+def _chat_statuses(client):
+    messages = client.get("/api/v1/zalo/conversations/guard/messages").json()
+    return {m["id"]: m["fuel_status"] for m in messages if m["fuel_status"]}
+
+
 def test_run_of_photos_becomes_one_row_with_its_proof(client):
     ids = [_send(client, w, f"2026-12-16 09:5{i}:00") for i, w in enumerate(("pump", "ticket", "plate", "dash"))]
     fp.drain()
+    assert _chat_statuses(client) == dict.fromkeys(ids, "reading")
+    assert client.get(f"/api/v1/fuel/messages/{ids[0]}/entry").status_code == 404
     # still within the quiet time after the last photo: nothing yet
     assert fp.assemble_ready(now="2026-12-16 09:54:00") == 0
     assert _entries(client)["photos"] == {"reading": 0, "waiting": 4, "unread": 0}
@@ -74,6 +81,15 @@ def test_run_of_photos_becomes_one_row_with_its_proof(client):
     assert [p["kind_label"] for p in proof] == ["Ảnh trụ bơm", "Ảnh phiếu", "Ảnh biển số", "Ảnh đồng hồ ODO"]
     assert [p["engine"] for p in proof] == ["ocr", "ocr", "ocr", "gemini"]
     assert proof[0]["thread_id"] == "guard"
+    assert _chat_statuses(client) == dict.fromkeys(ids, "added")
+    for mid in ids:
+        assert client.get(f"/api/v1/fuel/messages/{mid}/entry").json() == {"entry_id": row["id"]}
+    url = f"/api/v1/fuel/entries/{row['id']}/status"
+    assert client.post(url, json={"status": "dismissed"}).is_success
+    assert _chat_statuses(client) == {}
+    assert client.get(f"/api/v1/fuel/messages/{ids[0]}/entry").status_code == 404
+    assert client.post(url, json={"status": "new"}).is_success
+    assert _chat_statuses(client) == dict.fromkeys(ids, "added")
 
 
 def test_photos_of_something_else_make_no_row(client):
@@ -136,6 +152,8 @@ def test_menu_reads_a_text_message_in_an_unwatched_chat(client):
     assert _entries(client)["items"] == []
     res = _read(client, mid)
     assert res["status"] == "added" and res["parsed"]["liters"] == 120.0
+    assert _chat_statuses(client) == {mid: "added"}
+    assert client.get(f"/api/v1/fuel/messages/{mid}/entry").json() == {"entry_id": res["entry_id"]}
     [row] = _entries(client)["items"]
     assert row["message_id"] == mid and row["fuel_at"] == "2025-01-02 08:00:00"
     # asked again: points at the same row, no copy
@@ -155,6 +173,7 @@ def test_menu_on_one_photo_reads_its_whole_run_even_when_old(client):
     [row] = _entries(client)["items"]
     assert row["evidence"] == ids and row["ticket_no"] == "FLM000043044"
     assert _read(client, ids[0]) == {"status": "exists", "entry_id": row["id"]}
+    assert {mid for mid, status in _chat_statuses(client).items() if status == "added"} == set(ids)
 
 
 def test_menu_rereads_a_photo_judged_not_a_fill(client):

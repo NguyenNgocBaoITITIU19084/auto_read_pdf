@@ -570,6 +570,7 @@ export interface ElectronAPI {
   zaloRemoveGroupMembers?: (payload: { groupId: string; memberIds: string[] }) => Promise<{ errorMembers: string[] }>;
   zaloSetGroupDeputy?: (payload: { groupId: string; memberId: string; on: boolean }) => Promise<{ ok: boolean }>;
   zaloLeaveGroup?: (payload: { groupId: string }) => Promise<{ ok: boolean }>;
+  zaloOpenFuelEntry?: (id: number) => Promise<void>;
   zaloOpenChatWindow?: (payload: { threadId: string; title?: string }) => Promise<void>;
   zaloChatWindows?: () => Promise<string[]>;
   onZaloChatWindows?: (cb: (threadIds: string[]) => void) => () => void;
@@ -803,6 +804,7 @@ export interface ZaloMessage {
   reactions?: { icon: string; count: number; mine: boolean; names: string[] }[];
   /** The booking read from this message's file, when it was scanned. */
   booking_scan?: ZaloBookingScan | null;
+  fuel_status?: 'reading' | 'added' | null;
   /** Where this message's photo/file stands in the permanent archive (null: no file) */
   archive_status?: ZaloArchiveStatus | null;
   /** Zalo's client id; without it the message cannot be replied to, reacted on or recalled in Zalo. */

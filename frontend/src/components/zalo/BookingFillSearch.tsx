@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Search } from 'lucide-react';
-import { lookupBookingTasksApi } from '../../services/api';
+import { useBookingLookup } from './useBookingLookup';
 import type { BookingTask } from '../../types';
 
 interface Props {
@@ -13,40 +13,10 @@ interface Props {
 /** Search every collection's bookings by booking no / vessel / carrier and fill the message with the one picked. */
 export const BookingFillSearch: React.FC<Props> = ({ onPick, dropDown = false }) => {
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<BookingTask[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const { results, loading, failed } = useBookingLookup(query);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
-  const seq = useRef(0);
   const boxRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const q = query.trim();
-    if (q.length < 2) {
-      setResults([]);
-      setLoading(false);
-      return;
-    }
-    const mine = ++seq.current;
-    setLoading(true);
-    const timer = window.setTimeout(() => {
-      lookupBookingTasksApi(q)
-        .then((rows) => {
-          if (mine !== seq.current) return;
-          setResults(rows);
-          setFailed(false);
-          setActive(0);
-        })
-        .catch(() => {
-          if (mine !== seq.current) return;
-          setResults([]);
-          setFailed(true);
-        })
-        .finally(() => mine === seq.current && setLoading(false));
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [query]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -59,7 +29,6 @@ export const BookingFillSearch: React.FC<Props> = ({ onPick, dropDown = false })
   const pick = (task: BookingTask) => {
     onPick(task);
     setQuery('');
-    setResults([]);
     setOpen(false);
   };
 
@@ -73,6 +42,7 @@ export const BookingFillSearch: React.FC<Props> = ({ onPick, dropDown = false })
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
+            setActive(0);
             setOpen(true);
           }}
           onFocus={() => setOpen(true)}

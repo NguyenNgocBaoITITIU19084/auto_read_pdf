@@ -1,4 +1,6 @@
+import { useZaloDraft, discardAccountDrafts, rememberChat, resumeChat } from './useZaloDraft';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { copyImageToClipboard, extractClipboardFiles, isImageFile } from '../booking/clipboard';
 import { ZaloVoiceNote, ZaloVoiceRecorder } from './ZaloVoiceRecorder';
 import { ZaloExpressionPanel } from './ZaloExpressionPanel';
 import { ZaloDrawingModal } from './ZaloDrawingModal';
@@ -17,6 +19,7 @@ import {
 import { ZaloProfileCard, type ProfileTarget } from './ZaloProfileCard';
 import { BookingDetailModal } from '../booking/BookingDetailModal';
 import { ZaloConvAvatar } from './ZaloGroupAvatar';
+import { MessageScanStatus } from './MessageScanStatus';
 import { IconTip } from './IconTip';
 import type { TabId } from '../common/Tabs';
 import {
@@ -47,7 +50,6 @@ import {
   MapPin,
   QrCode,
   RefreshCw,
-  ScanLine,
   Search,
   Send,
   Settings2,
@@ -63,8 +65,9 @@ import { useToast } from '../../context/ToastContext';
 import { useApp } from '../../context/AppContext';
 import { useImageQueue } from '../../context/ImageQueueContext';
 import { ImageBookingModal } from '../booking/ImageBookingModal';
-import { getBookingTasksApi, getZaloArchiveApi, readFuelMessageApi, setFuelWatchApi } from '../../services/api';
+import { getBookingTasksApi, getFuelEntryIdForMessage, getZaloArchiveApi, readFuelMessageApi, setFuelWatchApi } from '../../services/api';
 import { ZaloTemplateManager, type TemplateSelection } from './ZaloTemplateManager';
+import { QuickBookingList } from './QuickBookingList';
 import { BookingFillSearch } from './BookingFillSearch';
 import { ZaloMediaPanel } from './ZaloMediaPanel';
 import { ZaloMessageSearch } from './ZaloMessageSearch';
@@ -92,7 +95,6 @@ import {
   pruneMentions,
   senderDisplayName,
   startsSenderRun,
-  type MentionPick,
 } from './zaloChat';
 import {
   BOOKING_FIELD_KEYS,
@@ -102,7 +104,6 @@ import {
   shortcutMatches,
   taskPlaceholderValues,
 } from './zaloTemplates';
-import { copyImageToClipboard } from '../booking/clipboard';
 import {
   dismissZaloScan,
   getZaloBookingFile,
@@ -180,6 +181,7 @@ const FOCUS_MAX_PAGES = 40;
 
 interface ZaloTabProps {
   initialThreadId?: string;
+  onThreadHandled?: () => void;
   focusMessage?: ZaloFocusRequest | null;
   /** the focus request was taken: the parent drops it so coming back to the tab does not jump again */
   onFocusHandled?: () => void;
@@ -201,7 +203,7 @@ const FILTER_OPTIONS: { id: Exclude<ZaloFilter, 'hidden'>; label: string }[] = [
 ];
 
 const IMAGE_MODE_OPTIONS: { id: ZaloImageScanMode; label: string; desc: string }[] = [
-  { id: 'manual', label: 'Bấm tay (mặc định)', desc: 'Ảnh chỉ được đọc khi bấm "Quét booking". Không gửi ảnh lên Gemini khi chạy nền.' },
+  { id: 'manual', label: 'Bấm tay (mặc định)', desc: 'Nhấp chuột phải vào ảnh rồi chọn "Quét booking". Không gửi ảnh lên Gemini khi chạy nền.' },
   {
     id: 'caption',
     label: 'Tự quét khi lời nhắn có chữ booking',
@@ -219,12 +221,7 @@ const MESSAGE_PAGE = 50;
 const MAX_ATTACHMENTS = 10;
 const MAX_ATTACHMENT_MB = 50;
 
-interface PendingAttachment {
-  id: number;
-  file: File;
-  /** Object URL for an image thumbnail; revoked when the attachment is removed or sent. */
-  previewUrl?: string;
-}
+let attachmentSequence = 0;
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -395,8 +392,31 @@ function formatZaloDateTime(iso?: string, shortOnly = false): string {
   return `${hour}:${minute} • ${day}/${month}`;
 }
 
+const actionColors = {
+  neutral: 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700',
+  blue: 'bg-sky-100 text-sky-700 hover:bg-sky-200 dark:bg-sky-950 dark:text-sky-300 dark:hover:bg-sky-900',
+  amber: 'bg-amber-100 text-amber-800 hover:bg-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900',
+  green: 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200 dark:bg-emerald-950 dark:text-emerald-300 dark:hover:bg-emerald-900',
+};
+
+function ChatAction({ label, pressed, tone = pressed ? 'blue' : 'neutral', onClick, children }: {
+  label: string;
+  pressed?: boolean;
+  tone?: keyof typeof actionColors;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button type="button" aria-label={label} aria-pressed={pressed} data-tip={label} onClick={onClick}
+      className={`inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer focus-visible:ring-2 focus-visible:ring-blue-400 [&>svg]:size-4 ${actionColors[tone]}`}>
+      {children}
+    </button>
+  );
+}
+
 export const ZaloTab: React.FC<ZaloTabProps> = ({
   initialThreadId,
+  onThreadHandled,
   focusMessage,
   onFocusHandled,
   draftRequest,
@@ -443,9 +463,10 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const [hasOlder, setHasOlder] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
 
-  const [composerText, setComposerText] = useState('');
-  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
-  const attachmentSeqRef = useRef(0);
+  const {
+    composerText, setComposerText, attachments, setAttachments, replyTo, setReplyTo,
+    mentionPicks, setMentionPicks, getDraft, clearSentDraft,
+  } = useZaloDraft(bridgeState.uid, selectedThreadId);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [lightboxId, setLightboxId] = useState<number | null>(null);
@@ -502,12 +523,10 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const [showLabelManager, setShowLabelManager] = useState(false);
   // Right-click menu of a message, the message being replied to / forwarded, and where our last message stands.
   const [msgMenu, setMsgMenu] = useState<{ x: number; y: number; m: ZaloMessage } | null>(null);
-  const [replyTo, setReplyTo] = useState<ZaloMessage | null>(null);
   const [forwardFor, setForwardFor] = useState<ZaloMessage | null>(null);
   const [forwarding, setForwarding] = useState(false);
   const [receipt, setReceipt] = useState<ZaloReceiptSummary | null>(null);
   // @mentions: the people picked so far, the open group's members, the "@query" being typed.
-  const [mentionPicks, setMentionPicks] = useState<MentionPick[]>([]);
   const [groupMembers, setGroupMembers] = useState<{ groupId: string; list: ZaloGroupMember[] } | null>(null);
   const [membersLoading, setMembersLoading] = useState(false);
   const [mentionQuery, setMentionQuery] = useState<{ start: number; query: string } | null>(null);
@@ -745,8 +764,36 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   useEffect(() => {
     if (initialThreadId) {
       setSelectedThreadId(initialThreadId);
+      onThreadHandled?.();
     }
-  }, [initialThreadId]);
+  }, [initialThreadId, onThreadHandled]);
+
+  const resumeFocus = useRef('');
+  useLayoutEffect(() => {
+    const box = composerRef.current;
+    if (!box || !resumeFocus.current || resumeFocus.current !== selectedConv?.thread_id) return;
+    resumeFocus.current = '';
+    box.focus({ preventScroll: true });
+    box.setSelectionRange(box.value.length, box.value.length);
+  }, [selectedConv?.thread_id]);
+
+  const restoredUid = useRef('');
+  useEffect(() => {
+    const uid = bridgeState.uid;
+    if (soloThreadId || !uid) return;
+    if (restoredUid.current !== uid) {
+      restoredUid.current = uid;
+      if (!selectedThreadId && !initialThreadId && !focusMessage && !draftRequest) {
+        const previous = resumeChat(uid);
+        if (previous) {
+          resumeFocus.current = previous;
+          setSelectedThreadId(previous);
+          return;
+        }
+      }
+    }
+    rememberChat(uid, selectedThreadId);
+  }, [bridgeState.uid, selectedThreadId, initialThreadId, focusMessage, draftRequest, soloThreadId]);
 
   // Open a chat at one message: select the chat, load older pages until the message is there, then scroll to it.
   const focusRef = useRef<{ threadId: string; messageId: number; createdAt: string; pages: number; accountUid?: string } | null>(null);
@@ -796,12 +843,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   }, [soloThreadId, selectedThreadId]);
 
   useEffect(() => {
-    if (draftRequest) {
-      setComposerText(draftRequest.text);
+    if (draftRequest && bridgeState.uid && (draftRequest.threadId || selectedThreadId)) {
+      setComposerText(draftRequest.text, draftRequest.threadId || selectedThreadId);
       if (draftRequest.threadId) setSelectedThreadId(draftRequest.threadId);
       onDraftHandled?.(draftRequest.id);
     }
-  }, [draftRequest, onDraftHandled]);
+  }, [draftRequest, onDraftHandled, bridgeState.uid, selectedThreadId]);
 
   useEffect(() => {
     if (selectedThreadId) {
@@ -974,6 +1021,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const handleLogout = async () => {
     if (!electronAPI?.zaloLogout) return;
     await electronAPI.zaloLogout();
+    discardAccountDrafts(bridgeState.uid);
     setSelectedThreadId('');
     setMessages([]);
     setConversations([]);
@@ -1065,35 +1113,20 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       return [
         ...prev,
         ...ok.slice(0, Math.max(0, room)).map((file) => ({
-          id: ++attachmentSeqRef.current,
+          id: ++attachmentSequence,
           file,
-          previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined,
+          previewUrl: isImageFile(file) ? URL.createObjectURL(file) : undefined,
         })),
       ];
     });
   };
 
   const removeAttachment = (id: number) => {
-    setAttachments((prev) => {
-      const gone = prev.find((a) => a.id === id);
-      if (gone?.previewUrl) URL.revokeObjectURL(gone.previewUrl);
-      return prev.filter((a) => a.id !== id);
-    });
+    setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
-  const clearAttachments = () => {
-    setAttachments((prev) => {
-      prev.forEach((a) => a.previewUrl && URL.revokeObjectURL(a.previewUrl));
-      return [];
-    });
-  };
-
-  // Attachments belong to the chat they were picked in.
   useEffect(() => {
-    clearAttachments();
     setLightboxId(null);
-    setReplyTo(null);
-    setMentionPicks([]);
     setMentionQuery(null);
     setReceipt(null);
     setMsgMenu(null);
@@ -1129,7 +1162,6 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           displayName: selectedConv.display_name,
           phone: selectedConv.phone,
         });
-        clearAttachments();
       } else {
         await electronAPI.zaloSendMessage({
           threadId: selectedConv.thread_id,
@@ -1141,12 +1173,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           mentions: selectedConv.thread_type === 'group' ? pruneMentions(text, mentionPicks) : [],
         });
       }
-      setComposerText('');
-      setReplyTo(null);
-      setMentionPicks([]);
-      setMentionQuery(null);
-      stickToBottomRef.current = true;
-      await loadMessages(selectedConv.thread_id, selectedConv, true);
+      clearSentDraft();
+      if (selectedThreadIdRef.current === selectedConv.thread_id) {
+        setMentionQuery(null);
+        stickToBottomRef.current = true;
+        await loadMessages(selectedConv.thread_id, selectedConv, true);
+      }
     } catch (e: any) {
       addToast(e?.message || 'Gửi tin nhắn thất bại', 'error');
     } finally {
@@ -1727,9 +1759,48 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   };
 
   /** Right-click "Đọc vào sổ đổ dầu": this message (a photo: its whole run) into the fuel log, in any chat. */
+  // Refresh the original run even when the user scanned photos far back in history.
+  // Only patch fuel status, so polling never marks messages as read or resets the scroll.
+  const refreshFuelStatus = useCallback(async (message: ZaloMessage) => {
+    const uid = bridgeState.uid;
+    if (!uid) return;
+    const rows = await getZaloMessages(message.thread_id, MESSAGE_PAGE, undefined, { id: message.id, accountUid: uid });
+    if (selectedThreadIdRef.current !== message.thread_id) return;
+    const statuses = new Map(rows.map((row) => [row.id, row.fuel_status]));
+    setMessages((prev) => prev.map((row) => statuses.has(row.id) && statuses.get(row.id) !== row.fuel_status
+      ? { ...row, fuel_status: statuses.get(row.id) } : row));
+  }, [bridgeState.uid]);
+
+  useEffect(() => {
+    let cursor = 0;
+    const timer = window.setInterval(() => {
+      const pending = messagesRef.current.filter((m) => m.fuel_status === 'reading');
+      if (pending.length) {
+        const message = pending[cursor++ % pending.length];
+        void refreshFuelStatus(message).catch(() => {});
+      }
+    }, 12000);
+    return () => window.clearInterval(timer);
+  }, [refreshFuelStatus]);
+
+  const openFuelEntry = async (messageId: number) => {
+    try {
+      const entryId = await getFuelEntryIdForMessage(messageId);
+      if (onNavigateTab) onNavigateTab('fuel', String(entryId));
+      else if (electronAPI?.zaloOpenFuelEntry) await electronAPI.zaloOpenFuelEntry(entryId);
+      else addToast('Không mở được cửa sổ chính', 'error');
+    } catch (error: any) {
+      addToast(error?.response?.data?.detail || 'Không mở được chi tiết phiếu đổ dầu', 'error');
+      if (error?.response?.status === 404) {
+        setMessages((rows) => rows.map((row) => row.id === messageId ? { ...row, fuel_status: null } : row));
+      }
+    }
+  };
+
   const handleReadFuel = async (m: ZaloMessage) => {
     try {
       const r = await readFuelMessageApi(m.id);
+      if (r.status !== 'nothing') void refreshFuelStatus(m).catch(() => {});
       if (r.status === 'exists') addToast('Tin này đã có trong sổ đổ dầu (tab Đổ dầu)', 'info');
       else if (r.status === 'nothing') addToast('Không thấy số lít, số phiếu, số xe hay ODO trong tin này', 'info');
       else if (r.status === 'added') {
@@ -1752,11 +1823,6 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     } catch (e: any) {
       addToast(e?.response?.data?.detail || 'Không quét được tệp này', 'error');
     }
-  };
-
-  /** Scans the photos one after another (the backend reads one file at a time anyway). */
-  const scanPhotos = async (list: ZaloMessage[]) => {
-    for (const m of list) await handleScanMessage(m);
   };
 
   const reviewCollection = () => {
@@ -1955,8 +2021,6 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     const n = group.length;
     const cols = n === 2 || n === 4 ? 2 : 3;
     const tile = n === 2 ? 160 : n === 4 ? 140 : 116;
-    // Photos set aside for a manual scan share one button instead of one line each.
-    const waiting = group.filter((m) => m.booking_scan?.status === 'manual');
     return (
       <div key={`g${first.id}`} className={`group flex ${isOut ? 'justify-end' : 'justify-start'}`}>
         {renderSenderAvatar(first, named)}
@@ -1972,7 +2036,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 id={`zmsg-${m.id}`}
                 onContextMenu={(e) => openMessageMenu(e, m)}
                 title={m.recalled_at ? zc.recalledHint : undefined}
-                className={`group/tile relative bg-slate-200 dark:bg-slate-800 ${m.recalled_at ? 'opacity-40' : ''}`}
+                className={`relative bg-slate-200 dark:bg-slate-800 ${m.recalled_at ? 'opacity-40' : ''}`}
                 style={{ height: tile }}
               >
                 <button
@@ -1991,32 +2055,11 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     className="w-full h-full object-cover"
                   />
                 </button>
-                {(!m.booking_scan || m.booking_scan.status === 'manual') && isBookingCandidate(m) && (
-                  <button
-                    type="button"
-                    onClick={() => handleScanMessage(m)}
-                    className="absolute top-1 right-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-black/60 text-white opacity-0 group-hover/tile:opacity-100 transition-opacity cursor-pointer"
-                    title="Quét booking từ ảnh này"
-                  >
-                    <ScanLine className="w-3 h-3" /> Quét
-                  </button>
-                )}
+                <MessageScanStatus message={m} onOpenFuel={openFuelEntry} overlay />
               </div>
             ))}
           </div>
           <ReactionBar reactions={mergeReactions(group)} isOut={isOut} />
-          {waiting.length > 0 && (
-            <div className={`flex ${isOut ? 'justify-end' : 'justify-start'} mt-0.5`}>
-              <button
-                type="button"
-                onClick={() => void scanPhotos(waiting)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-blue-600 hover:bg-blue-700 text-white cursor-pointer"
-                title="Quét booking từng ảnh trong nhóm (hoặc rê chuột lên một ảnh để quét riêng ảnh đó)"
-              >
-                <ScanLine className="w-3 h-3" /> Quét booking{waiting.length > 1 ? ` (${waiting.length} ảnh)` : ''}
-              </button>
-            </div>
-          )}
           {group.map((m) =>
             m.booking_scan && m.booking_scan.status !== 'manual' ? (
               <React.Fragment key={m.id}>{renderBookingScan(m, isOut)}</React.Fragment>
@@ -2034,24 +2077,11 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     );
   };
 
-  /** The line under a message with a file: where its booking stands, or a button to read it. */
   const renderBookingScan = (m: ZaloMessage, isOut: boolean) => {
     const scan = m.booking_scan;
     const align = isOut ? 'justify-end' : 'justify-start';
     const chip = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium';
-    if (!scan) {
-      if (!isBookingCandidate(m)) return null;
-      return (
-        <div className={`flex ${align} mt-0.5 opacity-0 group-hover:opacity-100 transition-opacity`}>
-          <button
-            onClick={() => handleScanMessage(m)}
-            className={`${chip} text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer`}
-          >
-            <ScanLine className="w-3 h-3" /> Quét booking
-          </button>
-        </div>
-      );
-    }
+    if (!scan || scan.status === 'manual' || scan.status === 'saved') return null;
     const no = scan.booking_no ? ` · ${scan.booking_no}` : '';
     // Read the file again even after it was set aside (dismissed, duplicate, not a booking)
     const rescan = (
@@ -2071,13 +2101,6 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           <span className={`${chip} bg-slate-100 dark:bg-slate-800 text-slate-500`}>
             <RefreshCw className="w-3 h-3 animate-spin" /> Đang quét booking…
           </span>
-        );
-        break;
-      case 'manual':
-        body = (
-          <button onClick={() => handleScanMessage(m)} className={`${chip} bg-blue-600 hover:bg-blue-700 text-white cursor-pointer`}>
-            <ScanLine className="w-3 h-3" /> Quét booking
-          </button>
         );
         break;
       case 'pending_review':
@@ -2101,13 +2124,6 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             >
               Bỏ qua
             </button>
-          </span>
-        );
-        break;
-      case 'saved':
-        body = (
-          <span className={`${chip} bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300`}>
-            <CheckCircle2 className="w-3 h-3" /> Đã lưu{no}
           </span>
         );
         break;
@@ -2566,6 +2582,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             ) : (
               conversations.map((conv) => {
                 const isSelected = conv.thread_id === selectedThreadId;
+                const draft = isSelected ? undefined : getDraft(conv.thread_id);
+                const images = draft?.attachments.filter((a) => a.previewUrl);
+                const otherFiles = (draft?.attachments.length ?? 0) - (images?.length ?? 0);
                 const title = conv.driver_name || conv.display_name || conv.thread_id;
                 // Unread rows read like Zalo's: bold name + preview, blue time, count pill, tinted row.
                 const isUnread = conv.unread_count > 0;
@@ -2662,8 +2681,25 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                           isUnread ? 'font-semibold text-slate-800 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'
                         }`}
                       >
-                        {conv.last_direction === 'out' ? 'Bạn: ' : ''}
-                        {previewText(conv.last_message_preview) || 'Chưa có tin nhắn'}
+                        {draft ? (
+                          <>
+                            <span className="font-semibold text-amber-600 dark:text-amber-400">Nháp · </span>
+                            {images?.length ? (
+                              <>
+                                <img src={images[0].previewUrl} alt="" className="inline-block w-5 h-5 rounded object-cover mr-1" />
+                                {images.length} ảnh
+                              </>
+                            ) : null}
+                            {otherFiles > 0 && `${images?.length ? ', ' : ''}${otherFiles} tệp`}
+                            {draft.attachments.length && draft.text.trim() ? ' · ' : ''}
+                            {draft.text.trim() || (!draft.attachments.length && 'Đang trả lời')}
+                          </>
+                        ) : (
+                          <>
+                            {conv.last_direction === 'out' ? 'Bạn: ' : ''}
+                            {previewText(conv.last_message_preview) || 'Chưa có tin nhắn'}
+                          </>
+                        )}
                       </p>
                     </div>
                   </button>
@@ -2710,11 +2746,11 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           ) : (
             <>
               {/* Chat Header */}
-              <div className="px-4 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="px-3 py-1.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 min-w-0">
                     <h3
-                      className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate"
+                      className="text-sm leading-5 font-semibold text-slate-800 dark:text-slate-100 truncate"
                       title={selectedConv.driver_name || selectedConv.display_name}
                     >
                       {selectedConv.thread_type === 'group' ? (
@@ -2723,7 +2759,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         <button
                           type="button"
                           onClick={() => openProfile(selectedConv.thread_id, selectedConv.display_name, selectedConv.avatar)}
-                          className="max-w-full truncate cursor-pointer hover:text-blue-600 hover:underline"
+                          className="block max-w-full truncate cursor-pointer hover:text-blue-600 hover:underline"
                           title="Xem hồ sơ Zalo"
                         >
                           {selectedConv.driver_name || selectedConv.display_name}
@@ -2731,7 +2767,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                       )}
                     </h3>
                     {selectedConv.vehicle_plate && (
-                      <span className="shrink-0 px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-[11px] font-semibold">
+                      <span className="max-w-[50%] truncate shrink-0 px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-[11px] font-semibold">
                         {selectedConv.vehicle_plate}
                       </span>
                     )}
@@ -2744,126 +2780,58 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                {selectedConv.thread_type === 'group' && (
-                  <button
-                    onClick={() => {
+                <div role="group" aria-label="Thao tác hội thoại" className="flex items-center gap-1 shrink-0">
+                  {selectedConv.thread_type === 'group' && (
+                    <ChatAction label={t.zaloGroup.manage} pressed={groupPanelOpen} onClick={() => {
                       setGroupPanelOpen((v) => !v);
                       setMediaPanelOpen(false);
-                    }}
-                    data-tip={t.zaloGroup.manage}
-                    aria-label={t.zaloGroup.manage}
-                    aria-pressed={groupPanelOpen}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                      groupPanelOpen
-                        ? 'bg-blue-600 text-white hover:bg-blue-700'
-                        : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
-                    }`}
-                  >
-                    <Users className="w-3.5 h-3.5" />
-                    <span className="hidden xl:inline">{t.zaloGroup.manage}</span>
-                  </button>
-                )}
-                <button
-                  onClick={() => {
+                    }}>
+                      <Users />
+                    </ChatAction>
+                  )}
+                  <ChatAction label="Ảnh, file, link của cuộc trò chuyện này" pressed={mediaPanelOpen} onClick={() => {
                     setMediaPanelOpen((v) => !v);
                     setGroupPanelOpen(false);
-                  }}
-                  data-tip="Ảnh, file, link của cuộc trò chuyện này"
-                  aria-label="Ảnh, file, link của cuộc trò chuyện này"
-                  aria-pressed={mediaPanelOpen}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                    mediaPanelOpen
-                      ? 'bg-blue-600 text-white hover:bg-blue-700'
-                      : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
-                  }`}
-                >
-                  <Images className="w-3.5 h-3.5" />
-                  <span className="hidden xl:inline">Ảnh, file, link</span>
-                </button>
-                {selectedConv.thread_type === 'user' &&
-                  (selectedConv.driver_id !== null ? (
-                    <span className="inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-lg text-xs font-semibold whitespace-nowrap bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                      <Truck className="w-3.5 h-3.5" />
-                      {selectedConv.driver_name}
-                      <button
-                        onClick={() => handleUnlinkDriver(selectedConv)}
-                        className="ml-0.5 p-0.5 rounded hover:bg-emerald-100 dark:hover:bg-emerald-900 cursor-pointer"
-                        data-tip="Bỏ gắn tài xế"
-                        aria-label="Bỏ gắn tài xế"
-                      >
-                        <Unlink className="w-3.5 h-3.5" />
-                      </button>
-                    </span>
+                  }}>
+                    <Images />
+                  </ChatAction>
+                  {selectedConv.thread_type === 'user' && (selectedConv.driver_id !== null ? (
+                    <ChatAction label="Bỏ gắn tài xế" tone="green" onClick={() => handleUnlinkDriver(selectedConv)}>
+                      <Unlink />
+                    </ChatAction>
                   ) : (
-                    <button
-                      onClick={() => openLinkModal(selectedConv)}
-                      data-tip="Gắn hội thoại với tài xế"
-                      aria-label="Gắn hội thoại với tài xế"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
-                    >
-                      <Link2 className="w-3.5 h-3.5" />
-                      <span className="hidden xl:inline">Gắn tài xế</span>
-                    </button>
+                    <ChatAction label="Gắn hội thoại với tài xế" onClick={() => openLinkModal(selectedConv)}>
+                      <Link2 />
+                    </ChatAction>
                   ))}
-                <button
-                  onClick={() => handleToggleWatch(selectedConv)}
-                  data-tip={
-                    selectedConv.watch_booking
-                      ? 'Đang theo dõi: tệp PDF / ảnh booking gửi vào đây được tự quét. Bấm để tắt.'
-                      : 'Theo dõi booking: tự quét tệp PDF / ảnh booking gửi vào hội thoại này'
-                  }
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                    selectedConv.watch_booking
-                      ? 'bg-sky-100 text-sky-700 hover:bg-sky-200 dark:bg-sky-950/60 dark:text-sky-300'
-                      : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  <ClipboardList className="w-3.5 h-3.5" />
-                  <span className="hidden xl:inline">{selectedConv.watch_booking ? 'Đang theo dõi' : 'Theo dõi'}</span>
-                </button>
-                <button
-                  onClick={() => handleToggleFuelWatch(selectedConv)}
-                  data-tip={
-                    selectedConv.watch_fuel
-                      ? 'Đang theo dõi đổ dầu: tin báo số lít, số phiếu, số xe, ODO trong hội thoại này vào tab Đổ dầu. Bấm để tắt.'
-                      : 'Theo dõi đổ dầu: tin báo số lít, số phiếu, số xe, ODO trong hội thoại này tự vào tab Đổ dầu'
-                  }
-                  aria-label={selectedConv.watch_fuel ? 'Tắt theo dõi đổ dầu' : 'Theo dõi đổ dầu'}
-                  aria-pressed={!!selectedConv.watch_fuel}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                    selectedConv.watch_fuel
-                      ? 'bg-amber-100 text-amber-700 hover:bg-amber-200 dark:bg-amber-950/60 dark:text-amber-300'
-                      : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  <Fuel className="w-3.5 h-3.5" />
-                  <span className="hidden xl:inline">{selectedConv.watch_fuel ? 'Đang theo dõi dầu' : 'Đổ dầu'}</span>
-                </button>
-                <button
-                  onClick={() => handleToggleHidden(selectedConv)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                  data-tip={selectedConv.hidden ? 'Đưa hội thoại trở lại danh sách' : 'Ẩn hội thoại không liên quan công việc (không tính vào số chưa đọc)'}
-                  aria-label={selectedConv.hidden ? 'Đưa hội thoại trở lại danh sách' : 'Ẩn hội thoại không liên quan công việc (không tính vào số chưa đọc)'}
-                >
-                  {selectedConv.hidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                  <span className="hidden xl:inline">{selectedConv.hidden ? 'Hiện lại' : 'Ẩn'}</span>
-                </button>
-                <button
-                  onClick={() => handleToggleAttention(selectedConv)}
-                  data-tip={selectedConv.needs_attention ? 'Đánh dấu đã xử lý' : 'Đánh dấu chờ xử lý'}
-                  aria-label={selectedConv.needs_attention ? 'Đánh dấu đã xử lý' : 'Đánh dấu chờ xử lý'}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                    selectedConv.needs_attention
-                      ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300'
-                      : 'bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300'
-                  }`}
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span className="hidden xl:inline">
-                    {selectedConv.needs_attention ? 'Đánh dấu đã xử lý' : 'Đánh dấu chờ xử lý'}
-                  </span>
-                </button>
+                  <ChatAction
+                    label={selectedConv.watch_booking ? 'Tắt theo dõi booking' : 'Theo dõi booking'}
+                    pressed={!!selectedConv.watch_booking}
+                    onClick={() => handleToggleWatch(selectedConv)}
+                  >
+                    <ClipboardList />
+                  </ChatAction>
+                  <ChatAction
+                    label={selectedConv.watch_fuel ? 'Tắt theo dõi đổ dầu' : 'Theo dõi đổ dầu'}
+                    pressed={!!selectedConv.watch_fuel}
+                    tone={selectedConv.watch_fuel ? 'amber' : 'neutral'}
+                    onClick={() => handleToggleFuelWatch(selectedConv)}
+                  >
+                    <Fuel />
+                  </ChatAction>
+                  <ChatAction
+                    label={selectedConv.hidden ? 'Đưa hội thoại trở lại danh sách' : 'Ẩn hội thoại'}
+                    onClick={() => handleToggleHidden(selectedConv)}
+                  >
+                    {selectedConv.hidden ? <Eye /> : <EyeOff />}
+                  </ChatAction>
+                  <ChatAction
+                    label={selectedConv.needs_attention ? 'Đánh dấu đã xử lý' : 'Đánh dấu chờ xử lý'}
+                    tone={selectedConv.needs_attention ? 'green' : 'amber'}
+                    onClick={() => handleToggleAttention(selectedConv)}
+                  >
+                    {selectedConv.needs_attention ? <CheckCircle2 /> : <Clock />}
+                  </ChatAction>
                 </div>
               </div>
 
@@ -2984,6 +2952,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                             />
                             {!recalled && <ReactionBar reactions={m.reactions} isOut={isOut} />}
                             {renderBookingScan(m, isOut)}
+                            <MessageScanStatus message={m} onOpenFuel={openFuelEntry} />
                             <span className="text-[10px] text-slate-400 mt-0.5">{formatZaloDateTime(m.created_at)}</span>
                             {recalled && <RecalledTag isOut={false} />}
                             {receiptLine}
@@ -3105,6 +3074,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         </div>
                         {!recalled && <ReactionBar reactions={m.reactions} isOut={isOut} />}
                         {renderBookingScan(m, isOut)}
+                        <MessageScanStatus message={m} onOpenFuel={openFuelEntry} />
                         {receiptLine}
                         </div>
                       </div>
@@ -3371,7 +3341,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     rows={3}
                     value={composerText}
                     onPaste={(e) => {
-                      const files = Array.from(e.clipboardData?.files || []);
+                      const files = e.clipboardData.files.length ? Array.from(e.clipboardData.files) : extractClipboardFiles(e.clipboardData);
                       if (files.length === 0) return;
                       // Keep the paste here: stop the app-wide handler from sending images to the Booking tab.
                       e.preventDefault();
@@ -3518,50 +3488,14 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
               )}
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-            {todayTasks.length === 0 ? (
-              <p className="text-[11px] text-slate-400 text-center py-4">Không có booking cần xử lý hôm nay.</p>
-            ) : (
-              todayTasks.map((task) => (
-                <div
-                  key={task.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setTaskDetail(task)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setTaskDetail(task);
-                    }
-                  }}
-                  title="Bấm để xem toàn bộ thông tin booking"
-                  className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-1 cursor-pointer hover:border-blue-400 hover:bg-blue-50/50 dark:hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                      {task['Booking No']}
-                    </span>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        insertTaskIntoComposer(task);
-                      }}
-                      disabled={!selectedConv}
-                      className="text-[10px] font-semibold text-blue-600 hover:underline disabled:opacity-40 cursor-pointer"
-                    >
-                      + Chèn vào tin
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    {task.Carrier} • {task["Q'ty"]}x{task['Equipment Type']}
-                  </p>
-                  <p className="text-[11px] text-amber-600 dark:text-amber-400 truncate">
-                    Cut-off: {task['Hạn cut-off'] || '-'}
-                  </p>
-                </div>
-              ))
-            )}
-          </div>
+          <QuickBookingList
+            today={todayTasks}
+            onDetail={setTaskDetail}
+            onInsert={selectedConv && !selectedConv.left_at ? (task) => {
+              insertTaskIntoComposer(task);
+              composerRef.current?.focus();
+            } : undefined}
+          />
           <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 text-[11px] text-slate-500 dark:text-slate-400">
             Gửi nhóm tự động giãn cách <b>1.5–3s/người</b> để bảo vệ tài khoản Zalo.
           </div>
@@ -3585,7 +3519,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">Quét các tệp đã gửi trước đó?</h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               "{historyPrompt.conv.display_name}" đã có tệp PDF / ảnh gửi từ trước khi theo dõi. Booking đọc được sẽ vào hàng chờ duyệt, không tự lưu.
-              {bookingSettings.image_mode === 'manual' && ' Ảnh chỉ được liệt kê chờ bấm "Quét booking" (chế độ ảnh: bấm tay).'}
+              {bookingSettings.image_mode === 'manual' && ' Nhấp chuột phải vào ảnh rồi chọn "Quét booking" để đọc thủ công.'}
               {' '}Link tệp Zalo cũ có thể đã hết hạn.
             </p>
             <div className="space-y-1.5">

@@ -115,6 +115,18 @@ def set_status(entry_id: int, body: StatusIn):
     return _run(fuel.set_status, entry_id, body.status)
 
 
+@router.get("/messages/{message_id}/entry")
+def get_message_entry(message_id: int):
+    """Open an existing fill without scheduling OCR or creating a new entry."""
+    with fuel._conn() as conn:
+        entry_id = fuel.entry_for_message(conn, message_id)
+        if not entry_id or not conn.execute(
+            "SELECT 1 FROM fuel_entries WHERE id=? AND status!='dismissed'", (entry_id,)
+        ).fetchone():
+            raise HTTPException(status_code=404, detail="Phiếu không còn trong sổ đổ dầu")
+        return {"entry_id": entry_id}
+
+
 @router.post("/messages/{message_id}/read")
 def read_message(message_id: int):
     """Right-click "read into the fuel log" on a Zalo message."""
