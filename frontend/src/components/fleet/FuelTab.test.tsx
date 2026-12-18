@@ -686,3 +686,15 @@ it('appends history in batches while keeping whole-period truck statistics', asy
   expect(within(list).getByText('H-1')).toBeInTheDocument();
   expect(stats.getByTitle('16/12: 430 lít')).toBeInTheDocument();
 });
+
+it('applies dashboard truck and queue targets without treating them as ticket IDs', async () => {
+  const truck = '51C-123.45';
+  const { rerender } = render(<FuelTab focus={{ days: 7, view: 'stats', truck }} />);
+  await waitFor(() => expect(screen.getByRole('tab', { name: 'Thống kê' })).toHaveAttribute('aria-selected', 'true'));
+  expect(screen.getByRole('button', { name: '7 ngày' })).toHaveAttribute('aria-pressed', 'true');
+  expect(api.getFuelStatsApi).toHaveBeenLastCalledWith(expect.objectContaining({ truck }));
+  rerender(<FuelTab focus={{ days: 30, view: 'review' }} />);
+  await waitFor(() => expect(api.getFuelEntriesApi).toHaveBeenLastCalledWith(expect.objectContaining({ view: 'review' })));
+  expect(screen.getByRole('button', { name: '1 tháng' })).toHaveAttribute('aria-pressed', 'true');
+  expect(api.getFuelEntriesApi.mock.lastCall?.[0].truck).toBeUndefined();
+});

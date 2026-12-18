@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Globe, Layers, Radio, RefreshCw, Sparkles } from 'lucide-react';
-import { DashboardSummary } from '../../types';
+import type { DashboardSummary, FuelDashboardFocus } from '../../types';
 import { TabId } from '../common/Tabs';
 import { getDashboardSummaryApi } from '../../services/api';
 import { useApp } from '../../context/AppContext';
@@ -9,9 +9,11 @@ import { AlertsSection } from './AlertsSection';
 import { BreakdownCharts } from './BreakdownCharts';
 import { ResourceMonitor } from './ResourceMonitor';
 import { MessagingCard } from './MessagingCard';
+import { FuelOverview } from './FuelOverview';
 import { StorageCard } from './StorageCard';
 
 interface DashboardTabProps {
+  onOpenFuel?: (target: FuelDashboardFocus) => void;
   onNavigateTab: (tabId: TabId, searchKeyword?: string) => void;
 }
 
@@ -37,7 +39,7 @@ const EMPTY_KPIS = {
 const EMPTY_ALERTS = { critical_cutoffs: [], uncleared_containers: [], upcoming_vessels: [] };
 const EMPTY_DISTRIBUTIONS = { carriers: [], sites: [], equipment_types: [], container_events: [] };
 
-export const DashboardTab: React.FC<DashboardTabProps> = ({ onNavigateTab }) => {
+export const DashboardTab: React.FC<DashboardTabProps> = ({ onNavigateTab, onOpenFuel }) => {
   const { activeCollection, t, autoSyncEnabled, addToast } = useApp();
 
   const [scopeMode, setScopeModeState] = useState<ScopeMode>(lastScopeMode);
@@ -147,6 +149,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({ onNavigateTab }) => 
             : <div className="h-full min-h-[200px] rounded-xl bg-slate-200 dark:bg-slate-800 animate-pulse" />}
         </div>
       </div>
+
+      {summary?.fuel !== undefined && (
+        <FuelOverview fuel={summary.fuel} open={onOpenFuel ?? (() => onNavigateTab('fuel'))} />
+      )}
 
       {/* Distributions */}
       <div>

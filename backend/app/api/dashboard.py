@@ -2,7 +2,7 @@ import logging
 from datetime import datetime
 from typing import Optional
 from fastapi import APIRouter, Query, HTTPException
-from backend.app.core import fleet, gmail, zalo
+from backend.app.core import fleet, fuel, gmail, zalo
 from backend.app.core.database import get_dashboard_summary
 from backend.app.core.timezone import VN_TZ
 from backend.app.schemas.models import DashboardSummaryResponse
@@ -55,5 +55,10 @@ def get_summary(collection_id: Optional[int] = Query(None)):
     except Exception as e:
         logger.error(f"Error getting fleet dashboard summary: {e}", exc_info=True)
         summary["fleet"] = None
+    try:
+        summary["fuel"] = fuel.dashboard_summary(datetime.now(VN_TZ).date())
+    except Exception:
+        logger.exception("Error getting fuel dashboard summary")
+        summary["fuel"] = None
     summary["messaging"] = _messaging_summary()
     return summary

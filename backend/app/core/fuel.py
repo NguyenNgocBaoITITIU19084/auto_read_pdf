@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import sqlite3
+from datetime import date, timedelta
 from statistics import median
 from typing import Any, Optional
 
@@ -1196,6 +1197,17 @@ def _filter_entries(rows: list[dict], truck: str, sender: str, q: str, manual: s
     return matches
 
 
+ENTRY_VIEWS = {
+    "all": lambda r: r["status"] != "dismissed",
+    "waiting": lambda r: r["status"] == "new" and (r["stage"] == "waiting" or r.get("reconciliation", {}).get("state") == "waiting"),
+    "pending": lambda r: r["status"] == "new" and r["stage"] == "filled" and not r["needs_review"]
+                         and r.get("reconciliation", {}).get("state", "matched") == "matched",
+    "review": lambda r: r["needs_review"],
+    "confirmed": lambda r: r["status"] == "confirmed" and _counts_as_fill(r),
+    "dismissed": lambda r: r["status"] == "dismissed",
+}
+
+
 def list_entries(date_from: str = "", date_to: str = "", view: str = "all",
                  truck: str = "", sender: str = "", q: str = "", manual: str = "", role: str = "",
                  include_confirmed: bool = False) -> dict:
@@ -1208,16 +1220,7 @@ def list_entries(date_from: str = "", date_to: str = "", view: str = "all",
         "senders": sorted({name for r in period if r["status"] != "dismissed" for name in r["sender_names"]}, key=fold),
     }
     rows = _filter_entries(period, truck, sender, q, manual, role)
-    tests = {
-        "all": lambda r: r["status"] != "dismissed",
-        "waiting": lambda r: r["status"] == "new" and (r["stage"] == "waiting" or r.get("reconciliation", {}).get("state") == "waiting"),
-        "pending": lambda r: r["status"] == "new" and r["stage"] == "filled" and not r["needs_review"]
-                             and r.get("reconciliation", {}).get("state", "matched") == "matched",
-        "review": lambda r: r["needs_review"],
-        "confirmed": lambda r: r["status"] == "confirmed" and _counts_as_fill(r),
-        "dismissed": lambda r: r["status"] == "dismissed",
-    }
-    counts = {k: sum(1 for r in rows if f(r)) for k, f in tests.items()}
+    counts = {k: sum(1 for r in rows if f(r)) for k, f in ENTRY_VIEWS.items()}
     # Only closed fills go into official totals.
     done = [r for r in rows if _counts_as_fill(r)]
     totals = {"fills": len(done), "liters": round(sum(r["liters"] or 0 for r in done), 2),
@@ -1225,7 +1228,7 @@ def list_entries(date_from: str = "", date_to: str = "", view: str = "all",
     # The statistics detail needs approved fills even when the log shows a different status.
     # Reuse the same filtered snapshot instead of deriving every entry again on tab switches.
     extra = {"confirmed_items": done} if include_confirmed and view not in ("all", "confirmed") else {}
-    rows = [r for r in rows if tests.get(view, tests["all"])(r)]
+    rows = [r for r in rows if ENTRY_VIEWS.get(view, ENTRY_VIEWS["all"])(r)]
     rows.sort(key=lambda r: (r["fuel_at"], r["id"]), reverse=True)
     return {"items": rows, "counts": counts, "totals": totals, "filter_options": options, **extra}
 
@@ -1240,6 +1243,10 @@ def stats(date_from: str = "", date_to: str = "", truck: str = "", sender: str =
     all_rows = _derived()
     rows = _filter_entries([r for r in all_rows if _counts_as_fill(r) and _in_range(r, date_from, date_to)], truck, sender, q, manual, role)
 
+    return _summarize_fills(all_rows, rows)
+
+
+def _summarize_fills(all_rows: list[dict], rows: list[dict]) -> dict:
     def bucket() -> dict:
         return {"fills": 0, "liters": 0.0, "km": 0, "liters_measured": 0.0, "odo_min": None, "odo_max": None}
 
@@ -1252,8 +1259,7 @@ def stats(date_from: str = "", date_to: str = "", truck: str = "", sender: str =
             last = previous.get(r["truck"])
             km = r["odo"] - last if last is not None and r["odo"] > last else 0
             previous[r["truck"]] = max(last if last is not None else r["odo"], r["odo"])
-            if _in_range(r, date_from, date_to):
-                by_id[r["id"]] = km
+            by_id[r["id"]] = km
     for r in rows:
         truck = r["truck"] or "(không rõ xe)"
         for b in (months.setdefault((truck, r["fuel_at"][:7]), bucket()), totals.setdefault(truck, bucket())):
@@ -1284,3 +1290,32 @@ def stats(date_from: str = "", date_to: str = "", truck: str = "", sender: str =
     total = out("", all_b)
     total.pop("odo_min"), total.pop("odo_max")
     return {"by_month": by_month, "by_truck": by_truck, "total": total}
+
+
+def dashboard_summary(today: date) -> dict:
+    """One fleet-wide snapshot for both rolling windows, using the fuel log's approval and ODO rules."""
+    all_rows = _derived()
+    start = today - timedelta(days=29)
+    recent = [r for r in all_rows if _in_range(r, start.isoformat(), today.isoformat())]
+
+    def window(days: int) -> dict:
+        dates = [(today - timedelta(days=i)).isoformat() for i in reversed(range(days))]
+        period = [r for r in recent if r["fuel_at"][:10] >= dates[0]]
+        approved = [r for r in period if _counts_as_fill(r)]
+        stats = _summarize_fills(all_rows, approved)
+        daily = {d: {"date": d, "liters": 0.0, "fills": 0} for d in dates}
+        for row in approved:
+            day = daily[row["fuel_at"][:10]]
+            day["liters"] += row["liters"] or 0
+            day["fills"] += 1
+        for day in daily.values():
+            day["liters"] = round(day["liters"], 2)
+        trucks = sorted((r for r in stats["by_truck"] if r["truck"] != "(không rõ xe)"),
+                        key=lambda r: (-r["liters"], r["truck"]))
+        return {
+            "total": stats["total"], "daily": list(daily.values()), "top_trucks": trucks[:3],
+            "counts": {key: sum(1 for r in period if ENTRY_VIEWS[key](r))
+                       for key in ("waiting", "pending", "review")},
+        }
+
+    return {"week": window(7), "month": window(30)}

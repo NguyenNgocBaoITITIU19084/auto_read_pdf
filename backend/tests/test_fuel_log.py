@@ -191,3 +191,39 @@ def test_combined_filters_scope_entries_counts_and_stats(client):
     assert data["filter_options"]["senders"] == ["Bảo vệ"]
     assert [row["ticket_no"] for row in _entries(client, q="51D67890")["items"]] == ["700003"]
     assert client.get("/api/v1/fuel/stats", params=filters).json()["total"]["liters"] == 150
+
+
+def test_fuel_dashboard_matches_log_and_stats(client, monkeypatch):
+    from backend.app.api import dashboard
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            from datetime import datetime
+            return datetime(2027, 1, 1, 9, tzinfo=tz)
+
+    monkeypatch.setattr(dashboard, "datetime", Clock)
+    for at, liters, odo in [("2026-12-02", 100, 1000), ("2026-12-03", 80, 1200),
+                            ("2026-12-26", 120, 1600), ("2027-01-01", 60, 1800),
+                            ("2027-01-02", 99, 1900)]:
+        assert client.post("/api/v1/fuel/entries", json={
+            "plate": "51C12345", "fuel_at": at, "liters": liters, "odo": odo, "ticket_no": at,
+        }).is_success
+    for status in ("new", "dismissed"):
+        row = client.post("/api/v1/fuel/entries", json={
+            "plate": "51D67890", "fuel_at": "2027-01-01", "liters": 990, "odo": 200, "ticket_no": status,
+        }).json()
+        assert client.post(f"/api/v1/fuel/entries/{row['id']}/status", json={"status": status}).is_success
+    data = client.get("/api/v1/dashboard/summary").json()["fuel"]
+    for key, first, days, liters in [("week", "2026-12-26", 7, 180), ("month", "2026-12-03", 30, 260)]:
+        params = {"date_from": first, "date_to": "2027-01-01"}
+        period = data[key]
+        assert period["total"] == client.get("/api/v1/fuel/stats", params=params).json()["total"]
+        assert period["total"]["liters"] == liters
+        assert len(period["daily"]) == days and period["daily"][0]["date"] == first
+        assert sum(d["liters"] for d in period["daily"]) == liters
+        assert period["daily"][-1]["fills"] == 1
+        assert [r["truck"] for r in period["top_trucks"]] == ["51C-123.45"]
+        counts = _entries(client, **params)["counts"]
+        assert period["counts"] == {k: counts[k] for k in ("waiting", "pending", "review")}
+        assert period["counts"]["pending"] == 1

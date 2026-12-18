@@ -72,3 +72,26 @@ describe('DashboardTab', () => {
     expect(getDashboardSummaryApi).toHaveBeenCalledWith(undefined);
   });
 });
+
+it('opens the fleet fuel statistics and work queues for the displayed period', async () => {
+  __clearDashboardCacheForTests();
+  const open = vi.fn();
+  const truck = '51C-123.45';
+  const week = {
+    total: { liters: 360, fills: 2, km: 900, l_per_100km: 40 },
+    daily: [{ date: '2026-12-16', liters: 360, fills: 2 }],
+    top_trucks: [{ truck, liters: 240 }],
+    counts: { waiting: 1, pending: 5, review: 2 },
+  };
+  const month = { ...week, total: { ...week.total, liters: 780 }, counts: { ...week.counts, review: 8 } };
+  getDashboardSummaryApi.mockResolvedValueOnce({ ...summary(1), fuel: { week, month } });
+  render(<DashboardTab onNavigateTab={vi.fn()} onOpenFuel={open} />);
+  expect(await screen.findByText('Đổ dầu toàn đội xe')).toBeVisible();
+  expect(screen.getByText('360')).toBeVisible();
+  act(() => screen.getByRole('button', { name: /51C-123.45/ }).click());
+  expect(open).toHaveBeenLastCalledWith({ days: 7, view: 'stats', truck });
+  act(() => screen.getByRole('button', { name: '1 tháng' }).click());
+  expect(screen.getByText('780')).toBeVisible();
+  act(() => screen.getByRole('button', { name: /Cần kiểm tra 8/ }).click());
+  expect(open).toHaveBeenLastCalledWith({ days: 30, view: 'review' });
+});

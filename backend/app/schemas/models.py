@@ -253,6 +253,18 @@ class DashboardMessaging(BaseModel):
     zalo: Optional[DashboardZalo] = None
     gmail: Optional[DashboardGmail] = None
 
+class DashboardFuelPeriod(BaseModel):
+    total: dict
+    daily: List[dict]
+    top_trucks: List[dict]
+    counts: dict[str, int]
+
+
+class DashboardFuel(BaseModel):
+    week: DashboardFuelPeriod
+    month: DashboardFuelPeriod
+
+
 class DashboardSummaryResponse(BaseModel):
     updated_at: str
     scope: dict
@@ -261,6 +273,7 @@ class DashboardSummaryResponse(BaseModel):
     distributions: DashboardDistributions
     # company-wide, whatever the collection scope; None when it could not be read
     fleet: Optional[DashboardFleet] = None
+    fuel: Optional[DashboardFuel] = None
     # Zalo / Gmail, account-wide whatever the collection scope
     messaging: Optional[DashboardMessaging] = None
 

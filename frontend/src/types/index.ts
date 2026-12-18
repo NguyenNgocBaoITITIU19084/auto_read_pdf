@@ -350,6 +350,15 @@ export interface StorageUsage {
   items: StorageItem[];
 }
 
+export type FuelDashboardFocus = { days: 7 | 30; view: 'stats' | 'waiting' | 'pending' | 'review'; truck?: string };
+
+export interface DashboardFuelPeriod {
+  total: FuelStatRow;
+  daily: { date: string; liters: number; fills: number }[];
+  top_trucks: FuelStatRow[];
+  counts: Record<'waiting' | 'pending' | 'review', number>;
+}
+
 export interface DashboardSummary {
   updated_at: string;
   scope: {
@@ -361,6 +370,7 @@ export interface DashboardSummary {
   distributions: DashboardDistributions;
   /** Company-wide (not per collection); missing on older backends, null when it could not be read */
   fleet?: DashboardFleet | null;
+  fuel?: { week: DashboardFuelPeriod; month: DashboardFuelPeriod } | null;
   /** Zalo / Gmail, account-wide; missing on older backends */
   messaging?: DashboardMessaging | null;
 }

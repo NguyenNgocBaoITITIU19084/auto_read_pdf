@@ -12,6 +12,7 @@ import { useNotifications } from './context/NotificationsContext';
 import { getZaloConversations } from './services/zaloApi';
 import { getGmailUnreadCount } from './services/gmailApi';
 import { getOutlookUnreadCount } from './services/outlookApi';
+import type { FuelDashboardFocus } from './types';
 import type { ZaloFocusRequest } from './components/zalo/ZaloTab';
 
 const DashboardTab = lazy(() => import('./components/dashboard/DashboardTab').then((m) => ({ default: m.DashboardTab })));
@@ -28,7 +29,7 @@ const OutlookTab = lazy(() => import('./components/outlook/OutlookTab').then((m)
 const LogsTab = lazy(() => import('./components/logs/LogsTab').then((m) => ({ default: m.LogsTab })));
 
 export const App: React.FC = () => {
-  const [fuelFocus, setFuelFocus] = useState<{ id: number }>();
+  const [fuelFocus, setFuelFocus] = useState<{ id: number } | FuelDashboardFocus>();
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
@@ -189,7 +190,10 @@ export const App: React.FC = () => {
           }
         >
           {activeTab === 'dashboard' && (
-            <DashboardTab onNavigateTab={handleNavigateTab} />
+            <DashboardTab onNavigateTab={handleNavigateTab} onOpenFuel={target => {
+              setFuelFocus(target);
+              setActiveTab('fuel');
+            }} />
           )}
           {activeTab === 'booking' && (
             <BookingTab

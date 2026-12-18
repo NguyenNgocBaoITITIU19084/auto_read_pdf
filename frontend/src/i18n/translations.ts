@@ -125,6 +125,7 @@ export const translations = {
         status: "Trạng thái",
         action: "Chuyển tới"
       },
+      fuel: { title: "Đổ dầu toàn đội xe", top: "Xe đổ nhiều dầu nhất", open: "Xem thống kê", noTruck: "Chưa có xe xác định" },
       messaging: {
         title: "Tin nhắn cần xử lý",
         zaloOff: "Chưa đăng nhập Zalo",
@@ -2278,6 +2279,7 @@ export const translations = {
         status: "Status",
         action: "Jump to"
       },
+      fuel: { title: "Fleet fuel", top: "Top vehicles by volume", open: "View statistics", noTruck: "No identified vehicles" },
       messaging: {
         title: "Messages to handle",
         zaloOff: "Not signed in to Zalo",
