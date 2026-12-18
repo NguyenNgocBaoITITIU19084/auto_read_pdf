@@ -1,8 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, ChevronRight, Fuel, Gauge, Route, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { FuelEntry, FuelStatRow, FuelStats } from '../../types';
 import { num, stamp } from './FuelParts';
+import { getFuelEntriesApi, getFuelStatsApi } from '../../services/api';
+import { daysBefore, formatIsoDate, todayVnIso } from './fleetUtils';
 import { FuelReviewPanel } from './FuelReviewPanel';
 
 type Column = 'truck' | 'month' | 'fills' | 'liters' | 'km' | 'l_per_100km';
@@ -138,7 +140,7 @@ export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range 
         </tbody>
       </table>
     </div>
-    {selected && <TruckHistory row={selected} onClose={() => select(null)}
+    {selected && <TruckHistory row={selected} range={range} onClose={() => select(null)}
       entries={entries} onRefresh={onRefresh} onOpenInZalo={onOpenInZalo} />}
     <details className="border-t border-slate-200 shrink-0 px-3 py-2 text-xs leading-relaxed text-slate-600 dark:border-slate-700 dark:text-slate-300 xl:px-6">
       <summary className="cursor-pointer font-medium">{labels.method}</summary>
@@ -148,7 +150,7 @@ export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range 
 }
 
 
-function TruckHistory({ row, entries, onRefresh, onOpenInZalo, onClose }: Omit<Props, 'stats'> & {
+function TruckHistory({ row: selected, entries, range, onRefresh, onOpenInZalo, onClose }: Omit<Props, 'stats'> & {
   row: FuelStatRow;
   onClose: () => void;
 }) {
@@ -157,12 +159,38 @@ function TruckHistory({ row, entries, onRefresh, onOpenInZalo, onClose }: Omit<P
   const labels = F.stats;
   const [rate, setRate] = useState(false);
   const [ticket, setTicket] = useState<number | null>(null);
-  const history = entries.filter(e => e.status === 'confirmed' && e.stage === 'filled'
-    && (e.truck || '(không rõ xe)') === row.truck && (!row.month || e.fuel_at.startsWith(row.month)))
+  const [days, setDays] = useState<0 | 7 | 30>(0);
+  const [attempt, retry] = useState(0);
+  const [snapshot, setSnapshot] = useState<{
+    key: string; row?: FuelStatRow; items: FuelEntry[]; failed?: boolean;
+  } | null>(null);
+  const today = todayVnIso();
+  const from = days ? daysBefore(today, days - 1) : range?.from || '';
+  const to = days ? today : range?.to || '';
+  const truck = selected.truck;
+  const key = JSON.stringify([truck, from, to, attempt]);
+
+  // Fetch independently of the overview's month, search and sender filters.
+  // A new entries snapshot also refreshes this view after ticket edits or polling.
+  useEffect(() => {
+    if (!days) return;
+    let active = true;
+    const params = { date_from: from, date_to: to, truck: truck === '(không rõ xe)' ? '' : truck };
+    Promise.all([getFuelEntriesApi({ ...params, view: 'confirmed' }), getFuelStatsApi(params)])
+      .then(([result, stats]) => {
+        if (active) setSnapshot({ key, row: stats.by_truck.find(r => r.truck === truck), items: result.items });
+      })
+      .catch(() => { if (active) setSnapshot({ key, failed: true, items: [] }); });
+    return () => { active = false; };
+  }, [days, from, to, truck, key, entries]);
+
+  const current = days ? (snapshot?.key === key ? snapshot : null) : { row: selected, items: entries, failed: false };
+  const row = current?.row;
+  const history = (current?.items ?? []).filter(e => e.status === 'confirmed' && e.stage === 'filled'
+    && (e.truck || '(không rõ xe)') === truck && (!row?.month || e.fuel_at.startsWith(row.month))
+    && (!days || (e.fuel_at.slice(0, 10) >= from && e.fuel_at.slice(0, 10) <= to)))
     .sort((a, b) => b.fuel_at.localeCompare(a.fuel_at) || b.id - a.id);
   const index = history.findIndex(e => e.id === ticket);
-  const value = (e: FuelEntry) => rate ? e.l_per_100km : e.liters;
-  const max = history.reduce((n, e) => Math.max(n, value(e) ?? 0), 0);
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const el = dialog.current!;
@@ -175,63 +203,61 @@ function TruckHistory({ row, entries, onRefresh, onOpenInZalo, onClose }: Omit<P
     <dialog ref={dialog} aria-labelledby="fuel-history-title"
       onCancel={event => { event.preventDefault(); onClose(); }}
       onClick={event => { if (event.target === event.currentTarget) onClose(); }}
-      className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-3xl max-h-[calc(100dvh-2rem)] flex-col overflow-auto rounded-2xl border border-slate-200 bg-white p-0 text-sm tabular-nums text-slate-900 shadow-2xl backdrop:bg-slate-950/55 open:flex dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+      className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-6xl max-h-[calc(100dvh-2rem)] flex-col overflow-auto rounded-2xl border border-slate-200 bg-white p-0 text-sm tabular-nums text-slate-900 shadow-2xl backdrop:bg-slate-950/55 open:flex dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
       <header className="flex shrink-0 items-center justify-between gap-3 px-5 py-3">
-        <h2 id="fuel-history-title" className="text-lg font-semibold">{labels.details} · <span className="text-sky-700 dark:text-sky-300">{row.truck || F.noTruck}</span>{row.month && ' · ' + monthLabel(row.month)}</h2>
+        <h2 id="fuel-history-title" className="text-lg font-semibold">{labels.details} · <span className="text-sky-700 dark:text-sky-300">{truck || F.noTruck}</span>{!days && selected.month && ' · ' + monthLabel(selected.month)}</h2>
         <button type="button" aria-label={t.common.close} onClick={onClose}
           className="rounded-lg p-2 hover:bg-slate-100 dark:hover:bg-slate-800"><X className="h-5 w-5" /></button>
       </header>
-      <dl className="grid shrink-0 grid-cols-2 gap-3 bg-slate-50 px-5 py-3 dark:bg-slate-800 sm:grid-cols-4">
-        {[
-          [labels.volume, num(row.liters) + ' ' + F.summary.liters],
-          [labels.distance, num(row.km) + ' km'],
-          [labels.average, row.l_per_100km == null ? labels.insufficient : num(row.l_per_100km) + ' L/100 km'],
-          [F.cols.odoRange, odoRange(row)],
-        ].map(([label, value]) => <div key={label}>
-          <dt className="text-xs text-slate-500 dark:text-slate-400">{label}</dt>
-          <dd className="mt-1 font-semibold">{value}</dd>
-        </div>)}
-      </dl>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-slate-200 px-5 py-3 dark:border-slate-700">
-        <h5 className="font-semibold">{labels.history} ({row.fills})</h5>
-        <div role="group" aria-label={labels.perFill} className="flex gap-1">
-          {[false, true].map(mode => <button type="button" key={String(mode)} aria-pressed={rate === mode}
-            onClick={() => setRate(mode)} className={`rounded-md px-2 py-1 font-medium ${rate === mode
-              ? 'bg-sky-100 text-sky-800 dark:bg-sky-900 dark:text-sky-200' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-            {mode ? labels.rate : labels.volumeShort}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-5 pb-3">
+        <div role="group" aria-label={labels.period} className="inline-flex rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+          {([0, 7, 30] as const).map(n => <button key={n} type="button" aria-pressed={days === n}
+            title={n === 30 ? labels.last30 : undefined}
+            onClick={() => { setDays(n); setSnapshot(null); }} disabled={days === n}
+            className={`rounded-md px-3 py-1.5 text-xs font-semibold ${days === n
+              ? 'bg-white text-sky-700 shadow-sm dark:bg-slate-700 dark:text-sky-300'
+              : 'text-slate-600 hover:text-sky-700 dark:text-slate-300 dark:hover:text-white'}`}>
+            {n === 0 ? labels.selectedPeriod : n === 7 ? labels.week : labels.month}
           </button>)}
         </div>
+        {(days || !selected.month) && from && to && <span className="text-xs text-slate-500 dark:text-slate-400">
+          {formatIsoDate(from)} – {formatIsoDate(to)}
+        </span>}
       </div>
-      <ol className="min-h-32 divide-y divide-slate-100 overflow-auto dark:divide-slate-800">
-        {!history.length && <li className="p-3 text-slate-500">{labels.empty}</li>}
-        {history.map(e => {
-          const amount = value(e);
-          return <li key={e.id}>
-            <button type="button" onClick={() => setTicket(e.id)} title={labels.open}
-              className="flex w-full items-center gap-3 px-5 py-3 text-left hover:bg-sky-50 dark:hover:bg-slate-800">
-              <span className="min-w-0 flex-1 space-y-1">
-                <span className="flex justify-between gap-2">
-                  <strong className="truncate">{e.ticket_no || labels.open}</strong>
-                  <span className="shrink-0">{stamp(e.fuel_at)}</span>
-                </span>
-                <span className="flex justify-between gap-2 text-slate-500 dark:text-slate-400">
-                  <span className="truncate">{e.reconciliation?.guard_name || e.sender_name}</span>
-                  <span className="shrink-0">ODO {num(e.odo) || '—'} · {num(e.interval_km) || '—'} km</span>
-                </span>
-                <span className="flex items-center gap-2">
-                  <span aria-hidden className="h-1.5 flex-1 rounded-full bg-slate-100 dark:bg-slate-700">
-                    <span className={`block h-full rounded-full ${rate ? 'bg-indigo-500' : 'bg-sky-500'}`}
-                      style={{ width: `${max && amount ? amount / max * 100 : 0}%` }} />
-                  </span>
-                  <strong className="w-32 text-right">{amount == null ? (rate ? labels.insufficient : '—')
-                    : num(amount) + (rate ? ' L/100 km' : ' ' + F.summary.liters)}</strong>
-                </span>
-              </span>
-              <ChevronRight aria-hidden className="h-4 w-4 text-slate-400" />
-            </button>
-          </li>;
-        })}
-      </ol>
+      {!current ? <p role="status" className="p-8 text-center">{t.common.loading}</p>
+        : current.failed ? <div role="alert" className="p-8 text-center">{t.fleet.loadFailed}
+          <button type="button" className="ml-3 font-semibold text-sky-600" onClick={() => retry(n => n + 1)}>{t.fleet.retry}</button>
+        </div>
+        : !row ? <p className="p-8 text-center text-slate-500 dark:text-slate-400">{labels.empty}</p>
+        : <div className="grid shrink-0 border-t border-slate-200 dark:border-slate-700 md:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+          <section aria-label={F.views.stats} className="flex min-w-0 flex-col border-b border-slate-200 dark:border-slate-700 md:border-b-0 md:border-r">
+            <dl className="grid shrink-0 grid-cols-2 gap-x-4 gap-y-5 border-b border-slate-200 bg-slate-50 px-5 py-5 dark:border-slate-700 dark:bg-slate-800/50">
+              {[
+                [labels.volume, num(row.liters) + ' ' + F.summary.liters],
+                [labels.distance, num(row.km) + ' km'],
+                [labels.average, row.l_per_100km == null ? labels.insufficient : num(row.l_per_100km) + ' L/100 km'],
+                [F.cols.odoRange, odoRange(row)],
+              ].map(([label, value]) => <div key={label}>
+                <dt className="text-xs text-slate-500 dark:text-slate-400">{label}</dt>
+                <dd className="mt-1 text-base font-semibold">{value}</dd>
+              </div>)}
+            </dl>
+            <LitresChart expand entries={history} range={row.month ? undefined : { from, to }} />
+          </section>
+          <section aria-label={labels.history} className="flex min-h-0 min-w-0 flex-col">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-slate-200 px-5 py-3 dark:border-slate-700">
+              <h3 className="font-semibold">{labels.history} ({row.fills})</h3>
+              <div role="group" aria-label={labels.perFill} className="flex gap-1 text-xs">
+                {[false, true].map(mode => <button type="button" key={String(mode)} aria-pressed={rate === mode}
+                  onClick={() => setRate(mode)} className={`rounded-md px-2 py-1 font-medium ${rate === mode
+                    ? 'bg-sky-100 text-sky-800 dark:bg-sky-900 dark:text-sky-200' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+                  {mode ? labels.rate : labels.volumeShort}
+                </button>)}
+              </div>
+            </div>
+            <HistoryList key={key} history={history} rate={rate} open={setTicket} />
+          </section>
+        </div>}
     </dialog>
     {index >= 0 && <FuelReviewPanel key={ticket} entry={history[index]} hasPrev={index > 0} hasNext={index < history.length - 1}
       onPrev={() => setTicket(history[index - 1].id)} onNext={() => setTicket(history[index + 1].id)}
@@ -239,11 +265,65 @@ function TruckHistory({ row, entries, onRefresh, onOpenInZalo, onClose }: Omit<P
   </>;
 }
 
+const HISTORY_PAGE_SIZE = 20;
+
+function HistoryList({ history, rate, open }: {
+  history: FuelEntry[];
+  rate: boolean;
+  open: (id: number) => void;
+}) {
+  const { t } = useApp();
+  const F = t.fuel;
+  const labels = F.stats;
+  const [limit, setLimit] = useState(HISTORY_PAGE_SIZE);
+  const value = (e: FuelEntry) => rate ? e.l_per_100km : e.liters;
+  const max = history.reduce((n, e) => Math.max(n, value(e) ?? 0), 0);
+  return (
+    <ol aria-label={labels.history}
+      className="min-h-32 max-h-[45dvh] flex-auto divide-y divide-slate-100 overflow-y-auto overscroll-contain dark:divide-slate-800 md:max-h-[min(55dvh,520px)]"
+      onScroll={({ currentTarget: list }) => {
+        if (limit < history.length && list.scrollHeight - list.scrollTop - list.clientHeight <= 180) {
+          setLimit(limit + HISTORY_PAGE_SIZE);
+        }
+      }}>
+      {!history.length && <li className="p-3 text-slate-500">{labels.empty}</li>}
+      {history.slice(0, limit).map((e, i) => {
+        const amount = value(e);
+        return <li key={e.id} aria-posinset={i + 1} aria-setsize={history.length}>
+          <button type="button" onClick={() => open(e.id)} title={labels.open}
+            className="flex w-full items-center gap-3 px-5 py-3 text-left hover:bg-sky-50 dark:hover:bg-slate-800">
+            <span className="min-w-0 flex-1 space-y-1">
+              <span className="flex justify-between gap-2">
+                <strong className="truncate">{e.ticket_no || labels.open}</strong>
+                <span className="shrink-0">{stamp(e.fuel_at)}</span>
+              </span>
+              <span className="flex justify-between gap-2 text-slate-500 dark:text-slate-400">
+                <span className="truncate">{e.reconciliation?.guard_name || e.sender_name}</span>
+                <span className="shrink-0">ODO {num(e.odo) || '—'} · {num(e.interval_km) || '—'} km</span>
+              </span>
+              <span className="flex items-center gap-2">
+                <span aria-hidden className="h-1.5 flex-1 rounded-full bg-slate-100 dark:bg-slate-700">
+                  <span className={`block h-full rounded-full ${rate ? 'bg-indigo-500' : 'bg-sky-500'}`}
+                    style={{ width: `${max && amount ? amount / max * 100 : 0}%` }} />
+                </span>
+                <strong className="w-32 text-right">{amount == null ? (rate ? labels.insufficient : '—')
+                  : num(amount) + (rate ? ' L/100 km' : ' ' + F.summary.liters)}</strong>
+              </span>
+            </span>
+            <ChevronRight aria-hidden className="h-4 w-4 text-slate-400" />
+          </button>
+        </li>;
+      })}
+    </ol>
+  );
+}
+
+const FuelBars = lazy(() => import('./FuelBars'));
 const DAY_MS = 86_400_000;
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 /** Approved litres per day of the period (per month when it spans more than two months). */
-export function LitresChart({ entries, range }: { entries: FuelEntry[]; range?: { from: string; to: string } }) {
+export function LitresChart({ entries, range, expand }: { expand?: boolean; entries: FuelEntry[]; range?: { from: string; to: string } }) {
   const { t } = useApp();
   const F = t.fuel;
   const fills = entries.filter(e => e.status === 'confirmed' && e.stage === 'filled' && e.fuel_at);
@@ -265,27 +345,41 @@ export function LitresChart({ entries, range }: { entries: FuelEntry[]; range?: 
   } else {
     for (let d = start; d <= end; d += DAY_MS) keys.push(isoDay(d));
   }
-  const litres = new Map(keys.map(k => [k, 0]));
+  const points = keys.map(key => ({
+    label: monthly ? monthLabel(key) : `${key.slice(8, 10)}/${key.slice(5, 7)}`,
+    date: key.split('-').reverse().join('/'),
+    litres: 0, fills: 0,
+  }));
+  const periods = new Map(keys.map((key, i) => [key, points[i]]));
   for (const e of fills) {
-    const k = e.fuel_at.slice(0, monthly ? 7 : 10);
-    if (litres.has(k)) litres.set(k, litres.get(k)! + (e.liters ?? 0));
+    const day = e.fuel_at.slice(0, 10);
+    if (day < from || day > to) continue;
+    const point = periods.get(day.slice(0, monthly ? 7 : 10));
+    if (point) {
+      point.litres += e.liters ?? 0;
+      point.fills++;
+    }
   }
-  const max = Math.max(...litres.values());
-  const label = (k: string) => monthly ? monthLabel(k) : `${k.slice(8, 10)}/${k.slice(5, 7)}`;
-  const every = Math.ceil(keys.length / 16);
-  return <section aria-label={monthly ? F.summary.byMonthChart : F.summary.byDay}
-    className="shrink-0 border-b border-slate-200 px-3 pb-2 pt-2 dark:border-slate-700 xl:px-6">
-    <h3 className="text-xs font-semibold text-slate-600 dark:text-slate-300">{monthly ? F.summary.byMonthChart : F.summary.byDay}</h3>
-    <ol className="mt-1 flex h-28 items-end gap-px">
-      {keys.map((k, i) => {
-        const v = litres.get(k)!;
-        return <li key={k} title={`${label(k)}: ${num(v)} ${F.summary.liters}`} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end">
-          {v > 0 && keys.length <= 31 && <span className="mb-0.5 text-[10px] tabular-nums text-slate-500 dark:text-slate-400">{num(v)}</span>}
-          <span className={`w-full max-w-8 rounded-t ${v > 0 ? 'bg-sky-500' : 'bg-slate-100 dark:bg-slate-800'}`}
-            style={{ height: v > 0 ? `${Math.max(4, (v / max) * 80)}%` : '2px' }} />
-          <span className={`mt-0.5 text-[10px] tabular-nums text-slate-400 ${i % every ? 'invisible' : ''}`}>{label(k)}</span>
-        </li>;
-      })}
+  const peak = points.reduce((best, p) => p.litres > best.litres ? p : best);
+  const title = monthly ? F.summary.byMonthChart : F.summary.byDay;
+  return <section aria-label={title}
+    className={`px-4 py-3 xl:px-6 ${expand ? 'flex flex-1 flex-col' : 'shrink-0 border-b border-slate-200 dark:border-slate-700'}`}>
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+      <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">{title}</h3>
+      {peak.litres > 0 && <p className="flex items-center gap-2 text-xs tabular-nums text-slate-500 dark:text-slate-400">
+        {F.summary.peak} · {peak.label}
+        <strong className="font-semibold text-sky-700 dark:text-sky-300">{num(peak.litres)} {F.summary.liters}</strong>
+      </p>}
+    </div>
+    <div className={expand ? 'relative min-h-40 flex-1' : 'relative h-[clamp(140px,21vh,220px)]'}>
+      <Suspense fallback={<div className="h-full animate-pulse rounded bg-slate-50 dark:bg-slate-800" />}>
+        <FuelBars points={points} />
+      </Suspense>
+    </div>
+    <ol className="sr-only">
+      {points.map(p => <li key={p.date} title={`${p.label}: ${num(p.litres)} ${F.summary.liters}`}>
+        {p.date} · {num(p.litres)} {F.summary.liters} · {p.fills} {F.summary.fillsUnit}
+      </li>)}
     </ol>
   </section>;
 }

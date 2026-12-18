@@ -311,7 +311,7 @@ it('drills into approved fills for a selected truck and month, including its ori
   expect(api.getFuelEntriesApi).toHaveBeenLastCalledWith(expect.objectContaining({ view: 'waiting', include_confirmed: true }));
   expect(screen.queryByRole('dialog')).toBeNull();
   fireEvent.click(table.getByRole('button', { name: a.truck }));
-  expect(history().getAllByRole('listitem')).toHaveLength(2);
+  expect(history().getByText('Lịch sử đổ dầu (2)')).toBeVisible();
   expect(history().queryByText('DRAFT')).toBeNull();
   fireEvent.click(history().getByRole('button', { name: 'Đóng' }));
   expect(screen.queryByRole('dialog')).toBeNull();
@@ -571,6 +571,8 @@ describe('LitresChart', () => {
       entry({ id: 3, status: 'new', liters: 999, fuel_at: '2026-12-02 08:00:00' }),
     ]} />);
     const chart = screen.getByRole('region', { name: 'Lít đổ theo ngày' });
+    expect(within(chart).getByText('Cao nhất · 16/12')).toHaveTextContent('531,5 lít');
+    expect(within(chart).getByTitle('16/12: 531,5 lít')).toHaveTextContent('2 lần đổ');
     expect(within(chart).getAllByRole('listitem')).toHaveLength(31);
     expect(within(chart).getByTitle('16/12: 531,5 lít')).toBeInTheDocument();
     expect(within(chart).getByTitle('02/12: 0 lít')).toBeInTheDocument();
@@ -618,4 +620,69 @@ it('restores a ticket from trash without applying the current log filters', asyn
   fireEvent.click(screen.getByRole('button', { name: 'Khôi phục' }));
   expect(await screen.findByText('Thùng rác trống')).toBeVisible();
   expect(api.setFuelEntryStatusApi).toHaveBeenCalledWith(1, 'new');
+});
+
+it('loads independent 7 and 30 day charts and history for just the selected truck', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date('2026-12-31T17:30:00Z'));
+    const { FuelStatistics } = await import('./FuelStatistics');
+    const truck = '50E-760.04';
+    const original = { truck, month: '', fills: 1, liters: 100, km: 0, l_per_100km: null };
+    const stats = { by_truck: [original], by_month: [], total: original };
+    const entries = [entry({ id: 1, status: 'confirmed', ticket_no: 'OLD', fuel_at: '2026-10-10 18:00:00', liters: 100 })];
+    render(<FuelStatistics stats={stats} entries={entries} onRefresh={vi.fn()}
+      range={{ from: '2026-10-01', to: '2026-10-31' }} />);
+    fireEvent.click(screen.getByRole('button', { name: truck }));
+    const detail = within(screen.getByRole('dialog', { name: /Chi tiết xe/ }));
+    const bars = () => within(detail.getByRole('region', { name: 'Lít đổ theo ngày' })).getAllByRole('listitem');
+    expect(bars()).toHaveLength(31);
+    for (const [days, label, from] of [[7, '7 ngày', '2026-12-26'], [30, '1 tháng', '2026-12-03']] as const) {
+      const selected = { ...original, liters: days * 10, km: days * 50, l_per_100km: 20 };
+      api.getFuelStatsApi.mockResolvedValueOnce({ ...stats, by_truck: [selected] });
+      api.getFuelEntriesApi.mockResolvedValueOnce(response([
+        entry({ id: 2, status: 'confirmed', ticket_no: label + '-OK', liters: selected.liters, fuel_at: from + ' 12:00:00' }),
+        entry({ id: 3, status: 'confirmed', ticket_no: 'OTHER', truck: '51D-678.90', fuel_at: from + ' 10:00:00' }),
+        entry({ id: 4, status: 'new', ticket_no: 'DRAFT', fuel_at: from + ' 10:00:00' }),
+      ]));
+      fireEvent.click(detail.getByRole('button', { name: label }));
+      expect(await detail.findByText(label + '-OK')).toBeVisible();
+      const params = { truck, date_from: from, date_to: '2027-01-01' };
+      expect(api.getFuelStatsApi).toHaveBeenLastCalledWith(params);
+      expect(api.getFuelEntriesApi).toHaveBeenLastCalledWith({ ...params, view: 'confirmed' });
+      expect(bars()).toHaveLength(days);
+      expect(detail.getByText('20 L/100 km')).toBeVisible();
+      expect(detail.queryByText(/^(OLD|OTHER|DRAFT)$/)).toBeNull();
+    }
+    fireEvent.click(detail.getByRole('button', { name: 'Kỳ đang xem' }));
+    expect(detail.getByText('OLD')).toBeVisible();
+    expect(bars()).toHaveLength(31);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('appends history in batches while keeping whole-period truck statistics', async () => {
+  const { FuelStatistics } = await import('./FuelStatistics');
+  const entries = Array.from({ length: 43 }, (_, i) => entry({
+    id: i + 1, status: 'confirmed', ticket_no: 'H-' + (i + 1), liters: 10,
+  }));
+  const row = { truck: entries[0].truck, month: '', fills: 43, liters: 430, km: 0, l_per_100km: null };
+  render(<FuelStatistics entries={entries} stats={{ total: row, by_truck: [row], by_month: [] }} onRefresh={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: row.truck }));
+  const panel = within(screen.getByRole('dialog'));
+  const list = panel.getByRole('list', { name: 'Lịch sử đổ dầu' });
+  const count = () => within(list).getAllByRole('listitem').length;
+  const stats = within(panel.getByRole('region', { name: 'Thống kê' }));
+  expect(count()).toBe(20);
+  expect(stats.getByTitle('16/12: 430 lít')).toBeInTheDocument();
+  Object.defineProperties(list, { scrollHeight: { value: 2000 }, clientHeight: { value: 400 } });
+  fireEvent.scroll(list, { target: { scrollTop: 200 } });
+  expect(count()).toBe(20);
+  fireEvent.scroll(list, { target: { scrollTop: 1500 } });
+  expect(count()).toBe(40);
+  fireEvent.scroll(list, { target: { scrollTop: 1600 } });
+  expect(count()).toBe(43);
+  expect(within(list).getByText('H-1')).toBeInTheDocument();
+  expect(stats.getByTitle('16/12: 430 lít')).toBeInTheDocument();
 });

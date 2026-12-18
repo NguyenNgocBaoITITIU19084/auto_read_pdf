@@ -25,7 +25,7 @@ import type {
   ExportTab, FuelRole, FuelEntriesResponse, FuelEntry, FuelEntryInput, FuelStatRow, FuelStats, FuelView, FuelWatchedThread,
   ZaloConversation,
 } from '../../types';
-import { apiError, todayVnIso } from './fleetUtils';
+import { apiError, daysBefore, todayVnIso } from './fleetUtils';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 
@@ -51,12 +51,6 @@ const lastDay = (month: string) => {
   const [y, m] = month.split('-').map(Number);
   return `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
 };
-const daysBefore = (iso: string, days: number) => {
-  const d = new Date(iso);
-  d.setUTCDate(d.getUTCDate() - days);
-  return d.toISOString().slice(0, 10);
-};
-
 const TH = 'px-2 lg:px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 whitespace-nowrap';
 const TD = 'px-2 lg:px-3 py-2 text-sm text-slate-700 dark:text-slate-200 whitespace-nowrap';
 const NUM = `${TD} text-right tabular-nums`;

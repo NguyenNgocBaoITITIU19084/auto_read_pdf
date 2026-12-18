@@ -10,6 +10,12 @@ export function todayVnIso(now: Date = new Date()): string {
     .format(now);
 }
 
+export const daysBefore = (iso: string, days: number) => {
+  const d = new Date(iso);
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+};
+
 /** Whole days from today (VN) to an 'YYYY-MM-DD' date; null when there is no date. Negative: already passed. */
 export function daysUntil(iso: string, today: string = todayVnIso()): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return null;
