@@ -212,11 +212,11 @@ def reset_for_reread(conn, message_id: int) -> bool:
 
 
 def requeue_failed() -> int:
-    """The "read again" button: photos nobody could read (or that failed to download) are read again."""
+    """Retry failed reads outside the log."""
     with db.get_connection() as conn:
         ids = [r[0] for r in conn.execute(
             "SELECT message_id FROM fuel_photos WHERE status IN (?, ?) AND assembled = 0;", (UNREAD, ERROR)).fetchall()]
-        conn.executemany("UPDATE fuel_photos SET status = 'queued', error = '' WHERE message_id = ?;", [(i,) for i in ids])
+        conn.executemany("UPDATE fuel_photos SET status = 'queued', assembled=0, error = '' WHERE message_id = ?;", [(i,) for i in ids])
     kick()
     return len(ids)
 
@@ -249,7 +249,7 @@ def resolve_unread(message_id: int, retry: bool) -> bool:
 
 def summary() -> dict:
     with db.get_connection() as conn:
-        rows = dict(conn.execute("SELECT status, COUNT(*) FROM fuel_photos WHERE assembled = 0 GROUP BY status;").fetchall())
+        rows = dict(conn.execute("SELECT status, COUNT(*) FROM fuel_photos WHERE assembled = 0 OR status IN ('queued','reading') GROUP BY status;").fetchall())
     return {"reading": rows.get(QUEUED, 0) + rows.get(READING, 0), "waiting": rows.get(DONE, 0),
             "unread": rows.get(UNREAD, 0) + rows.get(ERROR, 0)}
 
@@ -445,12 +445,13 @@ def _local_ocr(image_bytes: bytes) -> str:
 def read_one(message_id: int) -> None:
     with db.get_connection() as conn:
         msgs = _rows(conn, "SELECT * FROM zalo_messages WHERE id = ?;", (message_id,))
-        conn.execute("UPDATE fuel_photos SET status = ?, updated_at = ? WHERE message_id = ?;",
-                     (READING, now_vn_str(), message_id))
-    if not msgs:
+        if not conn.execute("UPDATE fuel_photos SET status=?, updated_at=? WHERE message_id=? AND status=?",
+                            (READING, now_vn_str(), message_id, QUEUED)).rowcount:
+            return
+    if not msgs and not saved_photo(message_id):
         _save(message_id, ERROR, error="Tin nhắn không còn")
         return
-    msg = msgs[0]
+    msg = msgs[0] if msgs else {"id": message_id}
     data, err = _photo_bytes(msg)
     if not data:
         _save(message_id, ERROR, error=err or "Không tải được ảnh")
@@ -482,11 +483,20 @@ def read_one(message_id: int) -> None:
 def _save(message_id: int, status: str, engine: str = "", read: Optional[dict] = None, ocr_text: str = "",
           error: str = "") -> None:
     with db.get_connection() as conn:
-        conn.execute(
-            "UPDATE fuel_photos SET status = ?, engine = ?, read_json = ?, ocr_text = ?, error = ?, updated_at = ? "
-            "WHERE message_id = ?;",
-            (status, engine, json.dumps(read or {}, ensure_ascii=False), ocr_text[:4000], error[:500], now_vn_str(),
-             message_id))
+        linked = conn.execute("SELECT entry_id FROM fuel_photos WHERE message_id=?", (message_id,)).fetchone()
+        if linked and linked[0] and (status != DONE or (read or {}).get("kind") == "other"):
+            # Keep the last successful reading available for manual verification.
+            conn.execute("UPDATE fuel_photos SET status='reread_failed', error=?, updated_at=? WHERE message_id=?",
+                         (error[:500] or "Không nhận diện được ảnh", now_vn_str(), message_id))
+        else:
+            conn.execute(
+                "UPDATE fuel_photos SET status=?, engine=?, read_json=?, ocr_text=?, error=?, updated_at=? "
+                "WHERE message_id=?",
+                (status, engine, json.dumps(read or {}, ensure_ascii=False), ocr_text[:4000], error[:500],
+                 now_vn_str(), message_id))
+        if linked and linked[0]:
+            from backend.app.core import fuel
+            fuel.finish_reread(conn, linked[0])
 
 
 # ---------------------------------------------------------------------------

@@ -1047,6 +1047,10 @@ export const getFuelWatchedApi = async (): Promise<FuelWatchedThread[]> =>
   (await apiClient.get<FuelWatchedThread[]>('/fuel/watch')).data;
 export const setFuelWatchApi = async (threadId: string, watch: boolean): Promise<{ added: number; conversation: ZaloConversation | null }> =>
   (await apiClient.post<{ added: number; conversation: ZaloConversation | null }>(`/fuel/watch/${encodeURIComponent(threadId)}`, { watch })).data;
+export const rereadFuelEntryApi = async (id: number) =>
+  (await apiClient.post<{ photos: number }>(`/fuel/entries/${id}/reread`)).data;
+export const deleteFuelEntryApi = async (id: number) =>
+  (await apiClient.delete(`/fuel/entries/${id}`)).data;
 export const rescanFuelApi = async (): Promise<{ added: number; photos: number }> =>
   (await apiClient.post<{ added: number; photos: number }>('/fuel/rescan')).data;
 export interface FuelReadResult {

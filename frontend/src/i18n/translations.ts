@@ -1542,16 +1542,16 @@ export const translations = {
     },
     fuel: {
       views: { log: "Sổ đổ dầu", stats: "Thống kê" },
-      filters: { all: "Tất cả", pending: "Chờ duyệt", waiting: "Chờ BV báo", review: "Cần kiểm tra", confirmed: "Đã duyệt", dismissed: "Đã bỏ" },
+      filters: { all: "Tất cả", pending: "Chờ duyệt", waiting: "Chờ BV báo", review: "Cần kiểm tra", confirmed: "Đã duyệt", dismissed: "Đã xóa" },
       filterHints: {
         all: "Mọi phiếu và lần đổ trong kỳ",
         pending: "Chờ người dùng duyệt báo cáo",
         waiting: "Quản lý hoặc Điều phối đã gửi phiếu, bảo vệ chưa gửi ảnh sau khi đổ",
         review: "Đã đổ nhưng có điểm lệch hoặc thiếu, cần xem lại",
         confirmed: "Đã xem và xác nhận đúng",
-        dismissed: "Không phải lần đổ dầu",
+        dismissed: "Phiếu trong thùng rác",
       },
-      stage: { waiting: "Chờ BV báo", review: "Cần kiểm tra", new: "Chờ duyệt", confirmed: "Đã duyệt", dismissed: "Đã bỏ" },
+      stage: { waiting: "Chờ BV báo", review: "Cần kiểm tra", new: "Chờ duyệt", confirmed: "Đã duyệt", dismissed: "Đã xóa" },
       steps: { ticket: "Phiếu", guard: "BV báo đổ", checked: "Đã kiểm" },
       slots: { ticket: "Phiếu", plate: "Biển số", pump: "Trụ bơm", odo: "ODO" },
       slotMissing: { ticket: "Chưa có ảnh phiếu", plate: "Chưa có ảnh biển số", pump: "Chưa có ảnh trụ bơm", odo: "Chưa có ảnh ODO" },
@@ -1575,7 +1575,7 @@ export const translations = {
         openZalo: "Mở trong Zalo",
         confirm: "Duyệt và ghi vào báo cáo",
         confirmEarly: "Xác nhận không chờ BV",
-        dismiss: "Bỏ dòng",
+        dismiss: "Xóa",
         saveConfirm: "Lưu và duyệt báo cáo",
         next: "Dòng sau", prev: "Dòng trước",
         keys: "↑ ↓ chuyển dòng",
@@ -1602,10 +1602,10 @@ export const translations = {
         liters_mismatch: "Số lít trụ bơm khác số lít trên phiếu", odo_mismatch: "ODO nhập trên phiếu khác ảnh đồng hồ",
         guard_late: "Quá 6 giờ bảo vệ chưa báo đổ",
       },
-      status: { new: "Chờ duyệt", confirmed: "Đã duyệt", dismissed: "Đã bỏ" },
+      status: { new: "Chờ duyệt", confirmed: "Đã duyệt", dismissed: "Đã xóa" },
       source: { zalo: "Zalo", zalo_photo: "Ảnh Zalo", manual: "Nhập tay" },
       actions: {
-        add: "Thêm", edit: "Sửa", confirm: "Đánh dấu đã kiểm tra", dismiss: "Bỏ dòng này (không phải lần đổ dầu)",
+        add: "Thêm", edit: "Sửa", confirm: "Đánh dấu đã kiểm tra", dismiss: "Chuyển vào thùng rác trong 30 ngày",
         restore: "Khôi phục", save: "Lưu", cancel: "Huỷ", refresh: "Tải lại",
       },
       watch: {
@@ -1641,7 +1641,7 @@ export const translations = {
       statsHint: "Chỉ tính các lần đổ đã duyệt có ODO tăng so với lần trước của cùng xe. Lấy tổng số lít của các lần này chia cho tổng km tương ứng rồi nhân 100. Lần đầu vẫn được tính vào tổng lượng dầu.",
       reviewHint: "Kiểm tra chứng từ rồi duyệt để ghi vào báo cáo. Lưu nháp không duyệt phiếu.",
       toast: {
-        saved: "Đã lưu", error: "Không thực hiện được", confirmed: "Đã duyệt và ghi vào báo cáo", dismissed: "Đã bỏ dòng", restored: "Đã khôi phục",
+        saved: "Đã lưu", error: "Không thực hiện được", confirmed: "Đã duyệt và ghi vào báo cáo", dismissed: "Đã chuyển phiếu vào thùng rác", restored: "Đã khôi phục",
       },
     },
     fleet: {
@@ -3695,16 +3695,16 @@ export const translations = {
     },
     fuel: {
       views: { log: "Fuel log", stats: "Statistics" },
-      filters: { all: "All", pending: "Pending approval", waiting: "Awaiting guard", review: "To check", confirmed: "Checked", dismissed: "Dismissed" },
+      filters: { all: "All", pending: "Pending approval", waiting: "Awaiting guard", review: "To check", confirmed: "Checked", dismissed: "Deleted" },
       filterHints: {
         all: "Every ticket and fill of the period",
         pending: "Waiting for manual approval",
         waiting: "The dispatcher sent the ticket, the guard has not sent photos after filling",
         review: "Filled, but something is off or missing",
         confirmed: "Looked at and confirmed",
-        dismissed: "Not a fill",
+        dismissed: "In the trash",
       },
-      stage: { waiting: "Awaiting guard", review: "To check", new: "Pending approval", confirmed: "Approved", dismissed: "Dismissed" },
+      stage: { waiting: "Awaiting guard", review: "To check", new: "Pending approval", confirmed: "Approved", dismissed: "Deleted" },
       steps: { ticket: "Ticket", guard: "Guard report", checked: "Checked" },
       slots: { ticket: "Ticket", plate: "Plate", pump: "Pump", odo: "ODO" },
       slotMissing: { ticket: "No ticket photo", plate: "No plate photo", pump: "No pump photo", odo: "No ODO photo" },
@@ -3728,7 +3728,7 @@ export const translations = {
         openZalo: "Open in Zalo",
         confirm: "Approve and record fill",
         confirmEarly: "Confirm without the guard",
-        dismiss: "Dismiss",
+        dismiss: "Delete",
         saveConfirm: "Save & confirm",
         next: "Next row", prev: "Previous row",
         keys: "↑ ↓ move",
@@ -3755,10 +3755,10 @@ export const translations = {
         liters_mismatch: "Pump litres differ from the ticket", odo_mismatch: "ODO typed on the ticket differs from the dashboard",
         guard_late: "No guard report after 6 hours",
       },
-      status: { new: "Pending approval", confirmed: "Approved", dismissed: "Dismissed" },
+      status: { new: "Pending approval", confirmed: "Approved", dismissed: "Deleted" },
       source: { zalo: "Zalo", zalo_photo: "Zalo photos", manual: "Typed" },
       actions: {
-        add: "Add", edit: "Edit", confirm: "Mark as checked", dismiss: "Dismiss (not a fill)",
+        add: "Add", edit: "Edit", confirm: "Mark as checked", dismiss: "Move to trash for 30 days",
         restore: "Restore", save: "Save", cancel: "Cancel", refresh: "Reload",
       },
       watch: {
@@ -3794,7 +3794,7 @@ export const translations = {
       statsHint: "Only approved fills with a higher ODO than the previous fill for that truck count towards consumption. Divide their litres by the corresponding distance and multiply by 100. The first fill still counts towards total fuel.",
       reviewHint: "Check evidence and approve to include the fill in reports. Saving a draft does not approve it.",
       toast: {
-        saved: "Saved", error: "Could not do that", confirmed: "Marked as checked", dismissed: "Row dismissed", restored: "Restored",
+        saved: "Saved", error: "Could not do that", confirmed: "Marked as checked", dismissed: "Moved to trash", restored: "Restored",
       },
     },
     fleet: {

@@ -12,6 +12,7 @@ const slots: Record<FuelRole, FuelProofSlot[]> = {
   manager: ['ticket'], dispatcher: ['ticket'], guard: ['ticket', 'plate', 'pump', 'odo'],
 };
 const issues: Record<string, string> = {
+  reading: 'Đang đọc lại ảnh, vui lòng chờ trước khi duyệt',
   unassigned: 'Có ảnh chưa gán vai trò', guard_group: 'Ảnh bảo vệ phải gửi trong nhóm Zalo',
   senders: 'Bộ ảnh có nhiều người báo, kiểm tra lại từng lượt',
   unsaved: 'Có chứng từ chưa lưu được bản ảnh',
@@ -52,6 +53,9 @@ export function FuelReconciliation({ entry, messages, onPreview, onSource, onCha
           <p className="break-words text-xs font-semibold tabular-nums">{value || 'Chưa đọc được số'}</p>
           <p className="mt-0.5 text-[11px] text-slate-500" title={m.thread_name}>{m.sender_name} · {stamp(m.created_at)}</p>
           {m.role === 'guard' && m.content && <p className="mt-1 whitespace-pre-wrap break-words text-xs">{m.content}</p>}
+          {m.photo_status === 'reread_failed' && <p className="text-xs text-amber-700 dark:text-amber-300">
+            Đọc lại thất bại. Đang giữ kết quả cũ. {m.error}
+          </p>}
           {m.recalled_at && <p className="text-[11px] text-amber-700 dark:text-amber-300">Tin đã thu hồi</p>}
           <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-xs">
             <button type="button" onClick={() => setEditing(m)} className="inline-flex items-center gap-1 text-slate-600 hover:text-sky-700 dark:text-slate-300">
@@ -147,13 +151,10 @@ export function FuelReconciliation({ entry, messages, onPreview, onSource, onCha
                 </tbody>
               </table>
             )}
-            {[report.issued_at, report.actual_at, report.guard_sent_at].some(Boolean) && (
-              <dl className="grid grid-cols-3 gap-3 border-t border-slate-100 px-3.5 py-2 text-[11px] dark:border-slate-800">
-                <Metric label="Gửi phiếu" value={report.issued_at ? stamp(report.issued_at) : '—'} />
-                <Metric label="Giờ trên ảnh cây dầu" value={report.actual_at ? stamp(report.actual_at) : '—'} />
-                <Metric label="Bảo vệ gửi nhóm" value={report.guard_sent_at ? stamp(report.guard_sent_at) : '—'} />
-              </dl>
-            )}
+            <dl className="grid grid-cols-2 gap-3 border-t border-slate-100 px-3.5 py-2 text-xs dark:border-slate-800">
+              <Metric label="Giờ tạo phiếu" value={stamp(report.issued_at) || '—'} />
+              <Metric label="Giờ đổ thực tế (ảnh Zalo)" value={stamp(report.guard_sent_at) || '—'} />
+            </dl>
             {report.issues.length > 0 && <ul className="space-y-1 border-t border-amber-100 bg-amber-50/60 px-3.5 py-2 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/25 dark:text-amber-300">
               {report.issues.map(key => <li key={key}>{issues[key] || key}</li>)}
             </ul>}

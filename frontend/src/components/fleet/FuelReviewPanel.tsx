@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle, Check, ChevronDown, ChevronUp, ExternalLink, Loader2, MessageCircle, Pencil, RotateCcw, Sparkles, X,
+  AlertTriangle, Check, ChevronDown, ChevronUp, ExternalLink, Loader2, MessageCircle, Pencil, RotateCcw, Trash2, Sparkles, X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useToastActions } from '../../context/ToastContext';
@@ -39,6 +39,8 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
   const P = F.panel;
   const { addToast } = useToastActions();
   const [v, setV] = useState(() => formOf(entry));
+  const [action, setAction] = useState<'delete' | 'reread' | null>(null);
+  const reading = entry.reconciliation?.issues.includes('reading');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -68,7 +70,7 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
     }
     api.getFuelEvidenceApi(entry.id).then((r) => { if (alive) setMessages(r); }).catch(() => { if (alive) setMessages([]); });
     return () => { alive = false; };
-  }, [entry.id, entry.evidence.length]);
+  }, [entry.id, entry.evidence.length, reading]);
 
   const run = async (fn: () => Promise<unknown>, done: string, advance: boolean) => {
     setBusy(true);
@@ -83,6 +85,14 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
       setBusy(false);
     }
   };
+  const reset = () => {
+    const deleting = action === 'delete';
+    return run(async () => {
+      if (deleting) await api.deleteFuelEntryApi(entry.id);
+      else await api.rereadFuelEntryApi(entry.id);
+      onClose();
+    }, deleting ? F.toast.dismissed : 'Đã đưa ảnh vào hàng đợi đọc lại', false);
+  };
   const confirm = () => {
     if (!canConfirm) return;
     if (dirty) {
@@ -91,12 +101,11 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
     }
     return run(() => api.setFuelEntryStatusApi(entry.id, 'confirmed'), F.toast.confirmed, true);
   };
-  const dismiss = () => run(() => api.setFuelEntryStatusApi(entry.id, 'dismissed'), F.toast.dismissed, true);
   const restore = () => run(() => api.setFuelEntryStatusApi(entry.id, 'new'), F.toast.restored, false);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDialogElement>) => {
     const target = e.target as HTMLElement;
-    if (big || target.closest('[role="dialog"]')) return;
+    if (action || big || target.closest('[role="dialog"]')) return;
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !busy && state !== 'dismissed') {
       e.preventDefault();
       void confirm();
@@ -268,7 +277,7 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
             </div>
             <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-slate-500">
               {entry.ticket_no && <span className="font-mono font-medium text-slate-700 dark:text-slate-200">{entry.ticket_no}</span>}
-              <time>{stamp(entry.fuel_at)}</time>{entry.sender_name && <span>{entry.sender_name}</span>}
+              {!entry.reconciliation && <time>{stamp(entry.fuel_at)}</time>}{entry.sender_name && <span>{entry.sender_name}</span>}
             </div>
           </div>
           <button type="button" onClick={onPrev} disabled={!hasPrev} aria-label={P.prev} title={P.prev}
@@ -278,6 +287,25 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
           <button type="button" onClick={onClose} aria-label={F.actions.cancel}
             className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"><X className="w-4 h-4" /></button>
         </div>
+        {(action || (entry.source === 'zalo_photo' && entry.has_photos !== false)) && (
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-xs">
+            {action ? <>
+              <p className="max-w-2xl">{action === 'delete'
+                ? 'Chuyển phiếu vào thùng rác? Bạn có thể khôi phục hoặc đọc lại trong 30 ngày trước khi phiếu bị xóa vĩnh viễn.'
+                : 'Đọc lại toàn bộ ảnh của phiếu? Các chỉnh sửa đã lưu trên ảnh vẫn được giữ.'}
+                {action === 'reread' && entry.status === 'confirmed' && ' Phiếu sẽ bị loại khỏi thống kê cho đến khi duyệt lại.'}
+                {dirty && ' Thay đổi chưa lưu sẽ mất.'}</p>
+              <button type="button" disabled={busy} onClick={() => setAction(null)}>{F.actions.cancel}</button>
+              <button type="button" disabled={busy || reading} onClick={() => void reset()}
+                className="rounded-md bg-slate-800 px-3 py-2 font-semibold text-white disabled:opacity-50 dark:bg-slate-700">
+                {action === 'delete' ? 'Xác nhận xóa' : 'Xác nhận đọc lại'}
+              </button>
+            </> : <button type="button" disabled={busy || reading}
+              onClick={() => setAction('reread')} className="flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-medium disabled:opacity-50 dark:border-slate-700">
+              <RotateCcw className="h-3.5 w-3.5" />{reading ? 'Đang đọc lại…' : 'Đọc lại phiếu và ảnh bảo vệ'}
+            </button>}
+          </div>
+        )}
       </div>
 
       {entry.reconciliation ? (
@@ -308,9 +336,9 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
               <RotateCcw className="w-3.5 h-3.5" />{F.actions.restore}
             </button>
           ) : (
-            <button type="button" onClick={() => void dismiss()} disabled={busy} title={F.actions.dismiss}
-              className="h-8 px-2.5 rounded-lg text-xs font-semibold text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30">
-              {P.dismiss}
+            <button type="button" onClick={() => setAction('delete')} disabled={busy || reading || !!action} title={F.actions.dismiss}
+              className="h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30">
+              <Trash2 className="h-3.5 w-3.5" />{P.dismiss}
             </button>
           )}
           {anchor && onOpenInZalo && (

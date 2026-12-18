@@ -1478,6 +1478,9 @@ export interface FuelEntry {
   /** zalo = typed in a chat, zalo_photo = read from a run of photos */
   source: 'zalo' | 'zalo_photo' | 'manual';
   status: FuelStatus;
+  deleted_at?: string;
+  expires_at?: string | null;
+  has_photos?: boolean;
   /** the Zalo messages it was read from (zalo_messages ids), oldest first */
   evidence: number[];
   vehicle_id: number | null;

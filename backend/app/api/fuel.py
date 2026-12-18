@@ -100,6 +100,16 @@ def update_entry(entry_id: int, body: EntryIn, approve: bool = False):
     return _run(fuel.update_entry, entry_id, body.model_dump(exclude_unset=True), approve)
 
 
+@router.post("/entries/{entry_id}/reread")
+def reread_entry(entry_id: int):
+    return _run(fuel.reread_entry, entry_id)
+
+
+@router.delete("/entries/{entry_id}")
+def delete_entry(entry_id: int):
+    return _run(fuel.set_status, entry_id, "dismissed")
+
+
 @router.post("/entries/{entry_id}/status")
 def set_status(entry_id: int, body: StatusIn):
     return _run(fuel.set_status, entry_id, body.status)

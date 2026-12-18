@@ -1300,6 +1300,11 @@ def purge_expired_trash() -> int:
         total += purge_fleet_trash()
     except Exception:
         logger.exception("Could not purge the fleet trash")
+    try:
+        from backend.app.core.fuel import purge_expired_trash as purge_fuel_trash
+        total += purge_fuel_trash()
+    except Exception:
+        logger.exception("Could not purge the fuel trash")
     return total
 
 

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Camera, Check, Clock, FileCheck, FileSearch, RotateCcw, XCircle, FileSpreadsheet, Fuel, Loader2, MessageCircle, Plus, RefreshCw, Search, SlidersHorizontal, X,
+  AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Camera, Check, Clock, FileCheck, FileSearch, RotateCcw, Trash2, FileSpreadsheet, Fuel, Loader2, MessageCircle, Plus, RefreshCw, Search, SlidersHorizontal, X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useToastActions } from '../../context/ToastContext';
@@ -103,6 +103,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [watchOpen, setWatchOpen] = useState(false);
   const [watched, setWatched] = useState<FuelWatchedThread[]>([]);
   const [exportOpen, setExportOpen] = useState(false);
@@ -309,7 +310,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
       id => api.setFuelManualCreatedApi(id, true), F.quick.updated);
     add('unmark', F.quick.unmark, FileCheck, newApp.filter(r => r.manual_created_at),
       id => api.setFuelManualCreatedApi(id, false), F.quick.updated);
-    add('dismiss', F.panel.dismiss, XCircle, targets.filter(r => r.status !== 'dismissed'),
+    add('dismiss', F.panel.dismiss, Trash2, targets.filter(r => r.status !== 'dismissed'),
       id => api.setFuelEntryStatusApi(id, 'dismissed'), F.toast.dismissed, F.actions.dismiss);
     return items;
   };
@@ -331,7 +332,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
   const exportTab: ExportTab = view === 'log' ? 'fuel_log' : 'fuel_stats';
   const exportColumns = useMemo(() => (view === 'log'
     ? [
-      { key: 'STT', label: t.common.stt }, { key: 'at', label: F.cols.at }, { key: 'truck', label: F.cols.truck },
+      { key: 'STT', label: t.common.stt }, { key: 'issued', label: 'Giờ tạo phiếu' }, { key: 'at', label: 'Giờ đổ thực tế' }, { key: 'truck', label: F.cols.truck },
       { key: 'liters', label: F.cols.liters }, { key: 'ticket', label: F.cols.ticket }, { key: 'odo', label: F.cols.odo },
       { key: 'km', label: F.cols.km }, { key: 'lPer100', label: F.cols.lPer100 }, { key: 'sender', label: F.cols.sender },
       { key: 'source', label: F.cols.source }, { key: 'status', label: F.cols.status }, { key: 'warnings', label: F.cols.warnings },
@@ -346,7 +347,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
     if (!exportOpen) return [];
     if (view === 'log') {
       return fillBlanks(rows.filter(r => r.status === 'confirmed' && r.stage === 'filled').map((r, i) => ({
-        STT: i + 1, at: stamp(r.fuel_at), truck: r.truck, liters: r.liters ?? '', ticket: r.ticket_no, odo: r.odo ?? '',
+        STT: i + 1, issued: stamp(r.reconciliation?.issued_at || ''), at: stamp(actualTime(r)), truck: r.truck, liters: r.liters ?? '', ticket: r.ticket_no, odo: r.odo ?? '',
         km: r.interval_km ?? '', lPer100: r.l_per_100km ?? '', sender: r.reconciliation?.guard_name || r.sender_name, source: F.source[r.source],
         status: F.stage[rowState(r)], warnings: r.warnings.map((w) => F.warn[w]).join('; '), note: r.note, raw: r.raw_text,
       })), t.fleet.none);
@@ -437,6 +438,9 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
         <div className="ml-auto shrink-0">
           <div role="toolbar"
             className="inline-flex items-stretch h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 divide-x divide-slate-200 dark:divide-slate-700 overflow-hidden">
+            <button type="button" onClick={() => setTrashOpen(true)} className={`${BTN} text-slate-600 dark:text-slate-300`}>
+              <Trash2 className="h-3.5 w-3.5" />Thùng rác
+            </button>
             <button type="button" onClick={() => setWatchOpen(true)} title={F.watch.hint} className={`${BTN} text-sky-700 dark:text-sky-400`}>
               <MessageCircle className="w-3.5 h-3.5" /><span className="hidden lg:inline">{F.watch.button}</span>
               <span className="min-w-[1.1rem] px-1 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] leading-4 text-center">{watched.length}</span>
@@ -579,7 +583,8 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
                   <tr>
                     <SelectHeader checked={selection.isPageAllSelected(pageRows)} partial={selection.isPagePartiallySelected(pageRows)}
                       disabled={changing || loading} onChange={() => selection.selectPage(pageRows, !selection.isPageAllSelected(pageRows))} />
-                    <SortTh col="at" label={F.cols.at} sort={sort} onSort={toggleSort} />
+                    <th className={TH}>Giờ tạo phiếu</th>
+                    <SortTh col="at" label="Giờ đổ thực tế" sort={sort} onSort={toggleSort} />
                     <SortTh col="truck" label={F.cols.truck} sort={sort} onSort={toggleSort} />
                     <SortTh col="liters" label={F.cols.liters} sort={sort} onSort={toggleSort} right />
                     {ticketCol && <SortTh col="ticket" label={F.cols.ticket} sort={sort} onSort={toggleSort} />}
@@ -593,7 +598,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
                 {days.map((g) => (
                   <tbody key={g.day || 'sorted'} className="divide-y divide-slate-100 dark:divide-slate-800">
                     {g.day && <tr className="bg-slate-50/70 dark:bg-slate-800/40">
-                      <td colSpan={10} className="px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      <td colSpan={9 + Number(ticketCol) + Number(senderCol)} className="px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
                         {dayLabel(g.day)}
                         <span className="ml-2 font-normal text-slate-400">{g.count} {F.summary.tickets} · {nf.format(g.liters)} {F.summary.liters}</span>
                       </td>
@@ -603,7 +608,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
                         {/* the rows to check come first in each day: mark where the handled ones start */}
                         {g.day && i > 0 && isChecked(r) && !isChecked(g.rows[i - 1]) && (
                           <tr aria-hidden>
-                            <td colSpan={10} className="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                            <td colSpan={9 + Number(ticketCol) + Number(senderCol)} className="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
                               {F.summary.checked} · {g.rows.length - i} {F.summary.tickets}
                             </td>
                           </tr>
@@ -635,15 +640,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
       {view === 'log' && rows.length > 0 && <Pagination className="-mt-2 rounded-lg"
         currentPage={currentPage} totalItems={rows.length} pageSize={pageSize} pageSizeOptions={[10, 25, 50, 100]}
         onPageChange={setPage} onPageSizeChange={setPageSize} />}
-      {view === 'log' && !!counts?.dismissed && (
-        <div className="shrink-0 -mt-1 text-right">
-          <button type="button" onClick={() => pickFilter('dismissed')} aria-pressed={filter === 'dismissed'}
-            className={`text-xs ${filter === 'dismissed' ? 'font-semibold text-primary-700' : 'text-slate-500 hover:text-slate-700'}`}>
-            {F.filters.dismissed} ({counts.dismissed})
-          </button>
-        </div>
-      )}
-
+      {trashOpen && <FuelTrash close={() => setTrashOpen(false)} changed={() => void load(true)} />}
       {unreadOpen && <FuelUnread close={() => setUnreadOpen(false)} changed={() => void load(true)} openSource={onOpenInZalo} />}
       {adding && (
         <FuelFormModal entry={null} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); void load(); }} />
@@ -713,7 +710,11 @@ const FuelRow: React.FC<{
         : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'} ${state === 'dismissed' ? 'opacity-50' : ''}`}>
       <SelectCell checked={checked} disabled={disabled} onToggle={onToggle}
         label={tf(t.fleet.bulk.rowLabel, { name: r.ticket_no || r.truck || r.id })} />
-      <td className={`${TD} tabular-nums text-slate-500`}>{clock(r.fuel_at)}</td>
+      <td className={`${TD} tabular-nums text-slate-500`} title={stamp(r.reconciliation?.issued_at || '')}>
+        {r.reconciliation?.issued_at ? (r.reconciliation.issued_at.slice(0, 10) === r.fuel_at.slice(0, 10)
+          ? clock(r.reconciliation.issued_at) : stamp(r.reconciliation.issued_at)) : '—'}
+      </td>
+      <td className={`${TD} tabular-nums text-slate-500`} title={stamp(actualTime(r))}>{clock(actualTime(r)) || '—'}</td>
       <td className={TD} title={plateTitle}>
         <div className="font-semibold text-slate-900 dark:text-slate-50">{r.truck || <span className="text-slate-400">—</span>}</div>
         {category && <div className="text-[10px] uppercase tracking-wide text-slate-400">{category}</div>}
@@ -762,6 +763,8 @@ const FuelRow: React.FC<{
     </tr>
   );
 };
+
+const actualTime = (row: FuelEntry) => row.reconciliation?.guard_sent_at ?? row.fuel_at;
 
 const INPUT = 'w-full h-9 px-3 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500/40';
 
@@ -907,7 +910,7 @@ const FuelWatchModal: React.FC<{ watched: FuelWatchedThread[]; onClose: () => vo
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={F.watch.search} aria-label={F.watch.search}
               className={`${INPUT} pl-9`} />
           </div>
-          <button type="button" onClick={() => void rescan()} disabled={rescanning || !on.size}
+          <button type="button" onClick={() => void rescan()} disabled={rescanning}
             className="h-9 px-3 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5">
             <RefreshCw className={`w-3.5 h-3.5 ${rescanning ? 'animate-spin' : ''}`} />{F.watch.rescan}
           </button>
@@ -970,3 +973,69 @@ const FuelWatchModal: React.FC<{ watched: FuelWatchedThread[]; onClose: () => vo
 };
 
 export default FuelTab;
+
+function FuelTrash({ close, changed }: { close: () => void; changed: () => void }) {
+  const [items, setItems] = useState<FuelEntry[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const { addToast } = useToastActions();
+
+  useEffect(() => {
+    let active = true;
+    api.getFuelEntriesApi({ view: 'dismissed' }).then(result => {
+      if (active) setItems([...result.items].sort((a, b) => (b.deleted_at || '').localeCompare(a.deleted_at || '')));
+    }).catch(e => { if (active) setError(apiError(e, 'Không tải được thùng rác')); });
+    return () => { active = false; };
+  }, []);
+
+  const restore = async (row: FuelEntry, reread = false) => {
+    setBusy(true);
+    setError('');
+    try {
+      if (reread) await api.rereadFuelEntryApi(row.id);
+      else await api.setFuelEntryStatusApi(row.id, 'new');
+      setItems(current => current?.filter(item => item.id !== row.id) ?? []);
+      addToast(reread ? 'Đã khôi phục và đưa ảnh vào hàng đợi đọc lại' : 'Đã khôi phục phiếu', 'success');
+      changed();
+    } catch (e) {
+      setError(apiError(e, 'Không khôi phục được phiếu'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal isOpen title="Thùng rác đổ dầu" onClose={close} maxWidth="max-w-4xl">
+      <p className="mb-4 text-sm text-slate-600 dark:text-slate-300">
+        Phiếu và ảnh lưu trong module đổ dầu sẽ tự động bị xóa vĩnh viễn sau 30 ngày. Tin nhắn và ảnh gốc trên Zalo vẫn được giữ.
+      </p>
+      {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
+      {!items && !error && <p>Đang tải…</p>}
+      {items?.length === 0 && <p className="py-8 text-center text-sm text-slate-500">Thùng rác trống</p>}
+      <ul className="divide-y divide-slate-200 text-sm dark:divide-slate-700 dark:text-slate-100">
+        {items?.map(row => (
+          <li key={row.id} className="flex flex-wrap items-center gap-4 py-3">
+            <div className="min-w-40 flex-1">
+              <p className="font-semibold">{[row.truck, row.ticket_no].filter(Boolean).join(' · ') || `Phiếu #${row.id}`}</p>
+              <p className="text-xs text-slate-500">{stamp(row.fuel_at)} {row.liters != null && `· ${num(row.liters)} L`}</p>
+            </div>
+            <div className="text-xs leading-5">
+              <p>Đã xóa lúc {stamp(row.deleted_at || '')}</p>
+              <p className="text-amber-700 dark:text-amber-300">Xóa vĩnh viễn lúc {stamp(row.expires_at || '')}</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {row.has_photos && <button type="button" disabled={busy} onClick={() => void restore(row, true)}
+                className="rounded-md border px-3 py-2 text-xs font-medium disabled:opacity-50 dark:border-slate-700">
+                Khôi phục và đọc lại
+              </button>}
+              <button type="button" disabled={busy} onClick={() => void restore(row)}
+                className="rounded-md bg-sky-700 px-3 py-2 text-xs font-medium text-white disabled:opacity-50">
+                Khôi phục
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Modal>
+  );
+}

@@ -8,6 +8,7 @@ SLOT_OF = {"ticket": "ticket", "form": "ticket", "plate": "plate", "pump": "pump
 
 
 def reconcile(photos, plate_key, reports=()):
+    photos = list(photos)
     parties = {role: {} for role in ROLES}
     issues = set()
     guards, issued = [], []
@@ -66,8 +67,12 @@ def reconcile(photos, plate_key, reports=()):
         issues.add("plate")
     issuer = next((p for p in issued if p["read"].get("app_kind") == "new"), issued[0] if issued else {})
     info = issuer.get("read", {})
-    sent = max((r["created_at"] for r in reports), default="") or max(
-        (p["created_at"] for p in guards), default="")
+    sent = max((p["created_at"] for p in guards), default="")
+    tickets = [*issued, *guard.get("ticket", []), *(p for p in photos if not p["role"] and p["slot"] == "ticket")]
+    ticket_at = next((p["read"]["at"] for p in tickets
+                      if p["read"].get("at")), "")
+    if any(p.get("status") in ("queued", "reading") for p in photos):
+        issues.add("reading")
     return {
         "state": "waiting" if not guards and not reports and not issues else "review" if issues or missing else "matched",
         "counts": {role: len(slots) for role, slots in parties.items()},
@@ -75,7 +80,7 @@ def reconcile(photos, plate_key, reports=()):
         "actual_liters": figures["liters"], "actual_odo": figures["odo"],
         "actual_plate": figures["plate"], "actual_ticket": figures["ticket_no"],
         "actual_at": next((p["read"]["at"] for p in guard.get("pump", []) if p["read"].get("at")), ""),
-        "issued_at": issuer.get("created_at", ""), "issued_liters": info.get("liters"),
+        "issued_at": ticket_at, "issued_liters": info.get("liters"),
         "issuer": issuer.get("sender_name", ""), "issuer_role": issuer.get("role", ""),
         "guard_name": guards[0]["sender_name"] if guards else "",
         "app_kind": info.get("app_kind", "unknown") if issued else "",

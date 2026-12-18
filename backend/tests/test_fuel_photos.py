@@ -395,7 +395,8 @@ def test_private_ticket_and_guard_text(assigned):
     _send(c, "Phiếu FLM000043044, ODO 35741, 400 lít", "2026-12-16 11:15:05", kind="text", sender="bv")
     [row] = _entries(c)["items"]
     assert row["reconciliation"]["state"] == "matched"
-    assert row["fuel_at"] == "2026-12-16 11:15:05" and row["status"] == "new"
+    assert row["reconciliation"]["issued_at"] == "2026-12-16 09:52:00"
+    assert row["fuel_at"] == "2026-12-16 11:13:55" and row["status"] == "new"
     assert len(row["evidence"]) == 6
 
 
@@ -469,3 +470,78 @@ def test_unread_preview_retry_and_skip_individually(client, monkeypatch):
     assert row["evidence"] == [ids[1]] and row["status"] == "new"
     assert client.post(f"{base}/{ids[1]}/skip").status_code == 409
     assert client.post("/api/v1/fuel/rescan").json()["photos"] == 0
+
+
+def test_reread_and_delete_keep_archived_fuel_sources(assigned, monkeypatch):
+    c = assigned
+    _send(c, "ticket", "2026-12-16 10:00:00", sender="ql")
+    _guard_run(c)
+    [row] = _entries(c)["items"]
+    base = f"/api/v1/fuel/entries/{row['id']}"
+    assert row["reconciliation"]["issued_at"] == "2026-12-16 09:52:00"
+    assert c.post(base + "/status", json={"status": "confirmed"}).is_success
+    original = fp._local_ocr
+    monkeypatch.setattr(fp, "_local_ocr", lambda data: original(data).replace("35741", "35888"))
+    assert c.post(base + "/reread").json() == {"photos": 5}
+    assert _entries(c)["photos"]["reading"] == 5
+    assert c.delete(base).status_code == 409
+    assert c.post(base + "/status", json={"status": "confirmed"}).status_code == 400
+    fp.drain()
+    [fresh] = _entries(c)["items"]
+    assert (fresh["id"], fresh["status"], fresh["odo"]) == (row["id"], "new", 35888)
+    assert fresh["evidence"] == row["evidence"]
+    assert c.delete(base).is_success
+    assert not _entries(c)["items"]
+    assert all(fp.saved_photo(mid) for mid in row["evidence"])
+    assert c.post("/api/v1/fuel/rescan").json()["photos"] == 0
+    [trash] = c.get("/api/v1/fuel/entries?view=dismissed").json()["items"]
+    assert trash["id"] == row["id"] and trash["has_photos"]
+    assert c.post(base + "/reread").json()["photos"] == 5
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 11:25:00")
+    [rebuilt] = _entries(c)["items"]
+    assert rebuilt["id"] == row["id"] and not rebuilt["deleted_at"]
+    assert set(rebuilt["evidence"]) == set(row["evidence"])
+
+
+def test_failed_reread_keeps_prior_reading(assigned, monkeypatch):
+    _guard_run(assigned)
+    [row] = _entries(assigned)["items"]
+    base = f"/api/v1/fuel/entries/{row['id']}"
+    monkeypatch.setattr(fp, "_photo_bytes", lambda msg: (None, "Lỗi tải ảnh"))
+    assert assigned.post(base + "/reread").is_success
+    fp.drain()
+    [fresh] = _entries(assigned)["items"]
+    assert fresh["odo"] == 35741
+    assert fresh["reconciliation"]["issued_at"] == "2026-12-16 09:52:00"
+    assert all(p["photo_status"] == "reread_failed" for p in assigned.get(base + "/evidence").json())
+
+
+def test_trash_restores_approval_and_expires_after_30_days(assigned, monkeypatch):
+    from backend.app.core import database as db, fuel
+    c = assigned
+    _guard_run(c)
+    [row] = _entries(c)["items"]
+    base = f"/api/v1/fuel/entries/{row['id']}"
+    assert c.post(base + "/status", json={"status": "confirmed"}).is_success
+    monkeypatch.setattr(fuel, "now_vn_str", lambda: "2026-12-18 14:20:00")
+    assert c.delete(base).is_success
+    assert _entries(c)["totals"]["liters"] == 0
+    [item] = c.get("/api/v1/fuel/entries?view=dismissed").json()["items"]
+    assert item["expires_at"] == "2027-01-17 14:20:00"
+    assert c.post(base + "/status", json={"status": "new"}).json()["status"] == "confirmed"
+    assert _entries(c)["totals"]["liters"] == 400
+    assert c.post(base + "/status", json={"status": "dismissed"}).is_success
+    monkeypatch.setattr(fuel, "now_vn_str", lambda: "2027-01-17 14:19:59")
+    assert fuel.purge_expired_trash() == 0
+    assert all(fp.saved_photo(mid) for mid in row["evidence"])
+    monkeypatch.setattr(fuel, "now_vn_str", lambda: "2027-01-17 14:20:00")
+    assert db.purge_expired_trash() >= 1
+    assert not c.get("/api/v1/fuel/entries?view=dismissed").json()["items"]
+    assert c.post(base + "/status", json={"status": "new"}).status_code == 404
+    with db.get_connection() as conn:
+        for mid in row["evidence"]:
+            assert conn.execute("SELECT 1 FROM zalo_messages WHERE id=?", (mid,)).fetchone()
+            for table in ("fuel_photos", "fuel_photo_files", "fuel_photo_labels", "fuel_guard_reports"):
+                assert not conn.execute(f"SELECT 1 FROM {table} WHERE message_id=?", (mid,)).fetchone()
+    assert c.post("/api/v1/fuel/rescan").json()["photos"] == 0

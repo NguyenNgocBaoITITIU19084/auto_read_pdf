@@ -10,6 +10,8 @@ vi.mock('../../context/ToastContext', () => ({ useToastActions: () => ({ addToas
 vi.mock('../common/ExportModal', () => ({ ExportModal: () => null }));
 
 const api = {
+  rereadFuelEntryApi: vi.fn(),
+  deleteFuelEntryApi: vi.fn(),
   getUnreadFuelPhotos: vi.fn(),
   resolveUnreadFuelPhoto: vi.fn(),
   getFuelEntriesApi: vi.fn(),
@@ -23,6 +25,8 @@ const api = {
   setFuelRolesApi: vi.fn(),
 };
 vi.mock('../../services/api', () => ({
+  rereadFuelEntryApi: (id: number) => api.rereadFuelEntryApi(id),
+  deleteFuelEntryApi: (id: number) => api.deleteFuelEntryApi(id),
   getUnreadFuelPhotos: (...a: unknown[]) => api.getUnreadFuelPhotos(...a),
   resolveUnreadFuelPhoto: (...a: unknown[]) => api.resolveUnreadFuelPhoto(...a),
   fuelEvidenceImageUrl: (id: number) => `/fuel/evidence/${id}/image`,
@@ -336,7 +340,7 @@ it('changes status from the row menu and prevents approval before the guard repo
   fireEvent.contextMenu(await screen.findByText(waiting.ticket_no));
   expect(screen.getByRole('menuitem', { name: /Duyệt và ghi/ })).toBeDisabled();
   expect(screen.queryByRole('dialog')).toBeNull();
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Bỏ dòng' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Xóa' }));
   expect(api.setFuelEntryStatusApi).toHaveBeenCalledWith(waiting.id, 'dismissed');
   await waitFor(() => expect(api.getFuelEntriesApi).toHaveBeenCalledTimes(2));
   fireEvent.contextMenu(screen.getByText(mismatch.ticket_no));
@@ -419,11 +423,11 @@ it('selects a range across pages and keeps right-click outside the selection loc
   fireEvent.click(screen.getByRole('checkbox', { name: 'Chọn ROW-2' }), { shiftKey: true });
   expect(screen.getByText('Đã chọn 3 phiếu')).toBeVisible();
   fireEvent.contextMenu(screen.getByText('ROW-1'));
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Bỏ dòng' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Xóa' }));
   await waitFor(() => expect(api.getFuelEntriesApi).toHaveBeenCalledTimes(2));
   expect(api.setFuelEntryStatusApi.mock.calls).toEqual([[1, 'dismissed']]);
   fireEvent.contextMenu(screen.getByText('ROW-2'));
-  fireEvent.click(screen.getByRole('menuitem', { name: /3\/3.*Bỏ dòng/ }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /3\/3.*Xóa/ }));
   await waitFor(() => expect(api.getFuelEntriesApi).toHaveBeenCalledTimes(3));
   expect(api.setFuelEntryStatusApi.mock.calls.slice(1)).toEqual([[4, 'dismissed'], [3, 'dismissed'], [2, 'dismissed']]);
   expect(screen.queryByText('Đã chọn 3 phiếu')).toBeNull();
@@ -462,7 +466,7 @@ it('selects all five filtered pages for one bulk action and clears selection on 
   fireEvent.click(screen.getByRole('button', { name: '5' }));
   expect(screen.getByRole('checkbox', { name: 'Chọn MATCH-1' })).toBeChecked();
   fireEvent.contextMenu(screen.getByText('MATCH-1'));
-  fireEvent.click(screen.getByRole('menuitem', { name: /43\/43.*Bỏ dòng/ }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /43\/43.*Xóa/ }));
   await waitFor(() => expect(api.setFuelEntryStatusApi).toHaveBeenCalledTimes(43));
   expect(api.setFuelEntryStatusApi.mock.calls).toEqual(matched.slice().reverse().map(r => [r.id, 'dismissed']));
 });
@@ -582,4 +586,36 @@ describe('LitresChart', () => {
     expect(within(chart).getAllByRole('listitem')).toHaveLength(3);
     expect(within(chart).getByTitle('12/2026: 400 lít')).toBeInTheDocument();
   });
+});
+
+it.each([
+  ['Đọc lại phiếu và ảnh bảo vệ', 'Xác nhận đọc lại', api.rereadFuelEntryApi],
+  ['Xóa', 'Xác nhận xóa', api.deleteFuelEntryApi],
+] as const)('shows both timestamps and confirms %s', async (label, confirmation, request) => {
+  api.getFuelEvidenceApi.mockResolvedValue([{ id: 10, msg_type: 'image', read: {}, kind_label: 'Ảnh' }]);
+  api.getFuelEntriesApi.mockResolvedValue(response([{
+    ...newAppTicket, reconciliation: { ...newAppTicket.reconciliation!, issued_at: '2026-12-16 09:52:00' },
+  }]));
+  render(<FuelTab focus={{ id: 1 }} />);
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(dialog.getByText('16/12/2026 09:52')).toBeVisible();
+  expect(dialog.getByText('16/12/2026 11:53')).toBeVisible();
+  fireEvent.click(dialog.getByRole('button', { name: label }));
+  expect(request).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole('button', { name: confirmation }));
+  await waitFor(() => expect(request).toHaveBeenCalledWith(1));
+});
+
+it('restores a ticket from trash without applying the current log filters', async () => {
+  api.getFuelEntriesApi.mockImplementation(async ({ view }) => response(view === 'dismissed' ? [
+    entry({ status: 'dismissed', deleted_at: '2026-12-18 14:20:00', expires_at: '2027-01-17 14:20:00', has_photos: true }),
+  ] : []));
+  render(<FuelTab />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Thùng rác' }));
+  expect(await screen.findByText('Xóa vĩnh viễn lúc 17/01/2027 14:20')).toBeVisible();
+  expect(api.getFuelEntriesApi).toHaveBeenCalledWith({ view: 'dismissed' });
+  expect(screen.getByRole('button', { name: 'Khôi phục và đọc lại' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Khôi phục' }));
+  expect(await screen.findByText('Thùng rác trống')).toBeVisible();
+  expect(api.setFuelEntryStatusApi).toHaveBeenCalledWith(1, 'new');
 });
