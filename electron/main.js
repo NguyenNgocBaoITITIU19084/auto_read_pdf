@@ -24,6 +24,7 @@ const updater = require('./updater');
 const { createNotifier } = require('./notifier');
 const { setupWindowsToasts } = require('./win_toast');
 const { createZaloBridge } = require('./zalo_bridge');
+const { raiseIncomingChat } = require('./zalo_chat_windows');
 
 const APP_NAME = 'Auto Read PDF Pro';
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
@@ -140,6 +141,7 @@ function sendToRenderer(channel, payload) {
     for (const w of chatWindows.values()) {
       if (!w.isDestroyed()) w.webContents.send(channel, payload);
     }
+    if (channel === 'zalo-message-received') raiseIncomingChat(chatWindows, payload);
   }
 }
 
@@ -175,6 +177,7 @@ function openZaloChatWindow(threadId, title) {
     },
   });
   chatWindows.set(threadId, win);
+  win.on('focus', () => win.flashFrame(false));
   const wc = win.webContents;
   win.on('closed', () => {
     if (chatWindows.get(threadId) === win) chatWindows.delete(threadId);

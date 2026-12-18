@@ -83,6 +83,10 @@ export const NotificationDetailModal: React.FC<Props> = ({ onNavigateTab }) => {
           <CutoffReminderDetail item={item} />
         ) : isAutoImport ? (
           <AutoImportDetail item={item} />
+        ) : item.kind === 'fuel_review' ? (
+          <ul className="list-disc space-y-1 rounded-lg bg-amber-50 py-3 pl-7 pr-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+            {info.warnings?.length ? info.warnings.map(code => <li key={code}>{t.fuel.warn[code] || code}</li>) : <li>{item.new_value}</li>}
+          </ul>
         ) : item.kind === 'fuel_manual' && info.photo_id ? (
           <img className="mx-auto max-h-[48vh] object-contain" alt="Ảnh phiếu app mới" src={fuelEvidenceImageUrl(info.photo_id)} />
         ) : isFleet ? (

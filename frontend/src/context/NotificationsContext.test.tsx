@@ -51,6 +51,21 @@ describe('NotificationsProvider', () => {
     vi.restoreAllMocks();
   });
 
+  it('groups newly discovered fuel reviews on startup and never replays them on the next poll', async () => {
+    const alerts = Array.from({ length: 6 }, (_, i) => note(10 + i, {
+      kind: 'fuel_review', nav_tab: 'fuel', detail: { subject: '51C-123.45' },
+    }));
+    getNotifications.mockResolvedValueOnce({ ...reply([...alerts, note(1)]), new_fuel_reviews: alerts.map(n => n.id) });
+    const { result } = renderHook(() => useNotifications(), { wrapper });
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith('Có 6 phiếu đổ dầu cần kiểm tra', 'info'));
+    getNotifications.mockResolvedValueOnce(reply(alerts));
+    await act(async () => { await result.current.refresh(); });
+    expect(addToast).toHaveBeenCalledTimes(1);
+    getNotifications.mockResolvedValueOnce(reply([{ ...alerts[0], id: 16 }, ...alerts]));
+    await act(async () => { await result.current.refresh(); });
+    expect(addToast).toHaveBeenLastCalledWith('Phiếu đổ dầu cần kiểm tra · 51C-123.45', 'info');
+  });
+
   it('loads on mount without toasting what already exists', async () => {
     getNotifications.mockResolvedValue(reply([note(5), note(4)]));
     const { result } = renderHook(() => useNotifications(), { wrapper });

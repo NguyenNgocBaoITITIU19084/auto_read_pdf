@@ -35,7 +35,7 @@ const NotificationsContext = createContext<NotificationsValue | null>(null);
 
 /**
  * Change notifications (vessel times / container events) recorded by the backend.
- * Polls while the window is visible and right after each auto-sync run; the first load never toasts.
+ * Polls while the window is visible and right after each auto-sync run; the first load skips existing alerts.
  */
 export const NotificationsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t, autoSyncStatus } = useApp();
@@ -82,12 +82,23 @@ export const NotificationsProvider: React.FC<{ children: React.ReactNode }> = ({
       setBookingLinksSeq(res.booking_links_seq ?? 0);
       const maxId = res.items.reduce((m, n) => Math.max(m, n.id), 0);
       const seen = seenMaxRef.current;
-      if (seen !== null && document.visibilityState === 'visible') {
-        const fresh = res.items.filter((n) => n.id > seen && !n.read).sort((a, b) => a.id - b.id);
-        if (fresh.length > MAX_INDIVIDUAL_TOASTS) {
-          addToastRef.current(tf(tRef.current.notifications.toastMany, { count: fresh.length }), 'info');
+      if (document.visibilityState === 'visible') {
+        // The first poll may itself discover tickets that need review. Skip pre-existing notifications.
+        const discovered = new Set(res.new_fuel_reviews);
+        const fresh = res.items.filter(n => !n.read && (seen === null ? discovered.has(n.id) : n.id > seen))
+          .sort((a, b) => a.id - b.id);
+        const reviews = fresh.filter(n => n.kind === 'fuel_review');
+        const others = fresh.filter(n => n.kind !== 'fuel_review');
+        const reviewCount = Math.max(reviews.length, discovered.size);
+        if (reviewCount > 1) {
+          addToastRef.current(tf(tRef.current.notifications.fuelReviewMany, { count: reviewCount }), 'info');
+        } else if (reviews.length) {
+          addToastRef.current(notificationTitle(reviews[0], tRef.current), 'info');
+        }
+        if (others.length > MAX_INDIVIDUAL_TOASTS) {
+          addToastRef.current(tf(tRef.current.notifications.toastMany, { count: others.length }), 'info');
         } else {
-          fresh.forEach((n) => addToastRef.current(notificationTitle(n, tRef.current), 'info'));
+          others.forEach((n) => addToastRef.current(notificationTitle(n, tRef.current), 'info'));
         }
         if (fresh.length) announce(fresh.map((n) => n.id));
       }

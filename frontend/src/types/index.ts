@@ -350,6 +350,7 @@ export interface StorageUsage {
   items: StorageItem[];
 }
 
+export type FuelFocus = { id: number } | FuelDashboardFocus | { view: 'review'; days?: undefined };
 export type FuelDashboardFocus = { days: 7 | 30; view: 'stats' | 'waiting' | 'pending' | 'review'; truck?: string };
 
 export interface DashboardFuelPeriod {
@@ -1038,7 +1039,7 @@ export type NotificationKind =
   | 'booking_cutoff'
   /** the daily summary of today's cut-offs (detail.today / late / tomorrow / items) */
   | 'morning_brief'
-  | 'fuel_manual'
+  | 'fuel_manual' | 'fuel_review'
   /** PDFs read from the watched folder (detail.imported / detail.skipped) */
   | 'booking_auto_import'
   /** truck registration / insurance or driving licences about to expire (detail.documents) */
@@ -1087,6 +1088,7 @@ export interface AppNotification {
     date?: string; today?: number; late?: number; tomorrow?: number; vessels_today?: number; items?: BriefItem[];
     collections?: { name: string; today: number; late: number; tomorrow: number }[];
     photo_id?: number;
+    subject?: string; warnings?: FuelWarning[];
     // booking_auto_import (count = bookings added)
     skipped_count?: number; imported?: AutoImportNoticeItem[]; skipped?: AutoImportNoticeItem[];
     // fleet_expiry (count = documents; expired = how many of them already expired)

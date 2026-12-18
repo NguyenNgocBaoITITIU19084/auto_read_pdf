@@ -4,6 +4,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from backend.app.core import fuel
 from backend.app.core.database import (
     claim_os_notifications, clear_notifications, get_notification_bookings, get_notification_settings, list_notifications,
     mark_notifications_read, record_test_notification, set_notification_settings, booking_links_seq,
@@ -33,12 +34,21 @@ def _settings_payload() -> dict:
             "brief_time": s["brief_time"]}
 
 
+def _sync_fuel_reviews() -> list[int]:
+    try:
+        return fuel.notify_reviews()
+    except Exception:
+        logger.exception("Could not check fuel tickets for review")
+        return []
+
+
 @router.get("")
 def get_notifications(limit: int = Query(50, ge=1, le=500), unread_only: bool = Query(False)):
     """Newest first, with the total number of unread ones. Polled here so open screens reload even with the matching
     notification switched off: `auto_import_seq` goes up whenever the folder auto-import added bookings,
     `booking_links_seq` whenever bookings may have met new ePort vessel schedules."""
-    return {**list_notifications(limit, unread_only), "auto_import_seq": import_seq(),
+    new_reviews = _sync_fuel_reviews()
+    return {**list_notifications(limit, unread_only), "new_fuel_reviews": new_reviews, "auto_import_seq": import_seq(),
             "booking_links_seq": booking_links_seq()}
 
 
@@ -64,6 +74,7 @@ def clear(read_only: bool = Query(True)):
 @router.post("/claim-os")
 def claim_os():
     """For the desktop app only: takes the background notifications not yet shown as a system popup (each is returned once)."""
+    _sync_fuel_reviews()
     return claim_os_notifications()
 
 

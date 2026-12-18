@@ -2971,8 +2971,12 @@ def _summarize_for_os(rows: list[dict]) -> dict:
         cd.VESSEL_OPEN_GATE: "tàu đổi giờ mở cổng hạ", cd.VESSEL_ETA: "tàu đổi ETA", cd.VESSEL_ETD: "tàu đổi ETD",
         cd.VESSEL_SCHEDULE: "tàu đổi lịch",
         cd.BOOKING_CUTOFF: "nhắc cut-off", cd.MORNING_BRIEF: "bản tin sáng", "fuel_manual": "phiếu cần tạo trên app cũ",
+        "fuel_review": "phiếu đổ dầu cần kiểm tra",
     }
-    body = " · ".join(f"{counts[k]} {words.get(k, k)}" for k in (cd.VESSEL_SCHEDULE, *cd.ALL_KINDS, "fuel_manual") if k in counts)
+    body = " · ".join(f"{counts[k]} {words.get(k, k)}" for k in (cd.VESSEL_SCHEDULE, *cd.ALL_KINDS, "fuel_manual", "fuel_review") if k in counts)
+    if len(counts) == 1 and "fuel_review" in counts:
+        return {"title": body, "body": "Mở sổ đổ dầu để kiểm tra", "count": len(rows),
+                "nav_tab": "fuel", "nav_query": "review", "notification_id": None}
     first = rows[0]
     only_reminders = all(r["kind"] in cd.REMINDER_KINDS for r in rows)
     return {"title": f"{len(rows)} {'nhắc việc' if only_reminders else 'thay đổi mới'}", "body": body, "count": len(rows),

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Anchor, BarChart3, Box, Layers, Ship } from 'lucide-react';
+import { Anchor, Box, Layers, Ship } from 'lucide-react';
 import { DashboardDistributions, DistributionItem } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { ValueBadge } from '../common/ValueBadge';
@@ -31,22 +31,12 @@ const ProgressBarItem: React.FC<{ item: DistributionItem; barClass: string; badg
   </div>
 );
 
-export const BreakdownCharts: React.FC<BreakdownChartsProps> = React.memo(({ distributions, loading = false }) => {
+export function useBreakdownCharts({ distributions, loading }: BreakdownChartsProps) {
   const { t } = useApp();
   const d = t.dashboard.distributions;
 
-  if (loading) {
-    return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {[...Array(4)].map((_, i) => (
-          <div key={i} className="h-52 rounded-xl bg-slate-200 dark:bg-slate-800 animate-pulse" />
-        ))}
-      </div>
-    );
-  }
-
   const cards: {
-    key: string; title: string; icon: React.ReactNode; items: DistributionItem[]; count: string;
+    key: 'carriers' | 'sites' | 'equipment' | 'events'; title: string; icon: React.ReactNode; items: DistributionItem[]; count: string;
     barClass: string; badgeTable: BadgeTable; badgeColumn: string;
   }[] = [
     {
@@ -71,35 +61,27 @@ export const BreakdownCharts: React.FC<BreakdownChartsProps> = React.memo(({ dis
     },
   ];
 
-  return (
-    <section className="space-y-2.5">
-      <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
-        <BarChart3 className="w-4 h-4 text-primary-600 dark:text-primary-400" />
-        {d.title}
-      </h3>
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {cards.map((c) => (
-          <div key={c.key} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
-            <div className="flex items-center justify-between gap-2 pb-2.5 mb-3 border-b border-slate-100 dark:border-slate-800">
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 min-w-0">
-                {c.icon}
-                <span className="truncate">{c.title}</span>
-              </span>
-              <span className="text-[11px] text-slate-400 shrink-0">{tf(c.count, { n: c.items.length })}</span>
-            </div>
-            {c.items.length === 0 ? (
-              <p className="text-xs text-slate-400 py-6 text-center">{d.noData}</p>
-            ) : (
-              <div className="space-y-2.5 max-h-44 overflow-y-auto pr-1">
-                {c.items.map((item) => (
-                  <ProgressBarItem key={item.name} item={item} barClass={c.barClass} badgeTable={c.badgeTable} badgeColumn={c.badgeColumn} />
-                ))}
-              </div>
-            )}
+  return cards.map(c => ({
+    id: c.key, label: c.title,
+    content: loading ? <div className="h-52 rounded-xl bg-slate-200 dark:bg-slate-800 animate-pulse" /> : (
+      <div key={c.key} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
+        <div className="flex items-center justify-between gap-2 pb-2.5 mb-3 border-b border-slate-100 dark:border-slate-800">
+          <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 min-w-0">
+            {c.icon}
+            <span className="truncate">{c.title}</span>
+          </span>
+          <span className="text-[11px] text-slate-400 shrink-0">{tf(c.count, { n: c.items.length })}</span>
+        </div>
+        {c.items.length === 0 ? (
+          <p className="text-xs text-slate-400 py-6 text-center">{d.noData}</p>
+        ) : (
+          <div className="space-y-2.5 max-h-44 overflow-y-auto pr-1">
+            {c.items.map((item) => (
+              <ProgressBarItem key={item.name} item={item} barClass={c.barClass} badgeTable={c.badgeTable} badgeColumn={c.badgeColumn} />
+            ))}
           </div>
-        ))}
+        )}
       </div>
-    </section>
-  );
-});
-BreakdownCharts.displayName = 'BreakdownCharts';
+    ),
+  }));
+}

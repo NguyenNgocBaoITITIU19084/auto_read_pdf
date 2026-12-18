@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Globe, Layers, Radio, RefreshCw, Sparkles } from 'lucide-react';
+import { Globe, Layers, LayoutGrid, Radio, RefreshCw, Sparkles } from 'lucide-react';
 import type { DashboardSummary, FuelDashboardFocus } from '../../types';
 import { TabId } from '../common/Tabs';
 import { getDashboardSummaryApi } from '../../services/api';
 import { useApp } from '../../context/AppContext';
-import { KPICards } from './KPICards';
+import { DashboardLayout, type DashboardWidget } from './DashboardLayout';
+import { useKPICards } from './KPICards';
 import { AlertsSection } from './AlertsSection';
-import { BreakdownCharts } from './BreakdownCharts';
+import { useBreakdownCharts } from './BreakdownCharts';
 import { ResourceMonitor } from './ResourceMonitor';
 import { MessagingCard } from './MessagingCard';
 import { FuelOverview } from './FuelOverview';
@@ -77,6 +78,31 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({ onNavigateTab, onOpe
   }, [cacheKey, fetchSummary]);
 
   const firstLoad = !summary;
+  const [editing, setEditing] = useState(false);
+  const kpis = useKPICards({ kpis: summary?.kpis || EMPTY_KPIS, fleet: summary?.fleet, loading: firstLoad });
+  const charts = useBreakdownCharts({ distributions: summary?.distributions || EMPTY_DISTRIBUTIONS, loading: firstLoad });
+  const d = t.dashboard;
+  // Flex bases account for the 1rem gaps. Mixed rows expand to use the available space.
+  const half = 'basis-full sm:basis-[calc(50%-0.5rem)]';
+  const quarter = half + ' xl:basis-[calc(25%-0.75rem)]';
+  const small = summary?.fleet ? half + ' xl:basis-[calc(20%-0.8rem)]' : quarter;
+  const widgets: DashboardWidget[] = [
+    { id: 'bookings', label: d.kpis.bookingsTitle, width: small, content: kpis.bookings },
+    { id: 'customs', label: d.kpis.customsTitle, width: small, content: kpis.customs },
+    { id: 'yard', label: d.kpis.yardTitle, width: small, content: kpis.yard },
+    { id: 'watchlist', label: d.kpis.watchlistTitle, width: small, content: kpis.watchlist },
+    { id: 'fleet', label: d.kpis.fleetTitle, width: small, content: kpis.fleet },
+    { id: 'alerts', label: d.alerts.title, width: 'basis-full lg:basis-[calc(66.66%-0.5rem)] xl:basis-[calc(75%-0.25rem)]',
+      content: <AlertsSection alerts={summary?.alerts || EMPTY_ALERTS} fleet={summary?.fleet} onNavigateTab={onNavigateTab} loading={firstLoad} /> },
+    { id: 'messaging', label: d.messaging.title, width: 'basis-full lg:basis-[calc(33.33%-0.5rem)] xl:basis-[calc(25%-0.75rem)]',
+      content: summary?.messaging ? <MessagingCard messaging={summary.messaging} onNavigateTab={onNavigateTab} />
+        : <div className="min-h-[200px] animate-pulse rounded-xl bg-slate-200 dark:bg-slate-800" /> },
+    { id: 'fuel', label: d.fuel.title, width: 'basis-full',
+      content: summary?.fuel !== undefined && <FuelOverview fuel={summary.fuel} open={onOpenFuel ?? (() => onNavigateTab('fuel'))} /> },
+    ...charts.map(chart => ({ ...chart, width: quarter })),
+    { id: 'storage', label: d.storage.title, width: 'basis-full lg:basis-[calc(50%-0.5rem)]', content: <StorageCard /> },
+    { id: 'resources', label: d.resources.title, width: 'basis-full lg:basis-[calc(50%-0.5rem)]', content: <ResourceMonitor onBackendRestarted={fetchSummary} /> },
+  ];
   const scopeName = scopeMode === 'all' ? t.dashboard.scopeAll : (activeCollection?.name || t.dashboard.scopeCurrent);
 
   const scopeBtn = (active: boolean) =>
@@ -119,6 +145,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({ onNavigateTab, onOpe
               <span className="max-w-[140px] truncate">{activeCollection ? activeCollection.name : t.dashboard.scopeCurrent}</span>
             </button>
           </div>
+          {!editing && <button type="button" onClick={() => setEditing(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700">
+            <LayoutGrid className="h-3.5 w-3.5" />{d.layout.edit}
+          </button>}
           <button
             type="button"
             onClick={fetchSummary}
@@ -133,41 +163,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({ onNavigateTab, onOpe
         </div>
       </div>
 
-      {/* KPIs */}
-      <div>
-        <KPICards kpis={summary?.kpis || EMPTY_KPIS} fleet={summary?.fleet} loading={firstLoad} />
-      </div>
-
-      {/* What needs handling: operational alerts (main) + messages waiting in Zalo / Gmail (side), same height */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 xl:grid-cols-4 gap-4 items-stretch">
-        <div className="lg:col-span-2 xl:col-span-3 min-w-0">
-          <AlertsSection alerts={summary?.alerts || EMPTY_ALERTS} fleet={summary?.fleet} onNavigateTab={onNavigateTab} loading={firstLoad} />
-        </div>
-        <div className="min-w-0">
-          {summary?.messaging
-            ? <MessagingCard messaging={summary.messaging} onNavigateTab={onNavigateTab} />
-            : <div className="h-full min-h-[200px] rounded-xl bg-slate-200 dark:bg-slate-800 animate-pulse" />}
-        </div>
-      </div>
-
-      {summary?.fuel !== undefined && (
-        <FuelOverview fuel={summary.fuel} open={onOpenFuel ?? (() => onNavigateTab('fuel'))} />
-      )}
-
-      {/* Distributions */}
-      <div>
-        <BreakdownCharts distributions={summary?.distributions || EMPTY_DISTRIBUTIONS} loading={firstLoad} />
-      </div>
-
-      {/* The app itself: disk used by its data, and CPU / RAM. Both read on their own, independent of the scope */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-        <div className="min-w-0">
-          <StorageCard />
-        </div>
-        <div className="min-w-0">
-          <ResourceMonitor onBackendRestarted={fetchSummary} />
-        </div>
-      </div>
+      <DashboardLayout widgets={widgets} editing={editing} finish={() => setEditing(false)} />
     </div>
   );
 };

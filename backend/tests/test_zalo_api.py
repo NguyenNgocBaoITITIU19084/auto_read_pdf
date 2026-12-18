@@ -51,7 +51,7 @@ def test_zalo_incoming_auto_matches_driver_and_deduplicates(client):
     assert d1["conversation"]["driver_id"] == driver_id
     assert d1["conversation"]["driver_name"] == "Nguyễn Văn A"
     assert d1["conversation"]["unread_count"] == 1
-    assert d1["conversation"]["needs_attention"] == 1
+    assert d1["conversation"]["needs_attention"] == 0
 
     # Duplicate msg_id should not double-count unread or insert twice
     r2 = client.post("/api/v1/zalo/messages/incoming", json=payload)
@@ -88,6 +88,27 @@ def test_zalo_incoming_auto_matches_driver_and_deduplicates(client):
     assert one.status_code == 200
     assert one.json()["driver_name"] == "Nguyễn Văn A"
     assert client.get("/api/v1/zalo/conversations/no_such_thread").status_code == 404
+
+
+def test_pending_is_manual_and_independent_of_unread(client):
+    url = "/api/v1/zalo/conversations/manual"
+    pending = "/api/v1/zalo/conversations?filter=pending"
+
+    def message(msg_id, endpoint="incoming"):
+        payload = {"thread_id": "manual", "msg_id": msg_id, "content": "Alo"}
+        return client.post(f"/api/v1/zalo/messages/{endpoint}", json=payload).json()["conversation"]
+
+    message("first")
+    assert message("second")["unread_count"] == 2
+    assert client.get(pending).json()["counts"]["pending"] == 0
+    assert client.patch(url, json={"needs_attention": True}).json()["needs_attention"] == 1
+    assert client.post(url + "/read").json()["needs_attention"] == 1
+    assert message("reply", "outgoing")["needs_attention"] == 1
+    assert message("third")["needs_attention"] == 1
+    assert client.get(pending).json()["counts"]["pending"] == 1
+    client.patch(url, json={"needs_attention": False})
+    assert message("fourth")["needs_attention"] == 0
+    assert client.get(pending).json()["items"] == []
 
 
 def test_zalo_outgoing_and_template_crud(client):

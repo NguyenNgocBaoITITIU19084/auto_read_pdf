@@ -14,7 +14,7 @@ import json
 import logging
 import re
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from statistics import median
 from typing import Any, Optional
 
@@ -91,7 +91,7 @@ def create_fuel_tables(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(fuel_entries)")}
     for name, kind in (("deleted_at", "TEXT NOT NULL DEFAULT ''"), ("previous_status", "TEXT NOT NULL DEFAULT 'new'"),
                        ("manual_created_at", "TEXT NOT NULL DEFAULT ''"), ("group_id", "TEXT NOT NULL DEFAULT ''"),
-                       ("reminded", "INTEGER NOT NULL DEFAULT 0")):
+                       ("reminded", "INTEGER NOT NULL DEFAULT 0"), ("review_notified", "INTEGER NOT NULL DEFAULT 0")):
         if name not in cols:
             conn.execute(f"ALTER TABLE fuel_entries ADD COLUMN {name} {kind}")
     # Give legacy dismissed rows a full recovery period from the upgrade.
@@ -674,7 +674,7 @@ def purge_expired_trash() -> int:
             ids = set(_evidence(row))
             ids.update(mid for mid, in conn.execute("SELECT message_id FROM fuel_photos WHERE entry_id=?", (entry_id,)))
             conn.execute("DELETE FROM fuel_entries WHERE id=?", (entry_id,))
-            conn.execute("DELETE FROM notifications WHERE kind='fuel_manual' AND nav_query=?", (str(entry_id),))
+            conn.execute("DELETE FROM notifications WHERE kind IN ('fuel_manual','fuel_review') AND nav_query=?", (str(entry_id),))
             conn.execute("DELETE FROM fuel_photos WHERE entry_id=?", (entry_id,))
             owned = [(mid,) for mid in ids if not entry_for_message(conn, mid)]
             for table in ("fuel_photo_files", "fuel_photo_labels", "fuel_guard_reports"):
@@ -937,6 +937,8 @@ def update_entry(entry_id: int, body: dict, approve: bool = False) -> dict:
         if approve:
             _confirm_figures(conn, entry_id, data)
         data["status"] = "confirmed" if approve else "new"
+        if approve:
+            _resolve_review(conn, entry_id)
         cur = conn.execute(f"UPDATE fuel_entries SET {', '.join(f'{k} = ?' for k in data)} WHERE id = ? AND status!='dismissed';",
                            (*data.values(), entry_id))
         if cur.rowcount == 0:
@@ -969,6 +971,8 @@ def set_status(entry_id: int, status: str) -> dict:
             figures.update(previous_status=current[0], deleted_at=now)
         if status == "confirmed":
             _confirm_figures(conn, entry_id, figures)
+        if status in ("confirmed", "dismissed"):
+            _resolve_review(conn, entry_id)
         cur = conn.execute(f"UPDATE fuel_entries SET {', '.join(f'{key} = ?' for key in figures)} WHERE id = ?;",
                            (*figures.values(), entry_id))
         if cur.rowcount == 0:
@@ -1231,6 +1235,56 @@ def list_entries(date_from: str = "", date_to: str = "", view: str = "all",
     rows = [r for r in rows if ENTRY_VIEWS.get(view, ENTRY_VIEWS["all"])(r)]
     rows.sort(key=lambda r: (r["fuel_at"], r["id"]), reverse=True)
     return {"items": rows, "counts": counts, "totals": totals, "filter_options": options, **extra}
+
+
+def _resolve_review(conn, entry_id: int) -> None:
+    conn.execute("UPDATE fuel_entries SET review_notified=0 WHERE id=?", (entry_id,))
+    conn.execute("""UPDATE notifications SET read_at=? WHERE kind='fuel_review'
+                    AND nav_query=? AND read_at IS NULL""", (now_vn_str(), str(entry_id)))
+
+
+def notify_reviews() -> list[int]:
+    """Both desktop and browser pollers can discover a transition. Claim it once per ticket."""
+    from backend.app.core import database as db
+    with _conn() as conn:
+        if not conn.execute("SELECT 1 FROM fuel_entries WHERE status='new' OR review_notified=1 LIMIT 1").fetchone():
+            return []
+    changes = [r for r in _derived() if bool(r["review_notified"]) != r["needs_review"]
+               and "reading" not in r.get("reconciliation", {}).get("issues", [])]
+    if not changes:
+        return []
+    added = []
+    stamp = now_vn_str()
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for r in changes:
+            entry_id = r["id"]
+            if not conn.execute("""UPDATE fuel_entries SET review_notified=?
+                    WHERE id=? AND review_notified=? AND status=? AND updated_at=?""",
+                    (int(r["needs_review"]), entry_id, r["review_notified"], r["status"], r["updated_at"])).rowcount:
+                continue
+            if not r["needs_review"]:
+                _resolve_review(conn, entry_id)
+                continue
+            subject = " · ".join(filter(None, [r["truck"], r["ticket_no"]])) or f"#{entry_id}"
+            reason = next((text for code, text in (
+                ("duplicate_ticket", "Số phiếu bị trùng"), ("recalled", "Tin nhắn đã bị thu hồi"),
+                ("guard_late", "Quá 6 giờ bảo vệ chưa báo đổ"), ("liters_mismatch", "Số lít không khớp"),
+                ("odo_mismatch", "ODO không khớp"), ("odo_backwards", "ODO không tăng"),
+                ("unknown_plate", "Xe không có trong đội xe"), ("unusual_consumption", "Tiêu hao bất thường"),
+                ("missing_ticket", "Thiếu số phiếu"), ("missing_plate", "Thiếu số xe"),
+                ("missing_liters", "Thiếu số lít"), ("missing_odo", "Thiếu ODO"),
+            ) if code in r["warnings"]), "Cần đối chiếu chứng từ")
+            db._insert_notification(conn, None, {
+                "kind": "fuel_review", "entity_key": str(entry_id),
+                "title": f"Phiếu đổ dầu cần kiểm tra · {subject}", "new": reason,
+                "nav_tab": "fuel", "nav_query": str(entry_id),
+                "detail": {"subject": subject, "warnings": r["warnings"]},
+            }, db.NOTIFY_SOURCE_AUTO, stamp)
+            added.append(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        if added:
+            db._trim_notifications(conn, datetime.fromisoformat(stamp))
+    return added
 
 
 def review_count() -> int:

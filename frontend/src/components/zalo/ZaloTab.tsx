@@ -579,6 +579,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     }
   }, [filter, search, labelFilter, onUnreadCountChange]);
 
+  const deferredReadThread = useRef<string | null>(null);
+
   // `silent` refreshes an already open chat (new message arrived) without the loading placeholder.
   const loadMessages = useCallback(
     async (threadId: string, conv?: ZaloConversation | null, silent = false) => {
@@ -613,6 +615,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             if (selectedThreadIdRef.current === threadId) setReceipt(r);
           })
           .catch(() => {});
+        // A raised pop-out can be visible while the user is typing elsewhere.
+        const focused = document.hasFocus();
+        deferredReadThread.current = !around && !focused ? threadId : null;
         // Tell Zalo we saw the newest incoming message, once per message, only while the app is in front.
         const latestIn = around ? undefined : [...rows].reverse().find((r) => r.direction === 'in' && r.cli_msg_id);
         if (
@@ -620,15 +625,14 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           seenSentRef.current[threadId] !== latestIn.msg_id &&
           electronAPI?.zaloSendSeen &&
           bridgeState.status === 'connected' &&
-          (typeof document === 'undefined' || document.hasFocus())
+          focused
         ) {
           seenSentRef.current[threadId] = latestIn.msg_id;
           electronAPI.zaloSendSeen({ threadId }).catch(() => {
             delete seenSentRef.current[threadId];
           });
         }
-        // The chat is on screen, so whatever just arrived in it has been read.
-        const read = around ? null : await markZaloConversationRead(threadId).catch(() => null);
+        const read = around || !focused ? null : await markZaloConversationRead(threadId).catch(() => null);
         if (read && selectedThreadIdRef.current === threadId) setSelectedConvSnapshot(read);
         loadConversations();
       } catch (error) {
@@ -705,6 +709,17 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   loadConversationsRef.current = loadConversations;
   const loadMessagesRef = useRef(loadMessages);
   loadMessagesRef.current = loadMessages;
+
+  useEffect(() => {
+    const onFocus = () => {
+      const threadId = deferredReadThread.current;
+      if (threadId && threadId === selectedThreadIdRef.current) {
+        loadMessagesRef.current(threadId, undefined, true);
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
 
   const loadTemplatesAndDrivers = useCallback(async () => {
     try {

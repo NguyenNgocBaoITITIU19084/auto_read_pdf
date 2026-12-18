@@ -1038,8 +1038,8 @@ def record_message(
                 """
                 INSERT INTO zalo_conversations
                     (account_uid, thread_id, thread_type, display_name, avatar, phone, driver_id,
-                     unread_count, needs_attention, last_message_preview, last_message_at, last_direction, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                     unread_count, last_message_preview, last_message_at, last_direction, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     uid,
@@ -1050,7 +1050,6 @@ def record_message(
                     phone,
                     driver_id,
                     1 if mark_unread else 0,
-                    1 if mark_unread else 0,
                     preview,
                     now,
                     direction,
@@ -1059,16 +1058,14 @@ def record_message(
             )
         else:
             unread_delta = 1 if mark_unread else 0
-            attention_sql = "CASE WHEN hidden = 1 THEN 0 ELSE 1 END" if mark_unread else "needs_attention"
             conn.execute(
-                f"""
+                """
                 UPDATE zalo_conversations
                 SET display_name = COALESCE(NULLIF(?, ''), display_name),
                     avatar = COALESCE(NULLIF(?, ''), avatar),
                     phone = COALESCE(NULLIF(?, ''), phone),
                     driver_id = COALESCE(driver_id, ?),
                     unread_count = unread_count + ?,
-                    needs_attention = {attention_sql},
                     last_message_preview = ?,
                     last_message_at = ?,
                     last_direction = ?,

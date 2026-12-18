@@ -46,6 +46,8 @@ export const translations = {
       themeDark: "Tối",
     },
     dashboard: {
+      layout: { edit: "Sắp xếp", reset: "Khôi phục mặc định", hint: "Kéo tay cầm hoặc dùng mũi tên để di chuyển thẻ.",
+        move: "Di chuyển", earlier: "Đưa lên trước", later: "Đưa ra sau", error: "Không lưu được bố cục trên thiết bị này" },
       title: "Bảng Điều Hành Logistics Tổng Quan",
       scopeAll: "Toàn bộ hệ thống (Tất cả BST)",
       scopeCurrent: "Chỉ xem Bộ sưu tập hiện tại",
@@ -284,6 +286,8 @@ export const translations = {
       sourceAuto: "Tự động đồng bộ",
       sourceManual: "Tra cứu",
       bookings: "Booking: {list}",
+      fuelReview: "Phiếu đổ dầu cần kiểm tra · {name}",
+      fuelReviewMany: "Có {count} phiếu đổ dầu cần kiểm tra",
       toastMany: "Có {count} thay đổi mới về tàu và cont",
       testTitle: "Thông báo thử",
       detail: {
@@ -2200,6 +2204,8 @@ export const translations = {
       themeDark: "Dark",
     },
     dashboard: {
+      layout: { edit: "Arrange", reset: "Restore defaults", hint: "Drag a handle or use the arrows to move a card.",
+        move: "Move", earlier: "Move earlier", later: "Move later", error: "Could not save this layout on this device" },
       title: "Logistics Operations Dashboard",
       scopeAll: "All Collections (System-wide)",
       scopeCurrent: "Current Collection only",
@@ -2438,6 +2444,8 @@ export const translations = {
       sourceAuto: "Auto-sync",
       sourceManual: "Lookup",
       bookings: "Bookings: {list}",
+      fuelReview: "Fuel ticket needs review · {name}",
+      fuelReviewMany: "{count} fuel tickets need review",
       toastMany: "{count} new vessel / container changes",
       testTitle: "Test notification",
       detail: {

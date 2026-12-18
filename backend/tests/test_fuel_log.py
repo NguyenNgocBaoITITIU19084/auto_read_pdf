@@ -227,3 +227,40 @@ def test_fuel_dashboard_matches_log_and_stats(client, monkeypatch):
         counts = _entries(client, **params)["counts"]
         assert period["counts"] == {k: counts[k] for k in ("waiting", "pending", "review")}
         assert period["counts"]["pending"] == 1
+
+
+def test_review_notification_tracks_state_not_just_count(client):
+    _watch(client)
+    endpoint = "/api/v1/notifications"
+    _say(client, "Xe 51C-123.45 đổ 200 lít phiếu 1 ODO 100000", "2026-12-01 08:00:00")
+    assert client.get(endpoint).json()["new_fuel_reviews"] == []
+    _say(client, "Xe 51C-123.45 đổ 100 lít phiếu 1 ODO 99000", "2026-12-02 08:00:00")
+    data = client.get(endpoint).json()
+    alerts = [n for n in data["items"] if n["kind"] == "fuel_review"]
+    assert len(alerts) == len(data["new_fuel_reviews"]) == 2
+    assert all(n["nav_tab"] == "fuel" and "duplicate_ticket" in n["detail"]["warnings"] for n in alerts)
+    assert {n["nav_query"] for n in alerts} == {str(r["id"]) for r in _entries(client, view="review")["items"]}
+    assert client.get(endpoint).json()["new_fuel_reviews"] == []
+    summary = client.post(endpoint + "/claim-os").json()["summary"]
+    assert summary["nav_query"] == "review" and summary["title"] == "2 phiếu đổ dầu cần kiểm tra"
+    assert client.post(endpoint + "/claim-os").json()["items"] == []
+    client.post(endpoint + "/mark-read", json={})
+    client.delete(endpoint)
+    assert client.get(endpoint).json()["new_fuel_reviews"] == []
+    entry = "/api/v1/fuel/entries/" + alerts[0]["nav_query"]
+    assert client.put(entry, json={"ticket_no": "2"}).is_success
+    assert client.get(endpoint).json()["new_fuel_reviews"] == []
+    assert client.put(entry, json={"ticket_no": "1"}).is_success
+    assert len(client.get(endpoint).json()["new_fuel_reviews"]) == 2
+    assert client.delete(entry).is_success
+    assert client.post(endpoint + "/claim-os").json()["items"] == []
+
+
+def test_review_notification_while_app_hidden(client):
+    _watch(client)
+    _say(client, "Xe 99Z-999.99 đổ 50 lít ODO 7000", "2026-12-02 09:00:00")
+    [row] = _entries(client, view="review")["items"]
+    popup = client.post("/api/v1/notifications/claim-os").json()["summary"]
+    assert popup["nav_tab"] == "fuel" and popup["nav_query"] == str(row["id"])
+    assert "99Z" in popup["title"]
+    assert client.get("/api/v1/notifications").json()["new_fuel_reviews"] == []

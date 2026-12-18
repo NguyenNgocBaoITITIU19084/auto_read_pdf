@@ -22,7 +22,7 @@ import { FuelReviewPanel } from './FuelReviewPanel';
 import { ProofStrip, StatePill, byImportance, canConfirmFuel, clock, isChecked, nf, num, rowState, sortFuelRows, stamp } from './FuelParts';
 import type { FuelSort, FuelSortKey } from './FuelParts';
 import type {
-  ExportTab, FuelDashboardFocus, FuelRole, FuelEntriesResponse, FuelEntry, FuelEntryInput, FuelStatRow, FuelStats, FuelView, FuelWatchedThread,
+  ExportTab, FuelFocus, FuelRole, FuelEntriesResponse, FuelEntry, FuelEntryInput, FuelStatRow, FuelStats, FuelView, FuelWatchedThread,
   ZaloConversation,
 } from '../../types';
 import { apiError, daysBefore, todayVnIso } from './fleetUtils';
@@ -62,7 +62,7 @@ const BTN = 'inline-flex items-center gap-1.5 px-3 text-xs font-semibold hover:b
  *  plate / pump / ODO photos after filling and they join the ticket by its code, then the user checks the row against
  *  its four proof photos in the side panel and confirms it. Plus litres / km / L-per-100km per truck and month. */
 interface FuelTabProps {
-  focus?: { id: number } | FuelDashboardFocus;
+  focus?: FuelFocus;
   onFocused?: () => void;
   /** opens the Zalo tab on that chat, scrolled to that message (the proof of a fill) */
   onOpenInZalo?: (threadId: string, messageId: number, createdAt: string, accountUid?: string) => void;
@@ -202,8 +202,10 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
       changeView('log');
       setSelectedId(focus.id);
     } else {
-      setPeriod({ days: focus.days });
-      setTruck(focus.truck ?? '');
+      if (focus.days) {
+        setPeriod({ days: focus.days });
+        setTruck(focus.truck ?? '');
+      }
       changeView(focus.view === 'stats' ? 'stats' : 'log');
       if (focus.view !== 'stats') setFilter(focus.view);
     }

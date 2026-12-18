@@ -23,6 +23,7 @@ const KIND_ICON: Record<NotificationKind, React.ReactNode> = {
   booking_cutoff: <AlarmClock className="w-4 h-4" />,
   morning_brief: <Sunrise className="w-4 h-4" />,
   booking_auto_import: <FolderInput className="w-4 h-4" />,
+  fuel_review: <Fuel className="w-4 h-4" />,
   fuel_manual: <Fuel className="w-4 h-4" />,
   fleet_expiry: <Truck className="w-4 h-4" />,
   test: <Bell className="w-4 h-4" />,
@@ -35,7 +36,7 @@ const isReminder = (item: AppNotification) =>
 const kindTone = (kind: string) =>
   kind.startsWith('container_')
     ? 'bg-teal-50 dark:bg-teal-950/50 text-teal-600 dark:text-teal-400'
-    : kind === 'booking_cutoff' || kind === 'morning_brief'
+    : kind === 'fuel_review' || kind === 'booking_cutoff' || kind === 'morning_brief'
     ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400'
     : kind === 'booking_auto_import'
     ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'

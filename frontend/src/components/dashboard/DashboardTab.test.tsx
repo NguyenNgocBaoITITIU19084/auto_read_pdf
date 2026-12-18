@@ -95,3 +95,48 @@ it('opens the fleet fuel statistics and work queues for the displayed period', a
   act(() => screen.getByRole('button', { name: /Cần kiểm tra 8/ }).click());
   expect(open).toHaveBeenLastCalledWith({ days: 30, view: 'review' });
 });
+
+describe('dashboard layout', () => {
+  const order = () => Array.from(document.querySelectorAll('[data-widget]'), el => el.getAttribute('data-widget'));
+  const click = (name: string) => act(() => screen.getByRole('button', { name }).click());
+  beforeEach(() => {
+    __clearDashboardCacheForTests();
+    localStorage.removeItem('dashboard.layout.v1');
+    getDashboardSummaryApi.mockResolvedValue(summary(42));
+  });
+
+  it('keeps independent cards in the saved order, supports cancel and restores defaults', async () => {
+    const first = render(<DashboardTab onNavigateTab={vi.fn()} />);
+    await screen.findByText('42');
+    const initial = order();
+    click('Sắp xếp');
+    click('Đưa lên trước · Tình trạng thông quan');
+    expect(order().slice(0, 2)).toEqual(['customs', 'bookings']);
+    click('Lưu');
+    first.unmount();
+    render(<DashboardTab onNavigateTab={vi.fn()} />);
+    await screen.findByText('42');
+    expect(order()[0]).toBe('customs');
+    click('Sắp xếp');
+    click('Khôi phục mặc định');
+    expect(order()).toEqual(initial);
+    click(translations.vi.common.cancel);
+    expect(order()[0]).toBe('customs');
+    click('Sắp xếp');
+    click('Khôi phục mặc định');
+    click('Lưu');
+    expect(order()).toEqual(initial);
+  });
+
+  it('ignores duplicate and obsolete ids and retains positions for temporarily unavailable cards', async () => {
+    localStorage.setItem('dashboard.layout.v1', JSON.stringify(['fuel', 'resources', 'resources', 'obsolete']));
+    render(<DashboardTab onNavigateTab={vi.fn()} />);
+    await screen.findByText('42');
+    expect(order().slice(0, 2)).toEqual(['resources', 'bookings']);
+    expect(order().filter(id => id === 'resources')).toHaveLength(1);
+    click('Sắp xếp');
+    click('Lưu');
+    expect(JSON.parse(localStorage.getItem('dashboard.layout.v1')!).slice(0, 2)).toEqual(['fuel', 'resources']);
+    localStorage.removeItem('dashboard.layout.v1');
+  });
+});
