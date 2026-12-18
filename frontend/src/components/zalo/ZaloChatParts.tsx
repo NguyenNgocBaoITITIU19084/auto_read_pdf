@@ -1,7 +1,7 @@
 // Pieces of the Zalo chat: call bubble, quote, mentions, recalled tag, read receipt, the message menu,
 // the reply bar, the forward dialog and the @mention picker.
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Copy, CornerUpLeft, Forward, Fuel, Image as ImageIcon, Phone, PhoneMissed, Pin, PinOff, RotateCcw, ScanLine, Search, Users, Video, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, CornerUpLeft, Forward, Fuel, Image as ImageIcon, Paperclip, Phone, PhoneMissed, Pin, PinOff, RotateCcw, ScanLine, Search, Users, Video, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { ZaloConversation, ZaloGroupMember, ZaloMessage, ZaloPinnedMessage, ZaloReceiptSummary } from '../../types';
 import { zaloMessageMediaUrl } from '../../services/zaloApi';
@@ -232,7 +232,7 @@ export const ReceiptLine: React.FC<{
 
 const SEEN_FACES = 5;
 
-export type MessageAction = 'reply' | 'copy' | 'copyImage' | 'forward' | 'recall' | 'scan' | 'fuel' | 'pin' | 'unpin' | { react: string };
+export type MessageAction = 'reply' | 'copy' | 'copyImage' | 'forward' | 'recall' | 'scan' | 'fuel' | 'attachFuel' | 'pin' | 'unpin' | { react: string };
 
 /** Right-click menu of one message. */
 export const MessageMenu: React.FC<{
@@ -244,11 +244,13 @@ export const MessageMenu: React.FC<{
   canScan?: boolean;
   /** A text or photo that can be read into the fuel log (works in any chat, watched or not). */
   canFuel?: boolean;
+  /** A text or photo that can be added by hand to a fuel ticket already in the log. */
+  canAttachFuel?: boolean;
   /** A photo to put on the clipboard (works offline and on recalled photos). */
   canCopyImage?: boolean;
   onAction: (action: MessageAction) => void;
   onClose: () => void;
-}> = ({ m, x, y, connected, canScan = false, canFuel = false, canCopyImage = false, onAction, onClose }) => {
+}> = ({ m, x, y, connected, canScan = false, canFuel = false, canAttachFuel = false, canCopyImage = false, onAction, onClose }) => {
   const { t } = useApp();
   const ref = useRef<HTMLDivElement | null>(null);
   const state = menuState(m, connected);
@@ -364,6 +366,24 @@ export const MessageMenu: React.FC<{
         >
           <Fuel className="w-3.5 h-3.5 text-amber-500" />
           {t.zaloChat.menu.fuel}
+        </button>
+      )}
+      {canAttachFuel && (
+        <button
+          type="button"
+          role="menuitem"
+          // in a ticket: moved from that ticket's panel ("Chuyển sang phiếu"); being read: the reader places it
+          disabled={!!m.fuel_status}
+          title={m.fuel_status === 'added' ? t.zaloChat.menu.attachFuelTaken
+            : m.fuel_status === 'reading' ? t.zaloChat.menu.attachFuelReading : t.zaloChat.menu.attachFuelHint}
+          onClick={() => {
+            onAction('attachFuel');
+            onClose();
+          }}
+          className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+        >
+          <Paperclip className="w-3.5 h-3.5 text-amber-500" />
+          {t.zaloChat.menu.attachFuel}
         </button>
       )}
       {/* local to the app: works offline, on recalled messages and on ones synced from the phone */}

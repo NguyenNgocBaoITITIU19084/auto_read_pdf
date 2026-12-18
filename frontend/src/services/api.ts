@@ -7,7 +7,7 @@ import {
   AutoImportSettings, AutoImportFile, AutoImportRunResult, AutoImportSchedule, BookingPageResult, BookingTask, BookingTasks,
   FleetVehicle, FleetDriver, FleetAssignment, FleetDocument, VehicleCategory, VehicleStatus, VehicleStatusResult, FleetHistoryPage,
   FleetTrashedVehicle, FleetTrashedDriver, FleetTrashedTrailer, DriverDocument, VehicleDocument, FleetTrailer, FleetHitch, FleetHitchPage, HitchResult, VehicleTrailerResult,
-  FuelEntriesResponse, FuelFilters, FuelEntry, FuelEntryInput, FuelEvidence, FuelRole, FuelPhotoLabel, FuelStats, FuelStatus, FuelView, FuelWatchedThread, ZaloConversation,
+  FuelAttachCandidate, FuelEntriesResponse, FuelFilters, FuelEntry, FuelEntryInput, FuelEvidence, FuelRole, FuelPhotoLabel, FuelStats, FuelStatus, FuelView, FuelWatchedThread, ZaloConversation,
 } from '../types';
 
 // The Docker build sets VITE_API_BASE=/api/v1 (same origin as the page); Electron keeps the local backend.
@@ -1068,6 +1068,19 @@ export const fuelEvidenceImageUrl = (id: number) => API_BASE + '/fuel/evidence/'
 
 export const updateFuelEvidenceApi = async (entryId: number, messageId: number, payload: FuelPhotoLabel) =>
   (await apiClient.put<FuelEvidence[]>(`/fuel/entries/${entryId}/evidence/${messageId}`, payload)).data;
+
+export interface FuelAttachResult {
+  status: 'attached' | 'exists';
+  entry_id: number;
+  /** a photo: read in the background, the ticket's figures fill in a little later */
+  reading: boolean;
+}
+/** Add a Zalo message in no ticket yet (photo or text) to this ticket by hand. 409 when it is in another ticket. */
+export const attachFuelEvidenceApi = async (entryId: number, messageId: number): Promise<FuelAttachResult> =>
+  (await apiClient.post<FuelAttachResult>(`/fuel/entries/${entryId}/evidence/${messageId}`)).data;
+/** Photos and texts sent near this fill in its chats, in no ticket yet (nearest first). */
+export const getFuelAttachCandidatesApi = async (entryId: number): Promise<FuelAttachCandidate[]> =>
+  (await apiClient.get<FuelAttachCandidate[]>(`/fuel/entries/${entryId}/candidates`)).data;
 
 export const getFuelEvidenceApi = async (id: number): Promise<FuelEvidence[]> =>
   (await apiClient.get<FuelEvidence[]>(`/fuel/entries/${id}/evidence`)).data;

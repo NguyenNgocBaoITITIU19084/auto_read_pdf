@@ -92,6 +92,7 @@ import {
   mentionOptions,
   type MessageAction,
 } from './ZaloChatParts';
+import { FuelEntryPicker } from '../fleet/FuelAttach';
 import {
   activeMentionQuery,
   insertMention,
@@ -530,6 +531,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const [showLabelManager, setShowLabelManager] = useState(false);
   // Right-click menu of a message, the message being replied to / forwarded, and where our last message stands.
   const [msgMenu, setMsgMenu] = useState<{ x: number; y: number; m: ZaloMessage } | null>(null);
+  const [attachFuelFor, setAttachFuelFor] = useState<ZaloMessage | null>(null);
   const [forwardFor, setForwardFor] = useState<ZaloMessage | null>(null);
   const [forwarding, setForwarding] = useState(false);
   const [receipt, setReceipt] = useState<ZaloReceiptSummary | null>(null);
@@ -1473,6 +1475,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       await handleScanMessage(m);
     } else if (action === 'fuel') {
       await handleReadFuel(m);
+    } else if (action === 'attachFuel') {
+      setAttachFuelFor(m);
     } else if (action === 'pin' || action === 'unpin') {
       await togglePin(m.id, action === 'pin');
     } else if (action === 'forward') {
@@ -3736,8 +3740,16 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           canScan={isBookingCandidate(msgMenu.m)}
           canCopyImage={messageHasImage(msgMenu.m)}
           canFuel={(msgMenu.m.msg_type === 'text' && !!msgMenu.m.content?.trim()) || messageHasImage(msgMenu.m)}
+          canAttachFuel={(msgMenu.m.msg_type === 'text' && !!msgMenu.m.content?.trim()) || messageHasImage(msgMenu.m)}
           onAction={(action) => void handleMessageAction(msgMenu.m, action)}
           onClose={() => setMsgMenu(null)}
+        />
+      )}
+      {attachFuelFor && (
+        <FuelEntryPicker
+          message={attachFuelFor}
+          onClose={() => setAttachFuelFor(null)}
+          onAttached={() => void refreshFuelStatus(attachFuelFor).catch(() => {})}
         />
       )}
       {selLookup && !contCard && (

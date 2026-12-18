@@ -178,6 +178,39 @@ describe('MessageMenu copy image', () => {
   });
 });
 
+describe('MessageMenu attach to a fuel ticket', () => {
+  it('opens the ticket picker for a photo or text, even offline', () => {
+    const onAction = vi.fn();
+    const onClose = vi.fn();
+    render(<MessageMenu m={msg({ msg_type: 'image', media_url: 'u' })} x={0} y={0} connected={false} canAttachFuel onAction={onAction} onClose={onClose} />);
+    fireEvent.click(screen.getByText('Gắn vào phiếu đổ dầu…'));
+    expect(onAction).toHaveBeenCalledWith('attachFuel');
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('is disabled for a message already in a ticket', () => {
+    const onAction = vi.fn();
+    render(<MessageMenu m={msg({ fuel_status: 'added' })} x={0} y={0} connected canAttachFuel onAction={onAction} onClose={() => {}} />);
+    const item = screen.getByText('Gắn vào phiếu đổ dầu…').closest('button')!;
+    expect(item).toBeDisabled();
+    expect(item).toHaveAttribute('title', 'Tin này đã thuộc một phiếu đổ dầu');
+    fireEvent.click(item);
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it('waits while the photo is being read into a ticket', () => {
+    render(<MessageMenu m={msg({ msg_type: 'image', media_url: 'u', fuel_status: 'reading' })} x={0} y={0} connected canAttachFuel onAction={() => {}} onClose={() => {}} />);
+    const item = screen.getByText('Gắn vào phiếu đổ dầu…').closest('button')!;
+    expect(item).toBeDisabled();
+    expect(item.title).toMatch(/đang được đọc/);
+  });
+
+  it('is not offered unless asked for', () => {
+    render(<MessageMenu m={msg()} x={0} y={0} connected onAction={() => {}} onClose={() => {}} />);
+    expect(screen.queryByText('Gắn vào phiếu đổ dầu…')).toBeNull();
+  });
+});
+
 describe('MessageMenu fuel', () => {
   it('reads a message into the fuel log, even offline', () => {
     const onAction = vi.fn();

@@ -1604,6 +1604,19 @@ export interface FuelEvidence {
   thread_name?: string;
   source_available?: boolean;
 }
+/** A chat message "Thêm ảnh từ chat" can add to a fuel ticket. */
+export interface FuelAttachCandidate {
+  id: number;
+  account_uid: string;
+  thread_id: string;
+  sender_name: string;
+  direction: string;
+  msg_type: 'image' | 'text';
+  content: string;
+  media_url: string;
+  created_at: string;
+  archive_status: ZaloArchiveStatus | '';
+}
 export interface FuelStatRow {
   truck: string;
   /** 'YYYY-MM'; '' on a whole-range line */

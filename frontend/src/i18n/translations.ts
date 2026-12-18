@@ -1569,6 +1569,12 @@ export const translations = {
         blocked: "Cần kiểm tra xác nhận của Bảo vệ trước khi duyệt", mark: "Đánh dấu đã tạo phiếu thủ công",
         unmark: "Hoàn tác đánh dấu đã tạo", updated: "Đã cập nhật trạng thái nhập app cũ" },
       sortHint: "Bấm để sắp xếp: tăng dần → giảm dần → mặc định (chưa kiểm tra lên trên, mới nhất trước)",
+      attach: {
+        title: "Gắn vào phiếu đổ dầu", search: "Tìm theo xe hoặc mã phiếu…", empty: "Không có phiếu nào gần thời gian tin này",
+        approved: "Đã duyệt: chỉ thêm bằng chứng, không đổi số liệu", attach: "Gắn", done: "Đã gắn tin vào phiếu đổ dầu", reading: "Đã gắn ảnh vào phiếu, đang đọc ảnh",
+        fromChat: "Thêm ảnh từ chat", fromChatTitle: "Thêm ảnh / tin từ chat", fromChatHint: "Ảnh và tin nhắn gửi quanh thời gian đổ, chưa thuộc phiếu nào",
+        noCandidates: "Không có ảnh hoặc tin nào chưa gắn quanh thời gian này", loading: "Đang tải…", close: "Đóng", failed: "Không gắn được tin này",
+      },
       panel: {
         compare: "Đối chiếu phiếu với thực tế",
         onTicket: "Trên phiếu",
@@ -2066,6 +2072,7 @@ export const translations = {
         reply: "Trả lời", copy: "Sao chép", copyImage: "Sao chép ảnh", forward: "Chuyển tiếp", recall: "Thu hồi", react: "Thả cảm xúc", scan: "Quét booking", fuel: "Đọc vào sổ đổ dầu", pin: "Ghim tin nhắn", unpin: "Bỏ ghim",
         pinHint: "Ghim lên đầu cuộc trò chuyện, trên cả Zalo khi đang kết nối (người kia / cả nhóm sẽ thấy)", pinnedOk: "Đã ghim tin nhắn trên Zalo", pinnedLocal: "Đã ghim trong app (chưa ghim lên Zalo: {reason})", pinnedOffline: "Đã ghim trong app — Zalo chưa kết nối nên chưa ghim lên Zalo", unpinnedOk: "Đã bỏ ghim", unpinNeedsZalo: "Tin này đang ghim trên Zalo — hãy kết nối Zalo để bỏ ghim",
         fuelHint: "Đọc số lít, số phiếu, số xe, ODO của tin này (ảnh: cả loạt ảnh gửi liền nhau) vào tab Đổ dầu",
+        attachFuel: "Gắn vào phiếu đổ dầu…", attachFuelHint: "Thêm tin này làm bằng chứng cho một phiếu đổ dầu có sẵn", attachFuelTaken: "Tin này đã thuộc một phiếu đổ dầu", attachFuelReading: "Ảnh đang được đọc và tự ghép thành phiếu, đợi vài phút",
         noZaloRef: "Tin đồng bộ từ điện thoại/Zalo PC, không thao tác được trên Zalo",
         forwardTextOnly: "Chỉ chuyển tiếp được chữ, ảnh, link và nhãn dán",
         offline: "Zalo chưa kết nối",
@@ -3733,6 +3740,12 @@ export const translations = {
         blocked: "Check the guard confirmation before approving", mark: "Mark as entered manually",
         unmark: "Undo manual entry mark", updated: "Updated legacy app entry status" },
       sortHint: "Click to sort: ascending → descending → default (unchecked first, newest first)",
+      attach: {
+        title: "Attach to a fuel ticket", search: "Search by truck or ticket code…", empty: "No fuel ticket near this message's time",
+        approved: "Approved: proof only, figures stay", attach: "Attach", done: "Attached to the fuel ticket", reading: "Photo attached, reading it now",
+        fromChat: "Add photo from chat", fromChatTitle: "Add photos or messages from chat", fromChatHint: "Photos and messages sent near this fill that are in no ticket yet",
+        noCandidates: "No unattached photo or message around this time", loading: "Loading…", close: "Close", failed: "Could not attach this message",
+      },
       panel: {
         compare: "Ticket vs what was seen",
         onTicket: "On the ticket",
@@ -4230,6 +4243,7 @@ export const translations = {
         reply: "Reply", copy: "Copy", copyImage: "Copy image", forward: "Forward", recall: "Recall", react: "React", scan: "Scan booking", fuel: "Read into the fuel log", pin: "Pin message", unpin: "Unpin",
         pinHint: "Pin to the top of this chat, on Zalo too while connected (the other person / the group sees it)", pinnedOk: "Message pinned on Zalo", pinnedLocal: "Pinned in the app (not on Zalo: {reason})", pinnedOffline: "Pinned in the app — Zalo is not connected, so not pinned on Zalo", unpinnedOk: "Message unpinned", unpinNeedsZalo: "This message is pinned on Zalo — connect Zalo to unpin it",
         fuelHint: "Read the litres, ticket, plate and ODO of this message (a photo: the whole run sent with it) into the Fuel tab",
+        attachFuel: "Attach to a fuel ticket…", attachFuelHint: "Add this message as proof to a fuel ticket already in the log", attachFuelTaken: "This message already belongs to a fuel ticket", attachFuelReading: "This photo is being read into a ticket automatically, wait a few minutes",
         noZaloRef: "Synced from the phone/Zalo PC: cannot act on it in Zalo",
         forwardTextOnly: "Only text, photos, links and stickers can be forwarded",
         offline: "Zalo is not connected",

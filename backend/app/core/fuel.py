@@ -876,6 +876,8 @@ def finish_reread(conn, entry_id: int) -> None:
     """Refresh the stored matching keys after the last linked image finishes."""
     from backend.app.services.fuel_photo_parser import assemble, describe
     row = _rows(conn, "SELECT * FROM fuel_entries WHERE id=?", (entry_id,))[0]
+    if row["status"] == "confirmed":
+        return          # an approved fill only gains proof (attach_message): its figures stay as approved
     ids = _evidence(row)
     photos = list(_photo_reads(conn, ids).values())
     if any(p["status"] in ("queued", "reading") for p in photos):
@@ -888,12 +890,17 @@ def finish_reread(conn, entry_id: int) -> None:
     messages = dict(conn.execute("SELECT id, content FROM zalo_messages WHERE id IN ("
                                  + ",".join("?" * len(ids)) + ")", ids))
     text = "\n".join([text, *(messages[mid] for mid in ids if messages.get(mid))])
+    # A figure the photos do not give keeps the row's own (typed, or a photo attached by hand to a typed report).
+    # Litres already set apart from the ticket's (full tank / "phiếu 300, đổ 190") change only for a pump display.
+    pumped = rec["actual_liters"] or fill.get("pump_liters")
+    kept_actual = row["ticket_liters"] is not None or bool(row["full_tank"])
+    odo = rec["actual_odo"] if rec["actual_odo"] is not None else fill.get("odo")
     conn.execute("""UPDATE fuel_entries SET ticket_no=?, plate=?, liters=?, odo=?, fuel_at=?,
                     raw_text=?, updated_at=? WHERE id=?""",
-                 (rec["actual_ticket"] or fill.get("ticket_no") or "",
-                  rec["actual_plate"] or fill.get("plate") or "",
-                  rec["actual_liters"] or fill.get("liters"),
-                  rec["actual_odo"] if rec["actual_odo"] is not None else fill.get("odo"),
+                 (rec["actual_ticket"] or fill.get("ticket_no") or row["ticket_no"] or "",
+                  rec["actual_plate"] or fill.get("plate") or row["plate"] or "",
+                  pumped or (row["liters"] if kept_actual else fill.get("liters")) or row["liters"],
+                  odo if odo is not None else row["odo"],
                   rec["guard_sent_at"] or row["fuel_at"], text[:4000], now_vn_str(), entry_id))
 
 
@@ -1031,6 +1038,94 @@ def label_photo(entry_id: int, message_id: int, body: dict) -> list[dict]:
             conn.execute("UPDATE fuel_entries SET status = 'new' WHERE id = ? AND status = 'confirmed'", (entry_id,))
         _remind(conn, reminder_entry, _photo_reads(conn, [message_id]).values())
     return evidence(entry_id)
+
+
+def _attachable(msg: dict) -> bool:
+    return msg.get("msg_type") == "image" or (msg.get("msg_type") == "text" and bool(str(msg.get("content") or "").strip()))
+
+
+def attach_message(entry_id: int, message_id: int) -> dict:
+    """The user adds a Zalo message (photo or text) in no row yet to this row by hand ("Gắn vào phiếu đổ dầu…").
+    - A message already in another row is refused: moving a photo between rows is label_photo's attach_ticket.
+    - A photo the automatic reader is still assembling into a row is refused too (it would end in two rows).
+    - Photo: read (OCR, then Gemini) as proof of this row; finish_reread fills what the row lacks once it is read.
+    - Text: read now and joined like a report line (_join, typed litres are the litres pumped).
+    - An approved row only gains the proof: its figures and status stay (_join, finish_reread).
+    Returns {status: attached | exists, entry_id, reading}."""
+    from backend.app.services import fuel_photos
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        msgs = _rows(conn, "SELECT * FROM zalo_messages WHERE id = ?;", (message_id,))
+        if not msgs:
+            raise FuelError("Không tìm thấy tin nhắn", 404)
+        rows = _rows(conn, "SELECT * FROM fuel_entries WHERE id = ?;", (entry_id,))
+        if not rows or rows[0]["status"] == "dismissed":
+            raise FuelError("Không tìm thấy phiếu đổ dầu", 404)
+        msg, row = msgs[0], rows[0]
+        if not _attachable(msg):
+            raise FuelError("Chỉ gắn được ảnh hoặc tin chữ vào phiếu đổ dầu")
+        if row["account_uid"] and msg["account_uid"] and row["account_uid"] != msg["account_uid"]:
+            raise FuelError("Tin nhắn thuộc tài khoản Zalo khác với phiếu này")
+        owner = entry_for_message(conn, message_id)
+        if owner == entry_id:
+            return {"status": "exists", "entry_id": entry_id, "reading": False}
+        if owner:
+            raise FuelError(f"Tin này đã thuộc phiếu #{owner}. Mở phiếu đó và dùng ô Chuyển sang phiếu để chuyển ảnh.", 409)
+        photo = fuel_photos.is_photo(msg)
+        if photo and conn.execute(
+                "SELECT 1 FROM fuel_photos WHERE message_id=? AND assembled=0 AND status IN ('queued','reading','done')",
+                (message_id,)).fetchone():
+            raise FuelError("Ảnh đang được tự động ghép thành phiếu. Đợi vài phút rồi thử lại.", 409)
+        conn.execute("INSERT OR IGNORE INTO fuel_seen (message_id) VALUES (?);", (message_id,))
+        if photo:
+            _join(conn, row, [message_id], "")
+            fuel_photos.enqueue(conn, msg)
+            conn.execute("""UPDATE fuel_photos SET entry_id=?, assembled=1, status='queued', error='', updated_at=?
+                            WHERE message_id=?""", (entry_id, now_vn_str(), message_id))
+        else:
+            text = str(msg["content"]).strip()
+            parsed = parse_fuel_message(text)
+            _join(conn, row, [message_id], text[:2000], actual_liters=parsed["liters"], **_fill_fields(parsed))
+            group, role = assignment(conn, msg)
+            if group and role == "guard" and looks_like_fuel_report(parsed):
+                _save_guard_reports(conn, [msg])
+    if photo:
+        fuel_photos.kick()
+    return {"status": "attached", "entry_id": entry_id, "reading": photo}
+
+
+ATTACH_WINDOW_HOURS = 6
+
+
+def attach_candidates(entry_id: int) -> list[dict]:
+    """Messages "Thêm ảnh từ chat" offers for this row: photos and texts in the chats its proof came from, sent up to
+    ATTACH_WINDOW_HOURS around the fill, in no row yet. Nearest to the fill first."""
+    with _conn() as conn:
+        rows = _rows(conn, "SELECT * FROM fuel_entries WHERE id = ?;", (entry_id,))
+        if not rows or rows[0]["status"] == "dismissed":
+            raise FuelError("Không tìm thấy phiếu đổ dầu", 404)
+        row = rows[0]
+        ids = _evidence(row)
+        chats = {(r["account_uid"], r["thread_id"]) for r in _rows(
+            conn, f"SELECT account_uid, thread_id FROM zalo_messages WHERE id IN ({','.join('?' * len(ids))})",
+            tuple(ids))} if ids else set()
+        if row["thread_id"]:
+            chats.add((row["account_uid"], row["thread_id"]))
+        at = row["fuel_at"]
+        found = []
+        for uid, thread in chats:
+            found += _rows(conn, """
+                SELECT m.id, m.account_uid, m.thread_id, m.sender_name, m.direction, m.msg_type, m.content, m.media_url,
+                       m.created_at, COALESCE(a.status, '') AS archive_status
+                FROM zalo_messages m LEFT JOIN zalo_media_archive a ON a.message_id = m.id
+                WHERE m.account_uid = ? AND m.thread_id = ? AND COALESCE(m.recalled_at, '') = ''
+                  AND m.msg_type IN ('image', 'text')
+                  AND m.created_at BETWEEN datetime(?, ?) AND datetime(?, ?)
+                ORDER BY m.created_at, m.id;
+            """, (uid, thread, at, f"-{ATTACH_WINDOW_HOURS} hours", at, f"+{ATTACH_WINDOW_HOURS} hours"))
+        out = [m for m in found if _attachable(m) and not entry_for_message(conn, m["id"])]
+    out.sort(key=lambda m: (abs(_gap_minutes(at, m["created_at"])), m["id"]))
+    return out[:200]
 
 
 # ---------------------------------------------------------------------------

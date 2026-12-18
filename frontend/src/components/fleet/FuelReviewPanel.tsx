@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle, Check, ChevronDown, ChevronUp, ExternalLink, Loader2, MessageCircle, Pencil, RotateCcw, Trash2, Sparkles, X,
+  AlertTriangle, Check, ChevronDown, ChevronUp, ExternalLink, ImagePlus, Loader2, MessageCircle, Pencil, RotateCcw, Trash2, Sparkles, X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useToastActions } from '../../context/ToastContext';
@@ -8,6 +8,7 @@ import * as api from '../../services/api';
 import type { FuelEntry, FuelEntryInput, FuelEvidence, FuelProofSlot } from '../../types';
 import { apiError } from './fleetUtils';
 import { FuelReconciliation } from './FuelReconciliation';
+import { FuelChatPicker } from './FuelAttach';
 import {
   FuelReviewColumns, SLOTS, SLOT_ICON, StatePill, byImportance, canConfirmFuel, litersDiffText, litersGap, nf, plateKey, proofSrc, proofValue,
   rowState, stamp,
@@ -51,6 +52,7 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [big, setBig] = useState<string | null>(null);
   const [messages, setMessages] = useState<FuelEvidence[] | null>(null);
+  const [addFromChat, setAddFromChat] = useState(false);
   const state = rowState(entry);
   const initial = formOf(entry);
   const dirty = entry.reconciliation
@@ -374,6 +376,13 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
               <ExternalLink className="w-3.5 h-3.5" />{P.openZalo}
             </button>
           )}
+          {state !== 'dismissed' && (entry.thread_id || entry.evidence.length > 0) && (
+            <button type="button" onClick={() => setAddFromChat(true)} disabled={busy}
+              title={t.fuel.attach.fromChatHint}
+              className="h-8 px-2.5 rounded-lg text-xs font-semibold text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 inline-flex items-center gap-1.5">
+              <ImagePlus className="w-3.5 h-3.5" />{t.fuel.attach.fromChat}
+            </button>
+          )}
         </div>
         {dirty && state !== 'dismissed' && <button type="button" disabled={busy} className="text-xs font-semibold text-sky-700"
           onClick={() => void run(() => api.updateFuelEntryApi(entry.id, bodyOf()), 'Đã lưu nháp', false)}>Lưu nháp</button>}
@@ -387,6 +396,10 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
         )}
       </div>
 
+      {addFromChat && (
+        // inside the <dialog>: a modal dialog makes everything outside it inert
+        <FuelChatPicker entry={entry} onClose={() => setAddFromChat(false)} onAttached={() => onChanged(false)} />
+      )}
       {big && (
         <div className="fixed inset-0 z-[200] bg-black/80 flex items-center justify-center p-6" onClick={() => setBig(null)}>
           <img src={big} alt="" className="max-w-full max-h-full object-contain rounded-lg" />

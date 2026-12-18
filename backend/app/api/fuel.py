@@ -146,6 +146,18 @@ def update_evidence(entry_id: int, message_id: int, body: PhotoLabel):
     return _run(fuel.label_photo, entry_id, message_id, body.model_dump())
 
 
+@router.post("/entries/{entry_id}/evidence/{message_id}")
+def attach_evidence(entry_id: int, message_id: int):
+    """Adds a Zalo message in no row yet (photo or text) to this row by hand."""
+    return _run(fuel.attach_message, entry_id, message_id)
+
+
+@router.get("/entries/{entry_id}/candidates")
+def attach_candidates(entry_id: int):
+    """Photos and texts near this fill, in its chats, that "Thêm ảnh từ chat" can add."""
+    return _run(fuel.attach_candidates, entry_id)
+
+
 @router.get("/evidence/{message_id}/image")
 def evidence_image(message_id: int):
     with fuel._conn() as conn:
