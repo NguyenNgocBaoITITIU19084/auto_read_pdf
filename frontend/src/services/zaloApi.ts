@@ -8,6 +8,7 @@ import type {
   ZaloMediaPage,
   ZaloMediaSender,
   ZaloMessage,
+  ZaloPinnedMessage,
   ZaloReceiptSummary,
   ZaloTemplate,
   ZaloUnlinkedDriver,
@@ -114,6 +115,18 @@ export const getZaloMessages = async (threadId: string, limit = 80, beforeId?: n
   const res = await apiClient.get<ZaloMessage[]>(`/zalo/conversations/${encodeURIComponent(threadId)}/messages`, {
     params: { limit, ...(beforeId ? { before_id: beforeId } : {}), ...(around ? { around_id: around.id, account_uid: around.accountUid } : {}) },
   });
+  return res.data;
+};
+
+export const getZaloPins = async (threadId: string): Promise<ZaloPinnedMessage[]> => {
+  const res = await apiClient.get<ZaloPinnedMessage[]>(`/zalo/conversations/${encodeURIComponent(threadId)}/pins`);
+  return res.data;
+};
+
+/** Pin or unpin a message in its chat (kept in the app only); returns the chat's pins after the change. */
+export const setZaloMessagePinned = async (messageId: number, pinned: boolean): Promise<ZaloPinnedMessage[]> => {
+  const url = `/zalo/messages/${messageId}/pin`;
+  const res = pinned ? await apiClient.post<ZaloPinnedMessage[]>(url) : await apiClient.delete<ZaloPinnedMessage[]>(url);
   return res.data;
 };
 

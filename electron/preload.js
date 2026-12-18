@@ -122,6 +122,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   zaloFetchGroupHistory: (groupId) => ipcRenderer.invoke('zalo-fetch-group-history', groupId),
   zaloReact: (payload) => ipcRenderer.invoke('zalo-react', payload),
   zaloRecall: (payload) => ipcRenderer.invoke('zalo-recall', payload),
+  zaloSetPinned: (payload) => ipcRenderer.invoke('zalo-set-pinned', payload),
+  zaloSyncPins: (payload) => ipcRenderer.invoke('zalo-sync-pins', payload),
   zaloForward: (payload) => ipcRenderer.invoke('zalo-forward', payload),
   zaloSendSeen: (payload) => ipcRenderer.invoke('zalo-send-seen', payload),
   zaloGroupMembers: (payload) => ipcRenderer.invoke('zalo-group-members', payload),

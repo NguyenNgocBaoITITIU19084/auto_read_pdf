@@ -1,9 +1,9 @@
 // Pieces of the Zalo chat: call bubble, quote, mentions, recalled tag, read receipt, the message menu,
 // the reply bar, the forward dialog and the @mention picker.
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, CornerUpLeft, Forward, Fuel, Image as ImageIcon, Phone, PhoneMissed, RotateCcw, ScanLine, Search, Users, Video, X } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Copy, CornerUpLeft, Forward, Fuel, Image as ImageIcon, Phone, PhoneMissed, Pin, PinOff, RotateCcw, ScanLine, Search, Users, Video, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import type { ZaloConversation, ZaloGroupMember, ZaloMessage, ZaloReceiptSummary } from '../../types';
+import type { ZaloConversation, ZaloGroupMember, ZaloMessage, ZaloPinnedMessage, ZaloReceiptSummary } from '../../types';
 import { zaloMessageMediaUrl } from '../../services/zaloApi';
 import {
   callLabel,
@@ -123,6 +123,27 @@ export const MentionText: React.FC<{
   );
 };
 
+/** Above a pinned message, like Messenger's "Đã ghim". */
+export const PinnedTag: React.FC = () => {
+  const { t } = useApp();
+  return (
+    <span data-testid="pinned-tag" className="inline-flex items-center gap-1 mb-0.5 text-[10px] font-medium text-slate-400">
+      <Pin className="w-3 h-3 text-rose-500 fill-rose-500 rotate-45" />
+      {t.zaloChat.pins.tag}
+    </span>
+  );
+};
+
+/** A line Zalo writes into the chat itself ("X đã ghim tin nhắn ..."), centred like a date line. */
+export const NoticeLine: React.FC<{ text: string; time?: string }> = ({ text, time }) => (
+  <div data-testid="notice-line" className="flex justify-center px-6">
+    <span title={time} className="inline-flex items-center gap-1.5 max-w-full rounded-full bg-slate-100 dark:bg-slate-800/70 px-3 py-1 text-[11px] text-slate-500 dark:text-slate-400">
+      {/ghim|pin/i.test(text) && <Pin className="w-3 h-3 shrink-0 text-rose-500 fill-rose-500 rotate-45" />}
+      <span className="truncate">{text}</span>
+    </span>
+  </div>
+);
+
 export const RecalledTag: React.FC<{ isOut: boolean }> = ({ isOut }) => {
   const { t } = useApp();
   return (
@@ -211,7 +232,7 @@ export const ReceiptLine: React.FC<{
 
 const SEEN_FACES = 5;
 
-export type MessageAction = 'reply' | 'copy' | 'copyImage' | 'forward' | 'recall' | 'scan' | 'fuel' | { react: string };
+export type MessageAction = 'reply' | 'copy' | 'copyImage' | 'forward' | 'recall' | 'scan' | 'fuel' | 'pin' | 'unpin' | { react: string };
 
 /** Right-click menu of one message. */
 export const MessageMenu: React.FC<{
@@ -232,6 +253,12 @@ export const MessageMenu: React.FC<{
   const ref = useRef<HTMLDivElement | null>(null);
   const state = menuState(m, connected);
   const mine = new Set((m.reactions || []).filter((r) => r.mine).map((r) => r.icon));
+  // Keep the whole menu on screen: open it upwards from a message near the bottom.
+  const [top, setTop] = useState(y);
+  useLayoutEffect(() => {
+    const h = ref.current?.offsetHeight || 0;
+    setTop(Math.max(8, Math.min(y, window.innerHeight - h - 8)));
+  }, [y]);
   useEffect(() => {
     const close = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) onClose();
@@ -271,7 +298,7 @@ export const MessageMenu: React.FC<{
     <div
       ref={ref}
       role="menu"
-      style={{ left: Math.min(x, window.innerWidth - 240), top: Math.min(y, window.innerHeight - 220) }}
+      style={{ left: Math.min(x, window.innerWidth - 240), top }}
       className="fixed z-50 w-56 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1"
       onContextMenu={(e) => e.preventDefault()}
     >
@@ -339,8 +366,94 @@ export const MessageMenu: React.FC<{
           {t.zaloChat.menu.fuel}
         </button>
       )}
+      {/* local to the app: works offline, on recalled messages and on ones synced from the phone */}
+      <button
+        type="button"
+        role="menuitem"
+        title={m.pinned ? undefined : t.zaloChat.menu.pinHint}
+        onClick={() => {
+          onAction(m.pinned ? 'unpin' : 'pin');
+          onClose();
+        }}
+        className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+      >
+        {m.pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+        {m.pinned ? t.zaloChat.menu.unpin : t.zaloChat.menu.pin}
+      </button>
       {item('forward', Forward)}
       {item('recall', RotateCcw, true)}
+    </div>
+  );
+};
+
+/** Pinned messages at the top of the chat: the latest pin, or all of them when opened. A click jumps to the message. */
+export const PinnedBar: React.FC<{
+  pins: ZaloPinnedMessage[];
+  onJump: (pin: ZaloPinnedMessage) => void;
+  onUnpin: (pin: ZaloPinnedMessage) => void;
+}> = ({ pins, onJump, onUnpin }) => {
+  const { t } = useApp();
+  const [open, setOpen] = useState(false);
+  if (!pins.length) return null;
+  const tp = t.zaloChat.pins;
+  const shown = open ? pins : pins.slice(0, 1);
+  const who = (p: ZaloPinnedMessage) => (p.direction === 'out' ? t.zaloChat.you : p.sender_name || '');
+  const text = (p: ZaloPinnedMessage) => (p.recalled_at && !p.content ? tp.recalled : p.preview);
+  return (
+    <div data-testid="pinned-bar" className="border-b border-slate-200 dark:border-slate-800 bg-amber-50/70 dark:bg-amber-950/20 px-3 py-1.5">
+      {open && (
+        <div className="flex items-center justify-between pb-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+          <span>
+            {tp.title} ({pins.length})
+          </span>
+          <button type="button" onClick={() => setOpen(false)} className="flex items-center gap-0.5 hover:underline cursor-pointer">
+            {tp.collapse}
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+      <div className={open ? 'max-h-56 overflow-y-auto space-y-0.5' : ''}>
+        {shown.map((p) => (
+          <div key={p.id} className="group flex items-center gap-2 rounded-md hover:bg-amber-100/70 dark:hover:bg-amber-900/30">
+            <button
+              type="button"
+              title={tp.jump}
+              onClick={() => onJump(p)}
+              className="flex-1 min-w-0 flex items-center gap-2 px-1 py-0.5 text-left cursor-pointer"
+            >
+              <span title={p.on_zalo ? tp.onZalo : tp.appOnly} className="shrink-0">
+                <Pin className={`w-3.5 h-3.5 ${p.on_zalo ? 'text-amber-600 fill-amber-500' : 'text-slate-400'}`} />
+              </span>
+              <span className="min-w-0 flex-1">
+                {who(p) && <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">{who(p)}: </span>}
+                <span className={`text-[11px] ${p.recalled_at && !p.content ? 'italic text-slate-400' : 'text-slate-600 dark:text-slate-300'}`}>
+                  {text(p)}
+                </span>
+              </span>
+            </button>
+            <button
+              type="button"
+              title={tp.unpin}
+              aria-label={tp.unpin}
+              onClick={() => onUnpin(p)}
+              className="p-1 text-slate-400 hover:text-rose-500 opacity-60 group-hover:opacity-100 cursor-pointer"
+            >
+              <PinOff className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+      {!open && pins.length > 1 && (
+        <button
+          type="button"
+          title={tp.showAll}
+          onClick={() => setOpen(true)}
+          className="ml-6 flex items-center gap-0.5 text-[11px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+        >
+          {fill(tp.more, { n: pins.length - 1 })}
+          <ChevronDown className="w-3.5 h-3.5" />
+        </button>
+      )}
     </div>
   );
 };

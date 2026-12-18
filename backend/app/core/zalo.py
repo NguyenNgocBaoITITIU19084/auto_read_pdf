@@ -289,6 +289,20 @@ def create_zalo_tables(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (account_uid, thread_id, label_id)
         );
     """)
+    # Messages pinned to the top of a chat. on_zalo = also pinned on Zalo (the other person / the group sees it, and a
+    # sync from Zalo may remove it); 0 = kept in the app only (offline, or a message Zalo cannot pin).
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS zalo_pinned_messages (
+            account_uid TEXT NOT NULL DEFAULT '',
+            thread_id TEXT NOT NULL,
+            message_id INTEGER NOT NULL REFERENCES zalo_messages(id) ON DELETE CASCADE,
+            pinned_at TEXT NOT NULL DEFAULT '',
+            on_zalo INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (account_uid, message_id)
+        );
+    """)
+    if "on_zalo" not in _columns(conn, "zalo_pinned_messages"):
+        conn.execute("ALTER TABLE zalo_pinned_messages ADD COLUMN on_zalo INTEGER NOT NULL DEFAULT 0;")
     if labels_new:
         now = _now()
         for i, (name, color) in enumerate(DEFAULT_LABELS):
@@ -1268,6 +1282,20 @@ def _attach_reactions(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> N
             r["reactions"] = sorted(by_icon.values(), key=lambda e: -e["count"])
 
 
+def _attach_pinned(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
+    """Add `pinned`: whether the message is pinned in its chat (see pin_message)."""
+    ids = [r["id"] for r in rows]
+    pinned: set[int] = set()
+    if ids:
+        placeholders = ",".join("?" * len(ids))
+        pinned = {row[0] for row in conn.execute(
+            f"SELECT message_id FROM zalo_pinned_messages WHERE account_uid = ? AND message_id IN ({placeholders});",
+            (_active_uid(conn), *ids),
+        )}
+    for r in rows:
+        r["pinned"] = r["id"] in pinned
+
+
 def _attach_senders(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
     """Give each incoming message `sender_name` / `sender_avatar`. Messages synced from the phone arrive without a
     name, so it is looked up: the name Zalo sent with another message of that person, else their 1:1 chat (the
@@ -1415,6 +1443,7 @@ def list_messages(thread_id: str, limit: int = 50, before_id: Optional[int] = No
         _attach_reactions(conn, rows)
         _attach_senders(conn, rows)
         _attach_quotes(conn, rows)
+        _attach_pinned(conn, rows)
         return rows
 
 
@@ -1441,6 +1470,7 @@ def message_neighborhood(thread_id: str, message_id: int, account_uid: str) -> l
         _attach_reactions(conn, rows)
         _attach_senders(conn, rows)
         _attach_quotes(conn, rows)
+        _attach_pinned(conn, rows)
         return rows
 
 
@@ -1715,6 +1745,94 @@ def message_ref(message_id: int) -> Optional[dict[str, Any]]:
     r = rows[0]
     r["raw_meta"] = _json_or_empty(r["raw_meta"])
     return r
+
+
+def pin_message(message_id: int, on_zalo: bool = False) -> Optional[str]:
+    """Pin a message of the active account to the top of its chat. Returns its thread_id, None = no such message."""
+    with _conn() as conn:
+        uid = _active_uid(conn)
+        row = conn.execute(
+            "SELECT thread_id FROM zalo_messages WHERE id = ? AND account_uid = ?;", (message_id, uid)
+        ).fetchone() if uid else None
+        if not row:
+            return None
+        conn.execute(
+            "INSERT OR REPLACE INTO zalo_pinned_messages (account_uid, thread_id, message_id, pinned_at, on_zalo) "
+            "VALUES (?, ?, ?, ?, ?);",
+            (uid, row[0], message_id, _now(), 1 if on_zalo else 0),
+        )
+        return row[0]
+
+
+def unpin_message(message_id: int) -> bool:
+    with _conn() as conn:
+        uid = _active_uid(conn)
+        cur = conn.execute(
+            "DELETE FROM zalo_pinned_messages WHERE account_uid = ? AND message_id = ?;", (uid, message_id)
+        )
+        return cur.rowcount > 0
+
+
+def list_pinned(thread_id: str) -> list[dict[str, Any]]:
+    """The chat's pinned messages, latest pin first, each with a one-line `preview`."""
+    with _conn() as conn:
+        uid = _active_uid(conn)
+        if not uid:
+            return []
+        rows = _rows(
+            conn,
+            "SELECT m.id, m.thread_id, m.direction, m.sender_id, m.sender_name, m.msg_type, m.content, "
+            "m.created_at, m.recalled_at, m.msg_id, m.cli_msg_id, p.pinned_at, p.on_zalo "
+            "FROM zalo_pinned_messages p JOIN zalo_messages m ON m.id = p.message_id AND m.account_uid = p.account_uid "
+            "WHERE p.account_uid = ? AND p.thread_id = ? ORDER BY p.pinned_at DESC, p.message_id DESC;",
+            (uid, thread_id),
+        )
+        _attach_senders(conn, rows)
+    for r in rows:
+        r["preview"] = _preview(r["msg_type"], r["content"])
+        r["on_zalo"] = bool(r["on_zalo"])
+    return rows
+
+
+def sync_zalo_pins(thread_id: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Match the chat's pins to what Zalo has pinned (items: [{msg_id, cli_msg_id}], latest first): pin the messages
+    found here, and drop pins made on Zalo that are no longer there. Pins kept in the app only stay."""
+    with _conn() as conn:
+        uid = _active_uid(conn)
+        if not uid:
+            return []
+        found: list[int] = []
+        for it in items:
+            ids = [str(it.get(k) or "") for k in ("msg_id", "cli_msg_id")]
+            row = None
+            if ids[0]:
+                row = conn.execute("SELECT id FROM zalo_messages WHERE account_uid = ? AND thread_id = ? AND msg_id = ?;",
+                                   (uid, thread_id, ids[0])).fetchone()
+            if not row and ids[1]:
+                row = conn.execute("SELECT id FROM zalo_messages WHERE account_uid = ? AND thread_id = ? "
+                                   "AND cli_msg_id = ?;", (uid, thread_id, ids[1])).fetchone()
+            if row and row[0] not in found:
+                found.append(row[0])
+        placeholders = ",".join("?" * len(found))
+        conn.execute(
+            "DELETE FROM zalo_pinned_messages WHERE account_uid = ? AND thread_id = ? AND on_zalo = 1"
+            + (f" AND message_id NOT IN ({placeholders})" if found else "") + ";",
+            (uid, thread_id, *found),
+        )
+        existing = {r[0]: r[1] for r in conn.execute(
+            "SELECT message_id, pinned_at FROM zalo_pinned_messages WHERE account_uid = ? AND thread_id = ?;",
+            (uid, thread_id))}
+        now = _now()
+        # Zalo lists the latest pin first; new ones get times that keep that order in the bar.
+        for i, mid in enumerate(reversed(found)):
+            if mid in existing:
+                conn.execute("UPDATE zalo_pinned_messages SET on_zalo = 1 WHERE account_uid = ? AND message_id = ?;",
+                             (uid, mid))
+            else:
+                conn.execute(
+                    "INSERT INTO zalo_pinned_messages (account_uid, thread_id, message_id, pinned_at, on_zalo) "
+                    "VALUES (?, ?, ?, ?, 1);", (uid, thread_id, mid, f"{now}.{i:03d}"))
+    return list_pinned(thread_id)
 
 
 def list_link_candidates() -> list[dict[str, Any]]:

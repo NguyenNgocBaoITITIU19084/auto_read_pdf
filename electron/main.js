@@ -716,6 +716,14 @@ function registerIpc() {
     if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.recall(payload || {});
   });
+  ipcMain.handle('zalo-set-pinned', async (event, payload) => {
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.setPinned(payload || {});
+  });
+  ipcMain.handle('zalo-sync-pins', async (event, payload) => {
+    if (!isFromAppWindow(event)) throw new Error('Forbidden');
+    return zaloBridge.syncPins(payload || {});
+  });
   ipcMain.handle('zalo-forward', async (event, payload) => {
     if (!isFromAppWindow(event)) throw new Error('Forbidden');
     return zaloBridge.forward(payload || {});

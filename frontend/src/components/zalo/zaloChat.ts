@@ -173,6 +173,17 @@ export function menuState(m: MenuMessage, connected: boolean) {
   };
 }
 
+/** A line Zalo itself writes into the chat ("X đã ghim tin nhắn ..."): shown as a notice, not as a bubble. */
+export function isActionNotice(m: { raw_meta?: string | null }): boolean {
+  const raw = m.raw_meta || '';
+  if (!raw.includes('msginfo.actionlist')) return false;
+  try {
+    return JSON.parse(raw)?.content?.action === 'msginfo.actionlist';
+  } catch {
+    return false;
+  }
+}
+
 type SenderMsg = Pick<ZaloMessage, 'direction' | 'sender_id' | 'created_at' | 'msg_type'>;
 
 /** The sender is named once per run (group and 1:1 chats): on an incoming message whose previous message is

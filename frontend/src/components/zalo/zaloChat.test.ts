@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { translations } from '../../i18n/translations';
 import {
+  isActionNotice,
   activeMentionQuery,
   callLabel,
   formatCallDuration,
@@ -152,5 +153,14 @@ describe('sender names', () => {
     expect(senderDisplayName({ sender_id: 'a', sender_name: 'An' }, [], 'X')).toBe('An');
     expect(senderDisplayName({ sender_id: 'a', sender_name: '' }, [{ uid: 'a', name: 'Anh' }], 'X')).toBe('Anh');
     expect(senderDisplayName({ sender_id: 'z', sender_name: '' }, undefined, 'Thành viên')).toBe('Thành viên');
+  });
+});
+
+describe('isActionNotice', () => {
+  it('spots the lines Zalo writes itself', () => {
+    expect(isActionNotice({ raw_meta: JSON.stringify({ cmd: 501, content: { action: 'msginfo.actionlist', title: 'X đã ghim' } }) })).toBe(true);
+    expect(isActionNotice({ raw_meta: JSON.stringify({ cmd: 501, propertyExt: null }) })).toBe(false);
+    expect(isActionNotice({ raw_meta: 'msginfo.actionlist {' })).toBe(false);
+    expect(isActionNotice({})).toBe(false);
   });
 });

@@ -2063,7 +2063,8 @@ export const translations = {
       recalledHint: "Tin này đã bị thu hồi trên Zalo — nội dung gốc vẫn được giữ lại ở đây.",
       recalledNoText: "Tin nhắn đã được thu hồi trước khi app nhận được, nên không còn nội dung gốc.",
       menu: {
-        reply: "Trả lời", copy: "Sao chép", copyImage: "Sao chép ảnh", forward: "Chuyển tiếp", recall: "Thu hồi", react: "Thả cảm xúc", scan: "Quét booking", fuel: "Đọc vào sổ đổ dầu",
+        reply: "Trả lời", copy: "Sao chép", copyImage: "Sao chép ảnh", forward: "Chuyển tiếp", recall: "Thu hồi", react: "Thả cảm xúc", scan: "Quét booking", fuel: "Đọc vào sổ đổ dầu", pin: "Ghim tin nhắn", unpin: "Bỏ ghim",
+        pinHint: "Ghim lên đầu cuộc trò chuyện, trên cả Zalo khi đang kết nối (người kia / cả nhóm sẽ thấy)", pinnedOk: "Đã ghim tin nhắn trên Zalo", pinnedLocal: "Đã ghim trong app (chưa ghim lên Zalo: {reason})", pinnedOffline: "Đã ghim trong app — Zalo chưa kết nối nên chưa ghim lên Zalo", unpinnedOk: "Đã bỏ ghim", unpinNeedsZalo: "Tin này đang ghim trên Zalo — hãy kết nối Zalo để bỏ ghim",
         fuelHint: "Đọc số lít, số phiếu, số xe, ODO của tin này (ảnh: cả loạt ảnh gửi liền nhau) vào tab Đổ dầu",
         noZaloRef: "Tin đồng bộ từ điện thoại/Zalo PC, không thao tác được trên Zalo",
         forwardTextOnly: "Chỉ chuyển tiếp được chữ, ảnh, link và nhãn dán",
@@ -2071,6 +2072,7 @@ export const translations = {
         recallConfirm: "Thu hồi tin này? Người nhận sẽ thấy tin đã bị thu hồi.",
         copied: "Đã sao chép", imageCopied: "Đã sao chép ảnh — dán (Ctrl/Cmd+V) vào Zalo hoặc nơi khác", imageCopyFailed: "Không sao chép được ảnh này", recalledOk: "Đã thu hồi tin nhắn", failed: "Thao tác thất bại: {error}",
       },
+      pins: { title: "Tin nhắn đã ghim", more: "+{n} tin ghim", showAll: "Xem tất cả tin ghim", collapse: "Thu gọn", unpin: "Bỏ ghim", jump: "Bấm để xem tin này trong cuộc trò chuyện", recalled: "Tin đã thu hồi", appOnly: "Chỉ ghim trong app, chưa có trên Zalo", onZalo: "Đã ghim trên Zalo", tag: "Đã ghim" },
       replyingTo: "Đang trả lời {name}", cancelReply: "Bỏ trả lời", you: "Bạn", groupMember: "Thành viên nhóm",
       quotedMessage: "Tin nhắn", jumpToQuoted: "Bấm để xem tin được trả lời", quotedNotLoaded: "Tin được trả lời cũ hơn phần đang hiển thị — bấm \"Xem tin cũ hơn\" để tải thêm",
       forward: {
@@ -4225,7 +4227,8 @@ export const translations = {
       recalledHint: "This message was recalled on Zalo — the original text is kept here.",
       recalledNoText: "This message was recalled before the app received it, so its text is gone.",
       menu: {
-        reply: "Reply", copy: "Copy", copyImage: "Copy image", forward: "Forward", recall: "Recall", react: "React", scan: "Scan booking", fuel: "Read into the fuel log",
+        reply: "Reply", copy: "Copy", copyImage: "Copy image", forward: "Forward", recall: "Recall", react: "React", scan: "Scan booking", fuel: "Read into the fuel log", pin: "Pin message", unpin: "Unpin",
+        pinHint: "Pin to the top of this chat, on Zalo too while connected (the other person / the group sees it)", pinnedOk: "Message pinned on Zalo", pinnedLocal: "Pinned in the app (not on Zalo: {reason})", pinnedOffline: "Pinned in the app — Zalo is not connected, so not pinned on Zalo", unpinnedOk: "Message unpinned", unpinNeedsZalo: "This message is pinned on Zalo — connect Zalo to unpin it",
         fuelHint: "Read the litres, ticket, plate and ODO of this message (a photo: the whole run sent with it) into the Fuel tab",
         noZaloRef: "Synced from the phone/Zalo PC: cannot act on it in Zalo",
         forwardTextOnly: "Only text, photos, links and stickers can be forwarded",
@@ -4233,6 +4236,7 @@ export const translations = {
         recallConfirm: "Recall this message? The recipient will see it was recalled.",
         copied: "Copied", imageCopied: "Image copied — paste it (Ctrl/Cmd+V) into Zalo or elsewhere", imageCopyFailed: "Could not copy this image", recalledOk: "Message recalled", failed: "Action failed: {error}",
       },
+      pins: { title: "Pinned messages", more: "+{n} pinned", showAll: "Show all pinned messages", collapse: "Collapse", unpin: "Unpin", jump: "Click to see this message in the chat", recalled: "Message recalled", appOnly: "Pinned in the app only, not on Zalo", onZalo: "Pinned on Zalo", tag: "Pinned" },
       replyingTo: "Replying to {name}", cancelReply: "Cancel reply", you: "You", groupMember: "Group member",
       quotedMessage: "Message", jumpToQuoted: "Click to see the message replied to", quotedNotLoaded: "The message replied to is older than what is shown — click \"Load older\" to load more",
       forward: {

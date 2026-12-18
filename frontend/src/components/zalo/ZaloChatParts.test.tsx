@@ -5,8 +5,8 @@ import { translations } from '../../i18n/translations';
 let lang: 'vi' | 'en' = 'vi';
 vi.mock('../../context/AppContext', () => ({ useApp: () => ({ t: translations[lang] }) }));
 
-import { CallBubble, ForwardDialog, MentionText, MessageMenu, QuoteBlock, ReceiptLine, RecalledTag, mentionOptions } from './ZaloChatParts';
-import type { ZaloConversation, ZaloMessage } from '../../types';
+import { CallBubble, ForwardDialog, MentionText, MessageMenu, NoticeLine, PinnedBar, PinnedTag, QuoteBlock, ReceiptLine, RecalledTag, mentionOptions } from './ZaloChatParts';
+import type { ZaloConversation, ZaloMessage, ZaloPinnedMessage } from '../../types';
 
 const msg = (over: Partial<ZaloMessage> = {}): ZaloMessage => ({
   id: 1, msg_id: 'm1', thread_id: 't1', direction: 'out', sender_id: '', sender_name: '', msg_type: 'text',
@@ -214,5 +214,56 @@ describe('mentionOptions', () => {
     const members = [{ uid: '1', name: 'Đức', avatar: '' }, { uid: '2', name: 'Bình', avatar: '' }];
     expect(mentionOptions(members, '', 'Tất cả').map((m) => m.name)).toEqual(['Tất cả', 'Đức', 'Bình']);
     expect(mentionOptions(members, 'duc', 'Tất cả').map((m) => m.uid)).toEqual(['1']);
+  });
+});
+
+describe('MessageMenu pin', () => {
+  it('pins offline and on a synced message, and unpins a pinned one', () => {
+    const onAction = vi.fn();
+    const { unmount } = render(<MessageMenu m={msg({ cli_msg_id: '' })} x={0} y={0} connected={false} onAction={onAction} onClose={() => {}} />);
+    fireEvent.click(screen.getByText('Ghim tin nhắn'));
+    expect(onAction).toHaveBeenLastCalledWith('pin');
+    unmount();
+    render(<MessageMenu m={msg({ pinned: true })} x={0} y={0} connected onAction={onAction} onClose={() => {}} />);
+    fireEvent.click(screen.getByText('Bỏ ghim'));
+    expect(onAction).toHaveBeenLastCalledWith('unpin');
+  });
+});
+
+describe('PinnedBar', () => {
+  const pin = (over: Partial<ZaloPinnedMessage> = {}): ZaloPinnedMessage => ({
+    id: 1, thread_id: 't1', direction: 'in', sender_id: 'u1', sender_name: 'Anh Tài', msg_type: 'text',
+    content: 'Booking ABC', created_at: '2026-12-01 08:00:00', recalled_at: '', pinned_at: '2026-12-02 08:00:00',
+    preview: 'Booking ABC', on_zalo: false, ...over,
+  });
+
+  it('shows nothing without pins', () => {
+    const { container } = render(<PinnedBar pins={[]} onJump={() => {}} onUnpin={() => {}} />);
+    expect(container.textContent).toBe('');
+  });
+
+  it('shows the latest pin, opens the rest, jumps and unpins', () => {
+    const onJump = vi.fn();
+    const onUnpin = vi.fn();
+    const pins = [pin(), pin({ id: 2, direction: 'out', preview: '[Hình ảnh]', content: '' }), pin({ id: 3, recalled_at: 'x', content: '' })];
+    render(<PinnedBar pins={pins} onJump={onJump} onUnpin={onUnpin} />);
+    expect(screen.getByText('Booking ABC')).toBeInTheDocument();
+    expect(screen.queryByText('[Hình ảnh]')).toBeNull();
+    fireEvent.click(screen.getByText('Booking ABC'));
+    expect(onJump).toHaveBeenLastCalledWith(pins[0]);
+    fireEvent.click(screen.getByText('+2 tin ghim'));
+    expect(screen.getByText('[Hình ảnh]')).toBeInTheDocument();
+    expect(screen.getByText('Tin đã thu hồi')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByLabelText('Bỏ ghim')[1]);
+    expect(onUnpin).toHaveBeenLastCalledWith(pins[1]);
+  });
+});
+
+describe('PinnedTag and NoticeLine', () => {
+  it('labels a pinned message and shows Zalo notices as a centred line', () => {
+    render(<PinnedTag />);
+    expect(screen.getByText('Đã ghim')).toBeInTheDocument();
+    render(<NoticeLine text="Nguyễn Ngọc Bảo đã ghim tin nhắn Anh ơi" />);
+    expect(screen.getByTestId('notice-line').textContent).toBe('Nguyễn Ngọc Bảo đã ghim tin nhắn Anh ơi');
   });
 });

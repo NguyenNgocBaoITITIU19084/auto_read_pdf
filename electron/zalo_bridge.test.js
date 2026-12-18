@@ -316,3 +316,45 @@ test('a getUserInfo answer becomes a profile, whatever key Zalo used', () => {
   assert.equal(_test.profileFromUser('1', { zaloName: 'Lan', gender: 5 }).name, 'Lan');
   assert.equal(_test.profileFromUser('1', { zaloName: 'Lan', gender: 5 }).gender, '');
 });
+
+test('pin topic names the message the way Zalo Web does', () => {
+  const ref = { msg_id: '111', cli_msg_id: '222', direction: 'in', sender_id: 'u1', sender_name: 'Anh Tài', thread_id: 't', msg_type: 'text', content: 'Booking ABC' };
+  const t = _test.pinTopicFor(ref, 'me', 'Bảo');
+  assert.deepEqual(t, {
+    type: 2, color: -16777216, emoji: '📌', startTime: -1, duration: -1, repeat: 0,
+    params: { client_msg_id: '222', global_msg_id: '111', senderUid: 'u1', senderName: 'Anh Tài', msg_type: 1, title: 'Booking ABC' },
+  });
+  const mine = _test.pinTopicFor({ ...ref, direction: 'out', msg_type: 'image', zalo_msg_type: 'chat.photo', media_url: 'https://p.zdn.vn/a.jpg', content: '' }, 'me', 'Bảo');
+  assert.equal(mine.params.senderUid, 'me');
+  assert.equal(mine.params.senderName, 'Bảo');
+  assert.equal(mine.params.msg_type, 32);
+  assert.equal(mine.params.thumb, 'https://p.zdn.vn/a.jpg');
+  assert.equal(mine.emoji, '🌄');
+});
+
+test('kinds Zalo cannot pin from here stay in the app', () => {
+  const ref = { msg_id: '1', cli_msg_id: '2', direction: 'in', msg_type: 'text', content: 'x' };
+  assert.equal(_test.pinTopicFor({ ...ref, cli_msg_id: '' }), null); // synced from the phone
+  assert.equal(_test.pinTopicFor({ ...ref, recalled_at: '2026-12-01' }), null);
+  assert.equal(_test.pinTopicFor({ ...ref, msg_type: 'sticker' }), null);
+  assert.equal(_test.pinTopicFor({ ...ref, content: '  ' }), null);
+  // a news link preview is stored as an image with the page as media_url
+  assert.equal(_test.pinTopicFor({ ...ref, msg_type: 'image', zalo_msg_type: 'chat.recommended', media_url: 'https://baomoi.com/x' }), null);
+});
+
+test('pinned messages are read from a board answer', () => {
+  const board = _test.pinBoardFromResponse({
+    version: 7,
+    data: [
+      { id: 'T1', type: 2, params: JSON.stringify({ global_msg_id: '111', client_msg_id: '222' }) },
+      { id: 'T2', type: 0, params: '{"title":"ghi chú"}' },
+      { id: 'T3', type: 2, params: { global_msg_id: '0', client_msg_id: '333' } },
+    ],
+  });
+  assert.equal(board.version, 7);
+  assert.deepEqual(_test.pinnedMessagesOf(board.topics), [
+    { topicId: 'T1', topicType: 2, msg_id: '111', cli_msg_id: '222' },
+    { topicId: 'T3', topicType: 2, msg_id: '', cli_msg_id: '333' },
+  ]);
+  assert.equal(_test.pinBoardFromResponse({ boardVersion: 3, topics: [] }).version, 3);
+});

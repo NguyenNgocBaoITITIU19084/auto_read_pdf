@@ -360,6 +360,40 @@ def mark_message_recalled(message_id: int):
     return {"ok": True, "thread_id": ref["thread_id"]}
 
 
+@router.get("/conversations/{thread_id}/pins")
+def list_pinned_messages(thread_id: str):
+    return zalo_core.list_pinned(thread_id)
+
+
+class PinIn(BaseModel):
+    on_zalo: bool = False
+
+
+class ZaloPinRefIn(BaseModel):
+    msg_id: str = ""
+    cli_msg_id: str = ""
+
+
+@router.post("/conversations/{thread_id}/pins/zalo-sync")
+def sync_zalo_pins(thread_id: str, items: list[ZaloPinRefIn]):
+    return zalo_core.sync_zalo_pins(thread_id, [i.model_dump() for i in items])
+
+
+@router.post("/messages/{message_id}/pin")
+def pin_message(message_id: int, body: Optional[PinIn] = None):
+    thread_id = zalo_core.pin_message(message_id, on_zalo=bool(body and body.on_zalo))
+    if thread_id is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tin nhắn")
+    return zalo_core.list_pinned(thread_id)
+
+
+@router.delete("/messages/{message_id}/pin")
+def unpin_message(message_id: int):
+    ref = zalo_core.message_ref(message_id)
+    zalo_core.unpin_message(message_id)
+    return zalo_core.list_pinned(ref["thread_id"]) if ref else []
+
+
 @router.get("/messages/{message_id}/zalo-ref")
 def get_message_ref(message_id: int):
     ref = zalo_core.message_ref(message_id)

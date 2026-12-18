@@ -666,6 +666,67 @@ function groupEventEffect(event, ownId) {
   return { threadId, left, name };
 }
 
+// ---- Pinned messages on Zalo ("board" topics; not in zca-js, shapes read from Zalo Web) ----
+// A pinned message is a topic of type 2 whose params name the message. A 1:1 chat keeps its pins on the friend board
+// (at most 3, as Zalo Web enforces), a group on the group board; both carry a version that each change must send.
+const PIN_TOPIC_MESSAGE = 2;
+const PIN_LIMIT_ONE_ONE = 3;
+
+/** The topic that pins this message on Zalo, or null for a kind the app does not pin there (kept in the app only). */
+function pinTopicFor(ref, ownId = '', ownName = '') {
+  if (!ref || !ref.msg_id || !ref.cli_msg_id || ref.recalled_at) return null;
+  const out = ref.direction === 'out';
+  const params = {
+    client_msg_id: String(ref.cli_msg_id),
+    global_msg_id: String(ref.msg_id),
+    senderUid: String(out ? ownId : ref.sender_id || ref.thread_id || ''),
+    senderName: String(out ? ownName : ref.sender_name || ''),
+  };
+  let emoji;
+  if (ref.msg_type === 'text') {
+    if (!String(ref.content || '').trim()) return null;
+    Object.assign(params, { msg_type: 1, title: String(ref.content) });
+    emoji = '📌';
+  } else if (ref.msg_type === 'image' && ref.media_url && ref.zalo_msg_type === 'chat.photo') {
+    // only a real photo: link previews (news, music) are stored as images too, with the page as media_url
+    Object.assign(params, { msg_type: 32, thumb: String(ref.media_url), title: String(ref.content || '') });
+    emoji = '🌄';
+  } else {
+    return null;
+  }
+  return { type: PIN_TOPIC_MESSAGE, color: -16777216, emoji, startTime: -1, duration: -1, repeat: 0, params };
+}
+
+/** {topics, version} from a board list answer: the friend board says data/version, the group board may differ. */
+function pinBoardFromResponse(res) {
+  const r = res || {};
+  const raw = r.data ?? r.topics ?? r.items ?? [];
+  const topics = (Array.isArray(raw) ? raw : []).map((t) => {
+    let params = t?.params;
+    if (typeof params === 'string') params = safeJsonParse(params) || {};
+    return { ...t, params: params || {} };
+  });
+  return { topics, version: Number(r.version ?? r.boardVersion ?? 0) || 0 };
+}
+
+/** The pinned messages of a board answer, as {topicId, topicType, msg_id, cli_msg_id}, in Zalo's order. */
+function pinnedMessagesOf(topics) {
+  return (topics || [])
+    .filter((t) => Number(t?.type) === PIN_TOPIC_MESSAGE)
+    .map((t) => ({
+      topicId: String(t.id ?? t.topicId ?? ''),
+      topicType: PIN_TOPIC_MESSAGE,
+      msg_id: cleanId(t.params?.global_msg_id),
+      cli_msg_id: cleanId(t.params?.client_msg_id),
+    }))
+    .filter((t) => t.topicId && (t.msg_id || t.cli_msg_id));
+}
+
+function samePinnedMessage(pin, ref) {
+  return (!!pin.msg_id && pin.msg_id === String(ref.msg_id || '')) ||
+    (!!pin.cli_msg_id && pin.cli_msg_id === String(ref.cli_msg_id || ''));
+}
+
 function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sendToRenderer, showMainWindow, isAppFocused, Notification, log }) {
   const sessionFile = path.join(userDataDir, 'zalo-session.json');
   let api = null;
@@ -1444,6 +1505,109 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     return recorded;
   }
 
+  // One encrypted call to a Zalo service zca-js has no function for (see pinTopicFor). `withImei` adds the device id
+  // the group board asks for; a GET carries the params in the query, a POST in the body.
+  function boardRequest({ service, path: apiPath, method = 'GET', params, withImei = false }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    if (!api.appBoardRequest) {
+      const target = api;
+      target.custom('appBoardRequest', async ({ ctx, utils, props }) => {
+        const base = target.zpwServiceMap?.[props.service]?.[0];
+        if (!base) throw new Error('Zalo chưa cấp địa chỉ cho bảng ghim');
+        const body = props.withImei ? { ...props.params, imei: ctx.imei } : props.params;
+        const encrypted = utils.encodeAES(JSON.stringify(body));
+        if (!encrypted) throw new Error('Không mã hoá được yêu cầu');
+        const res = props.method === 'POST'
+          ? await utils.request(utils.makeURL(`${base}${props.path}`), { method: 'POST', body: new URLSearchParams({ params: encrypted }) })
+          : await utils.request(utils.makeURL(`${base}${props.path}`, { params: encrypted }), { method: 'GET' });
+        return utils.resolve(res);
+      });
+    }
+    return api.appBoardRequest({ service, path: apiPath, method, params, withImei }).then(
+      (res) => {
+        log(`[pin] ${apiPath} ok: ${JSON.stringify(res).slice(0, 600)}`);
+        return res;
+      },
+      (e) => {
+        log(`[pin] ${apiPath} failed: ${e?.code ?? ''} ${e?.message || e}`);
+        throw e;
+      },
+    );
+  }
+
+  async function zaloPinBoard(threadId, isGroup) {
+    const res = isGroup
+      ? await boardRequest({ service: 'group_board', path: '/api/board/pin/list', params: { groupId: threadId, boardVersion: 0 }, withImei: true })
+      : await boardRequest({ service: 'friend_board', path: '/api/friendboard/list', params: { conversationId: threadId, version: 0 }, withImei: true });
+    return pinBoardFromResponse(res);
+  }
+
+  async function savePins(threadId, pins) {
+    return backendRequest('POST', `/api/v1/zalo/conversations/${encodeURIComponent(threadId)}/pins/zalo-sync`,
+      pins.map((p) => ({ msg_id: p.msg_id, cli_msg_id: p.cli_msg_id })));
+  }
+
+  /** Read the chat's pins from Zalo and match the app's to them. Returns the app's pins of the chat. */
+  async function syncPins({ threadId, threadType = 'user' }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const board = await zaloPinBoard(String(threadId), threadType === 'group');
+    return savePins(String(threadId), pinnedMessagesOf(board.topics));
+  }
+
+  /**
+   * Pin (or unpin) a message on Zalo, then in the app. A message Zalo cannot pin is refused with `appOnly`, so the
+   * caller can pin it in the app alone.
+   */
+  async function setPinned({ messageId, pinned }) {
+    if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
+    const ref = await messageRef(messageId);
+    const threadId = String(ref.thread_id);
+    const isGroup = ref.thread_type === 'group';
+    const board = await zaloPinBoard(threadId, isGroup);
+    let pins = pinnedMessagesOf(board.topics);
+    const current = pins.find((p) => samePinnedMessage(p, ref));
+    if (pinned && !current) {
+      const topic = pinTopicFor(ref, state.uid, state.displayName);
+      if (!topic) {
+        const err = new Error('Loại tin này chưa ghim được lên Zalo.');
+        err.appOnly = true;
+        throw err;
+      }
+      if (!isGroup && board.topics.length >= PIN_LIMIT_ONE_ONE) {
+        throw new Error(`Zalo chỉ cho ghim tối đa ${PIN_LIMIT_ONE_ONE} tin trong một cuộc trò chuyện. Bỏ bớt một tin ghim rồi thử lại.`);
+      }
+      const sent = { ...topic, params: JSON.stringify(topic.params), pinAct: 1 };
+      if (isGroup) {
+        await boardRequest({ service: 'group_board', path: '/api/board/topic/createv2', method: 'POST', withImei: true,
+          params: { grid: threadId, ...sent, src: 1 } });
+      } else {
+        await boardRequest({ service: 'friend_board', path: '/api/friendboard/create',
+          params: { conversationId: threadId, topic: { ...sent, src: -1 }, version: board.version, lang: 'vi' } });
+      }
+    } else if (!pinned && current) {
+      const topic = { topicId: current.topicId, topicType: current.topicType };
+      if (isGroup) {
+        await boardRequest({ service: 'group_board', path: '/api/board/unpinv2', withImei: true,
+          params: { grid: threadId, topic, boardVersion: board.version } });
+      } else {
+        await boardRequest({ service: 'friend_board', path: '/api/friendboard/multi_unpin',
+          params: { conversationId: threadId, topics: [topic], version: board.version, lang: 'vi' } });
+      }
+    }
+    // Zalo's own list decides what the app shows: a pin made on the phone appears, one removed there goes. Zalo took
+    // the command (it did not throw), so a list that does not show it yet is not a refusal: keep the app in step.
+    pins = pinnedMessagesOf((await zaloPinBoard(threadId, isGroup)).topics);
+    const result = await savePins(threadId, pins);
+    if (pinned && !pins.some((p) => samePinnedMessage(p, ref))) {
+      log(`[pin] message ${messageId} sent to Zalo but not in its list yet`);
+      await backendRequest('POST', `/api/v1/zalo/messages/${Number(messageId)}/pin`, { on_zalo: true });
+      return backendRequest('GET', `/api/v1/zalo/conversations/${encodeURIComponent(threadId)}/pins`);
+    }
+    if (!pinned && pins.some((p) => samePinnedMessage(p, ref))) throw new Error('Zalo chưa bỏ ghim tin này, hãy thử lại.');
+    if (!pinned) await backendRequest('DELETE', `/api/v1/zalo/messages/${Number(messageId)}/pin`);
+    return pinned ? result : backendRequest('GET', `/api/v1/zalo/conversations/${encodeURIComponent(threadId)}/pins`);
+  }
+
   async function messageRef(messageId) {
     const ref = await backendRequest('GET', `/api/v1/zalo/messages/${Number(messageId)}/zalo-ref`);
     if (!ref || !ref.msg_id) throw new Error('Không tìm thấy tin nhắn');
@@ -2064,6 +2228,8 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     react,
     recall,
     forward,
+    setPinned,
+    syncPins,
     sendSeen,
     getGroupMembers,
     groupInfo,
@@ -2083,6 +2249,6 @@ module.exports = {
   createZaloBridge,
   _test: {
     parseObjectPayload, parseSyncedMessage, parseIncomingMessage, describeCall, normalizeMentions, buildMentions,
-    quoteFromData, undoItems, forwardKind, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect, isSyncedRecall, gifsFromGiphy, cardFromObject, profileFromUser, pickProfile,
+    quoteFromData, undoItems, forwardKind, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect, isSyncedRecall, pinTopicFor, pinBoardFromResponse, pinnedMessagesOf, gifsFromGiphy, cardFromObject, profileFromUser, pickProfile,
   },
 };

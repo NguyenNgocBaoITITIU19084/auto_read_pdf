@@ -557,6 +557,10 @@ export interface ElectronAPI {
   }) => Promise<any>;
   zaloReact?: (payload: { messageId: number; icon: string }) => Promise<{ ok: boolean }>;
   zaloRecall?: (payload: { messageId: number }) => Promise<{ ok: boolean }>;
+  /** Pin or unpin on Zalo too; returns the chat's pins. Fails with `appOnly` for a message Zalo cannot pin from here. */
+  zaloSetPinned?: (payload: { messageId: number; pinned: boolean }) => Promise<ZaloPinnedMessage[]>;
+  /** Match the chat's pins to Zalo's (pins made or removed on the phone); returns the chat's pins. */
+  zaloSyncPins?: (payload: { threadId: string; threadType: 'user' | 'group' }) => Promise<ZaloPinnedMessage[]>;
   zaloForward?: (payload: {
     messageId: number;
     targets: { threadId: string; threadType: 'user' | 'group'; displayName?: string }[];
@@ -819,10 +823,34 @@ export interface ZaloMessage {
   card_json?: string;
   /** When the message was recalled on Zalo ('' when not); its content is kept. */
   recalled_at?: string;
+  /** JSON of Zalo's own fields (uidFrom, cmd, content...), as the bridge stored it. */
+  raw_meta?: string;
   /** Avatar of the sender (incoming), when their 1:1 chat has one. */
   sender_avatar?: string;
   /** The message this one replies to, resolved by the backend (ref_id: its row here, null when not stored). */
   quote?: { ref_id: number | null; mine: boolean; sender_id: string; sender_name: string; text: string } | null;
+  /** Pinned to the top of its chat (kept in the app only). */
+  pinned?: boolean;
+}
+
+/** A message pinned to the top of its chat, as the pinned bar shows it. */
+export interface ZaloPinnedMessage {
+  id: number;
+  thread_id: string;
+  direction: 'in' | 'out';
+  sender_id: string;
+  sender_name: string;
+  msg_type: string;
+  content: string;
+  created_at: string;
+  recalled_at: string;
+  pinned_at: string;
+  /** Also pinned on Zalo (the other person / the group sees it); false = kept in the app only. */
+  on_zalo: boolean;
+  msg_id?: string | null;
+  cli_msg_id?: string;
+  /** One line of text: the message, or "[Hình ảnh]" and the like. */
+  preview: string;
 }
 
 export interface ZaloReceiptSummary {

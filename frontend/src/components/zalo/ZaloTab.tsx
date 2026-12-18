@@ -85,6 +85,9 @@ import {
   QuoteBlock,
   RecalledTag,
   ReceiptLine,
+  NoticeLine,
+  PinnedBar,
+  PinnedTag,
   ReplyBar,
   mentionOptions,
   type MessageAction,
@@ -95,6 +98,7 @@ import {
   pruneMentions,
   senderDisplayName,
   startsSenderRun,
+  isActionNotice,
 } from './zaloChat';
 import {
   BOOKING_FIELD_KEYS,
@@ -136,6 +140,8 @@ import {
   updateZaloLabel,
   deleteZaloLabel,
   setZaloConversationLabels,
+  getZaloPins,
+  setZaloMessagePinned,
   ZaloFilter,
   ZaloHistoryCounts,
   ZaloImageScanMode,
@@ -150,6 +156,7 @@ import type {
   ZaloBridgeState,
   ZaloConversation,
   ZaloMessage,
+  ZaloPinnedMessage,
   ZaloGif,
   ZaloPerson,
   ZaloSticker,
@@ -526,6 +533,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
   const [forwardFor, setForwardFor] = useState<ZaloMessage | null>(null);
   const [forwarding, setForwarding] = useState(false);
   const [receipt, setReceipt] = useState<ZaloReceiptSummary | null>(null);
+  const [pins, setPins] = useState<ZaloPinnedMessage[]>([]);
   // @mentions: the people picked so far, the open group's members, the "@query" being typed.
   const [groupMembers, setGroupMembers] = useState<{ groupId: string; list: ZaloGroupMember[] } | null>(null);
   const [membersLoading, setMembersLoading] = useState(false);
@@ -632,6 +640,19 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
         getZaloReceipts(threadId)
           .then((r) => {
             if (selectedThreadIdRef.current === threadId) setReceipt(r);
+          })
+          .catch(() => {});
+        // On opening a chat, also match its pins to Zalo's (pinned or unpinned on the phone).
+        const pinsFrom =
+          !silent && electronAPI?.zaloSyncPins && bridgeState.status === 'connected'
+            ? electronAPI.zaloSyncPins({ threadId, threadType: conv?.thread_type === 'group' ? 'group' : 'user' }).catch(() => getZaloPins(threadId))
+            : getZaloPins(threadId);
+        pinsFrom
+          .then((p) => {
+            if (selectedThreadIdRef.current !== threadId) return;
+            setPins(p);
+            const ids = new Set(p.map((x) => x.id));
+            setMessages((prev) => prev.map((x) => (!!x.pinned === ids.has(x.id) ? x : { ...x, pinned: ids.has(x.id) })));
           })
           .catch(() => {});
         // A raised pop-out can be visible while the user is typing elsewhere.
@@ -1129,6 +1150,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     setLightboxId(null);
     setMentionQuery(null);
     setReceipt(null);
+    setPins([]);
     setMsgMenu(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedThreadId]);
@@ -1376,6 +1398,54 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     setMsgMenu({ x: e.clientX, y: e.clientY, m });
   };
 
+  // While connected a pin goes to Zalo too (the other person or the group sees it). A message Zalo cannot pin from
+  // here (synced from the phone, recalled, a sticker...), or any pin while offline, is kept in the app only.
+  const togglePin = async (messageId: number, pinned: boolean) => {
+    const threadId = selectedThreadIdRef.current;
+    const onZalo = pins.find((p) => p.id === messageId)?.on_zalo;
+    const canZalo = isConnected && !!electronAPI?.zaloSetPinned;
+    if (!pinned && onZalo && !canZalo) {
+      addToast(zc.menu.unpinNeedsZalo, 'error');
+      return;
+    }
+    const zaloError = (e: any) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+    try {
+      let next: ZaloPinnedMessage[];
+      let note: [string, 'success' | 'info'] = [pinned ? zc.menu.pinnedOk : zc.menu.unpinnedOk, 'success'];
+      if (canZalo && (pinned || onZalo)) {
+        try {
+          next = await electronAPI!.zaloSetPinned!({ messageId, pinned });
+        } catch (e) {
+          // Zalo refused or cannot pin this kind: still pin it here, and say why it is not on Zalo.
+          if (!pinned) throw new Error(zaloError(e));
+          next = await setZaloMessagePinned(messageId, true);
+          note = [fillT(zc.menu.pinnedLocal, { reason: zaloError(e) }), 'info'];
+        }
+      } else {
+        next = await setZaloMessagePinned(messageId, pinned);
+        if (pinned) note = [zc.menu.pinnedOffline, 'info'];
+      }
+      if (selectedThreadIdRef.current !== threadId) return;
+      setPins(next);
+      const pinnedIds = new Set(next.map((p) => p.id));
+      setMessages((prev) => prev.map((x) => (x.pinned === pinnedIds.has(x.id) ? x : { ...x, pinned: pinnedIds.has(x.id) })));
+      addToast(note[0], note[1]);
+    } catch (e) {
+      failToast(e);
+    }
+  };
+
+  /** Show a pinned message: scroll to it when loaded, else load the chat around it (see the focus effect). */
+  const jumpToPin = (p: ZaloPinnedMessage) => {
+    if (messagesRef.current.some((x) => x.id === p.id)) {
+      jumpToMessage(p.id);
+      return;
+    }
+    if (!bridgeState.uid || selectedThreadIdRef.current !== p.thread_id) return;
+    focusRef.current = { threadId: p.thread_id, messageId: p.id, createdAt: p.created_at, pages: 0, accountUid: bridgeState.uid };
+    void loadMessages(p.thread_id, selectedConv);
+  };
+
   const handleMessageAction = async (m: ZaloMessage, action: MessageAction) => {
     if (typeof action === 'object') {
       try {
@@ -1403,6 +1473,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       await handleScanMessage(m);
     } else if (action === 'fuel') {
       await handleReadFuel(m);
+    } else if (action === 'pin' || action === 'unpin') {
+      await togglePin(m.id, action === 'pin');
     } else if (action === 'forward') {
       setForwardFor(m);
     } else if (action === 'recall') {
@@ -2026,6 +2098,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
         {renderSenderAvatar(first, named)}
         <div className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}>
           {renderSenderName(first, named)}
+          {group.some((x) => x.pinned) && <PinnedTag />}
           <div
             className="grid gap-0.5 rounded-xl overflow-hidden"
             style={{ gridTemplateColumns: `repeat(${cols}, ${tile}px)` }}
@@ -2835,6 +2908,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 </div>
               </div>
 
+              <PinnedBar pins={pins} onJump={jumpToPin} onUnpin={(p) => void togglePin(p.id, false)} />
+
               {/* Messages */}
               <div
                 ref={messagesBoxRef}
@@ -2912,6 +2987,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     const isOut = m.direction === 'out';
                     const named = startsSenderRun(prevMsg, m);
                     const recalled = !!m.recalled_at;
+                    if (isActionNotice(m)) {
+                      return (
+                        <div key={m.id} id={`zmsg-${m.id}`}>
+                          <NoticeLine text={m.content} time={formatZaloDateTime(m.created_at)} />
+                        </div>
+                      );
+                    }
                     const receiptLine =
                       isOut && receipt?.last_out_id === m.id ? (
                         <ReceiptLine receipt={receipt} isGroup={selectedConv?.thread_type === 'group'} resolve={knownPerson} />
@@ -2936,6 +3018,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                             onContextMenu={(e) => openMessageMenu(e, m)}
                           >
                             {renderSenderName(m, named)}
+                            {m.pinned && <PinnedTag />}
                             <img
                               src={sticker}
                               alt="Sticker"
@@ -2975,6 +3058,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                         {renderSenderAvatar(m, named)}
                         <div className={`flex flex-col max-w-[72%] ${isOut ? 'items-end' : 'items-start'}`}>
                         {renderSenderName(m, named)}
+                        {m.pinned && <PinnedTag />}
                         <div
                           id={`zmsg-${m.id}`}
                           onContextMenu={(e) => openMessageMenu(e, m)}
