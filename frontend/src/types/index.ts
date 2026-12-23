@@ -372,6 +372,8 @@ export interface DashboardSummary {
   /** Company-wide (not per collection); missing on older backends, null when it could not be read */
   fleet?: DashboardFleet | null;
   fuel?: { week: DashboardFuelPeriod; month: DashboardFuelPeriod } | null;
+  /** The same figures from the urea log */
+  urea?: DashboardSummary['fuel'];
   /** Zalo / Gmail, account-wide; missing on older backends */
   messaging?: DashboardMessaging | null;
 }

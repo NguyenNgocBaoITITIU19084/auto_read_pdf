@@ -1838,9 +1838,9 @@ def _summarize_fills(all_rows: list[dict], rows: list[dict]) -> dict:
     return {"by_month": by_month, "by_truck": by_truck, "total": total}
 
 
-def dashboard_summary(today: date) -> dict:
+def dashboard_summary(today: date, product: str = "diesel") -> dict:
     """One fleet-wide snapshot for both rolling windows, using the fuel log's approval and ODO rules."""
-    all_rows = _derived()
+    all_rows = _derived(product)
     start = today - timedelta(days=29)
     recent = [r for r in all_rows if _in_range(r, start.isoformat(), today.isoformat())]
 

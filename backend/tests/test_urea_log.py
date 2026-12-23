@@ -155,6 +155,19 @@ def test_typed_by_hand_and_moved(client):
     assert client.put(f"/api/v1/fuel/entries/{row['id']}", json={"product": "xăng"}).status_code == 422
 
 
+def test_dashboard_keeps_the_two_logs_apart(client):
+    from datetime import datetime
+    from backend.app.core.timezone import VN_TZ
+    at = datetime.now(VN_TZ).strftime("%Y-%m-%d 00:01")
+    for product, liters in (("diesel", 200), ("urea", 20), ("urea", 15)):
+        client.post("/api/v1/fuel/entries", json={"fuel_at": at, "plate": TRUCK, "liters": liters, "product": product})
+    data = client.get("/api/v1/dashboard/summary").json()
+    for key, liters, fills in (("fuel", 200, 1), ("urea", 35, 2)):
+        for period in ("week", "month"):
+            assert (data[key][period]["total"]["liters"], data[key][period]["total"]["fills"]) == (liters, fills)
+            assert data[key][period]["top_trucks"][0]["liters"] == liters
+
+
 def test_review_alert_opens_the_urea_tab(client):
     _say(client, "Xe 99Z-999.99 đổ ure 20 lít ODO 1000", "08:00")
     alerts = [n for n in client.get("/api/v1/notifications").json()["items"] if n["kind"] == "fuel_review"]

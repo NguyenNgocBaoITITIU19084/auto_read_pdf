@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Globe, Layers, LayoutGrid, Radio, RefreshCw, Sparkles } from 'lucide-react';
-import type { DashboardSummary, FuelDashboardFocus } from '../../types';
+import type { DashboardSummary, FuelDashboardFocus, FuelProduct } from '../../types';
 import { TabId } from '../common/Tabs';
 import { getDashboardSummaryApi } from '../../services/api';
 import { useApp } from '../../context/AppContext';
@@ -11,10 +11,11 @@ import { useBreakdownCharts } from './BreakdownCharts';
 import { ResourceMonitor } from './ResourceMonitor';
 import { MessagingCard } from './MessagingCard';
 import { FuelOverview } from './FuelOverview';
+import { FuelProductContext, productText } from '../fleet/fuelProduct';
 import { StorageCard } from './StorageCard';
 
 interface DashboardTabProps {
-  onOpenFuel?: (target: FuelDashboardFocus) => void;
+  onOpenFuel?: (target: FuelDashboardFocus, product: FuelProduct) => void;
   onNavigateTab: (tabId: TabId, searchKeyword?: string) => void;
 }
 
@@ -97,8 +98,13 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({ onNavigateTab, onOpe
     { id: 'messaging', label: d.messaging.title, width: 'basis-full lg:basis-[calc(33.33%-0.5rem)] xl:basis-[calc(25%-0.75rem)]',
       content: summary?.messaging ? <MessagingCard messaging={summary.messaging} onNavigateTab={onNavigateTab} />
         : <div className="min-h-[200px] animate-pulse rounded-xl bg-slate-200 dark:bg-slate-800" /> },
-    { id: 'fuel', label: d.fuel.title, width: 'basis-full',
-      content: summary?.fuel !== undefined && <FuelOverview fuel={summary.fuel} open={onOpenFuel ?? (() => onNavigateTab('fuel'))} /> },
+    ...(['fuel', 'urea'] as const).map((id): DashboardWidget => {
+      const product = id === 'urea' ? 'urea' : 'diesel';
+      return { id, label: productText(d.fuel.title, product), width: 'basis-full',
+        content: summary?.[id] !== undefined && <FuelProductContext.Provider value={product}>
+          <FuelOverview fuel={summary[id]} open={target => (onOpenFuel ? onOpenFuel(target, product) : onNavigateTab(id))} />
+        </FuelProductContext.Provider> };
+    }),
     ...charts.map(chart => ({ ...chart, width: quarter })),
     { id: 'storage', label: d.storage.title, width: 'basis-full lg:basis-[calc(50%-0.5rem)]', content: <StorageCard /> },
     { id: 'resources', label: d.resources.title, width: 'basis-full lg:basis-[calc(50%-0.5rem)]', content: <ResourceMonitor onBackendRestarted={fetchSummary} /> },

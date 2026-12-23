@@ -55,10 +55,11 @@ def get_summary(collection_id: Optional[int] = Query(None)):
     except Exception as e:
         logger.error(f"Error getting fleet dashboard summary: {e}", exc_info=True)
         summary["fleet"] = None
-    try:
-        summary["fuel"] = fuel.dashboard_summary(datetime.now(VN_TZ).date())
-    except Exception:
-        logger.exception("Error getting fuel dashboard summary")
-        summary["fuel"] = None
+    for key, product in (("fuel", "diesel"), ("urea", "urea")):
+        try:
+            summary[key] = fuel.dashboard_summary(datetime.now(VN_TZ).date(), product)
+        except Exception:
+            logger.exception("Error getting %s dashboard summary", key)
+            summary[key] = None
     summary["messaging"] = _messaging_summary()
     return summary

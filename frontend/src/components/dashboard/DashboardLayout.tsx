@@ -5,7 +5,7 @@ import { useApp } from '../../context/AppContext';
 
 const STORAGE_KEY = 'dashboard.layout.v1';
 const DEFAULT_ORDER = [
-  'bookings', 'customs', 'yard', 'watchlist', 'fleet', 'alerts', 'messaging', 'fuel',
+  'bookings', 'customs', 'yard', 'watchlist', 'fleet', 'alerts', 'messaging', 'fuel', 'urea',
   'carriers', 'sites', 'equipment', 'events', 'storage', 'resources',
 ] as const;
 type Id = typeof DEFAULT_ORDER[number];
@@ -16,6 +16,8 @@ function readOrder(): Id[] {
     const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
     if (Array.isArray(saved)) {
       const valid = saved.filter((id): id is Id => DEFAULT_ORDER.includes(id));
+      // An order saved before the urea card existed: the card goes next to the fuel one, not to the bottom
+      if (!valid.includes('urea') && valid.includes('fuel')) valid.splice(valid.indexOf('fuel') + 1, 0, 'urea');
       return [...new Set([...valid, ...DEFAULT_ORDER])];
     }
   } catch { /* Use the defaults if browser storage is unavailable. */ }

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import { translations } from '../../i18n/translations';
 
 const app = { t: translations.vi, addToast: vi.fn(), autoSyncEnabled: false, activeCollection: { id: 1, name: 'BST 1' }, collections: [] };
@@ -89,11 +89,26 @@ it('opens the fleet fuel statistics and work queues for the displayed period', a
   expect(await screen.findByText('Đổ dầu toàn đội xe')).toBeVisible();
   expect(screen.getByText('360')).toBeVisible();
   act(() => screen.getByRole('button', { name: /51C-123.45/ }).click());
-  expect(open).toHaveBeenLastCalledWith({ days: 7, view: 'stats', truck });
+  expect(open).toHaveBeenLastCalledWith({ days: 7, view: 'stats', truck }, 'diesel');
   act(() => screen.getByRole('button', { name: '1 tháng' }).click());
   expect(screen.getByText('780')).toBeVisible();
   act(() => screen.getByRole('button', { name: /Cần kiểm tra 8/ }).click());
-  expect(open).toHaveBeenLastCalledWith({ days: 30, view: 'review' });
+  expect(open).toHaveBeenLastCalledWith({ days: 30, view: 'review' }, 'diesel');
+});
+
+it('shows urea on its own card, which opens the urea log', async () => {
+  __clearDashboardCacheForTests();
+  const open = vi.fn();
+  const period = (liters: number) => ({
+    total: { liters, fills: 2, km: 900, l_per_100km: 4 }, daily: [{ date: '2026-12-16', liters, fills: 2 }],
+    top_trucks: [{ truck: '51C-123.45', liters }], counts: { waiting: 0, pending: 3, review: 0 },
+  });
+  getDashboardSummaryApi.mockResolvedValueOnce({ ...summary(1), fuel: { week: period(360), month: period(780) }, urea: { week: period(35), month: period(70) } });
+  render(<DashboardTab onNavigateTab={vi.fn()} onOpenFuel={open} />);
+  const card = within(await screen.findByRole('region', { name: 'Đổ urê toàn đội xe' }));
+  expect(card.queryByText(/dầu/i)).toBeNull();
+  act(() => card.getByRole('button', { name: /Chờ duyệt 3/ }).click());
+  expect(open).toHaveBeenLastCalledWith({ days: 7, view: 'pending' }, 'urea');
 });
 
 describe('dashboard layout', () => {
@@ -136,7 +151,7 @@ describe('dashboard layout', () => {
     expect(order().filter(id => id === 'resources')).toHaveLength(1);
     click('Sắp xếp');
     click('Lưu');
-    expect(JSON.parse(localStorage.getItem('dashboard.layout.v1')!).slice(0, 2)).toEqual(['fuel', 'resources']);
+    expect(JSON.parse(localStorage.getItem('dashboard.layout.v1')!).slice(0, 3)).toEqual(['fuel', 'urea', 'resources']);
     localStorage.removeItem('dashboard.layout.v1');
   });
 });

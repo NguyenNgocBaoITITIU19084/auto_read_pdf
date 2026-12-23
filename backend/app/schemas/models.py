@@ -274,6 +274,7 @@ class DashboardSummaryResponse(BaseModel):
     # company-wide, whatever the collection scope; None when it could not be read
     fleet: Optional[DashboardFleet] = None
     fuel: Optional[DashboardFuel] = None
+    urea: Optional[DashboardFuel] = None
     # Zalo / Gmail, account-wide whatever the collection scope
     messaging: Optional[DashboardMessaging] = None
 

@@ -191,9 +191,9 @@ export const App: React.FC = () => {
           }
         >
           {activeTab === 'dashboard' && (
-            <DashboardTab onNavigateTab={handleNavigateTab} onOpenFuel={target => {
+            <DashboardTab onNavigateTab={handleNavigateTab} onOpenFuel={(target, product) => {
               setFuelFocus(target);
-              setActiveTab('fuel');
+              setActiveTab(product === 'urea' ? 'urea' : 'fuel');
             }} />
           )}
           {activeTab === 'booking' && (

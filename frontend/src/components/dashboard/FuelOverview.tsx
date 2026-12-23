@@ -1,23 +1,25 @@
 import { lazy, Suspense, useState } from 'react';
-import { ArrowRight, ChevronRight, Fuel } from 'lucide-react';
+import { ArrowRight, ChevronRight } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { DashboardSummary, FuelDashboardFocus } from '../../types';
 import { formatIsoDate } from '../fleet/fleetUtils';
+import { productText, useFuelProduct } from '../fleet/fuelProduct';
 
 const FuelBars = lazy(() => import('../fleet/FuelBars'));
 const number = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
 
+/** Diesel or urea, by the FuelProductContext around it */
 export function FuelOverview({ fuel, open }: {
   fuel: DashboardSummary['fuel'];
   open: (target: FuelDashboardFocus) => void;
 }) {
   const { t } = useApp();
   const [days, setDays] = useState<7 | 30>(7);
-  const labels = t.dashboard.fuel;
-  const F = t.fuel;
+  const { product, F, Icon } = useFuelProduct();
+  const labels = productText(t.dashboard.fuel, product);
   const data = days === 7 ? fuel?.week : fuel?.month;
   const title = <h2 className="flex items-center gap-2 text-sm font-bold">
-    <Fuel aria-hidden className="h-4 w-4 text-sky-600 dark:text-sky-400" />{labels.title}
+    <Icon aria-hidden className="h-4 w-4 text-sky-600 dark:text-sky-400" />{labels.title}
   </h2>;
   const card = 'rounded-xl border border-slate-200 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
   if (!data) return <section className={`${card} p-4`}>{title}
