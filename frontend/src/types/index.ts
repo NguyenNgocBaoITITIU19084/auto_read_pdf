@@ -791,6 +791,15 @@ export interface ZaloGif {
   height: number;
 }
 
+export interface ZaloReaction {
+  icon: string;
+  count: number;
+  mine: boolean;
+  names: string[];
+  /** Who tapped this icon and how many times each. */
+  people?: { uid: string; name: string; avatar: string; count: number; mine: boolean }[];
+}
+
 export interface ZaloMessage {
   id: number;
   msg_id: string | null;
@@ -804,8 +813,8 @@ export interface ZaloMessage {
   booking_no: string;
   status: string;
   created_at: string;
-  /** Reactions grouped by icon, most used first (Zalo codes like "/-strong"). */
-  reactions?: { icon: string; count: number; mine: boolean; names: string[] }[];
+  /** Reactions grouped by icon, most used first (Zalo codes like "/-strong"); count = taps, not people. */
+  reactions?: ZaloReaction[];
   /** The booking read from this message's file, when it was scanned. */
   booking_scan?: ZaloBookingScan | null;
   fuel_status?: 'reading' | 'added' | null;

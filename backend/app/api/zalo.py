@@ -322,6 +322,8 @@ class ReactionIn(BaseModel):
     sender_name: str = ""
     icon: str = ""
     created_at: Optional[str] = None
+    # Zalo's id of the reaction event itself (each tap is one event)
+    event_id: str = ""
 
 
 @router.post("/reactions")

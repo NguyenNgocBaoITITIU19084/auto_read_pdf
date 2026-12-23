@@ -55,7 +55,7 @@ def _old_database(path: str, uid: str) -> None:
     conn.execute("INSERT INTO zalo_booking_scans (message_id, thread_id, status, created_at, updated_at) "
                  "VALUES (2, 't1', 'pending_review', 'x', 'x');")
     conn.execute("INSERT INTO zalo_reactions (msg_id, thread_id, sender_id, icon, updated_at) "
-                 "VALUES ('m1', 't1', 'u9', '/-heart', 'x');")
+                 "VALUES ('m1', 't1', 'u9', '/-heart', '2026-11-25 08:05:00');")
     conn.commit()
     conn.close()
 
@@ -77,6 +77,10 @@ def test_old_data_moves_to_the_logged_in_account_and_keeps_everything(tmp_path, 
         (UID, 1, "m1", "t1"), (UID, 2, "m2", "t1"), (UID, 3, "m3", "t2")]
     assert _q("SELECT account_uid, message_id FROM zalo_booking_scans;") == [(UID, 2)]
     assert _q("SELECT account_uid, msg_id, icon FROM zalo_reactions;") == [(UID, "m1", "/-heart")]
+    # A reaction stored before taps were counted is one tap; the next one adds to it
+    zalo.record_reactions([{"msg_id": "m1", "sender_id": _q("SELECT sender_id FROM zalo_reactions;")[0][0],
+                            "icon": "/-heart", "event_id": "5", "created_at": "2099-01-01 00:00:00"}])
+    assert _q("SELECT counts FROM zalo_reactions;") == [('{"/-heart": 2}',)]
     assert _q("SELECT uid, display_name FROM zalo_accounts;") == [(UID, "Bảo")]
     assert _q("PRAGMA foreign_key_check;") == []
 

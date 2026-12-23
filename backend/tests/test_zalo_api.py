@@ -199,7 +199,8 @@ def test_zalo_messages_page_by_time_even_when_history_is_inserted_later(client):
 
 def test_zalo_reactions_attach_to_messages_and_newest_wins(client):
     tid = "uid_react"
-    client.post("/api/v1/zalo/session", json={"uid": "me_uid", "status": "connected"})
+    client.post("/api/v1/zalo/session", json={
+        "uid": "me_uid", "status": "connected", "display_name": "Bảo", "avatar": "https://a/me.jpg"})
     client.post("/api/v1/zalo/messages/incoming", json={"thread_id": tid, "msg_id": "m_react", "content": "Em tới cảng rồi"})
 
     r = client.post("/api/v1/zalo/reactions", json=[
@@ -213,13 +214,49 @@ def test_zalo_reactions_attach_to_messages_and_newest_wins(client):
 
     msgs = client.get(f"/api/v1/zalo/conversations/{tid}/messages").json()
     reactions = msgs[-1]["reactions"]
+    people = reactions[0].pop("people")
     assert reactions[0] == {"icon": "/-strong", "count": 2, "mine": True, "names": ["A"]}
+    assert people == [
+        {"uid": "me_uid", "name": "Bảo", "avatar": "https://a/me.jpg", "count": 1, "mine": True},
+        {"uid": "other", "name": "A", "avatar": "", "count": 1, "mine": False},
+    ]
     assert reactions[1]["icon"] == ":>" and reactions[1]["count"] == 1
 
     # Empty icon removes that person's reaction
     client.post("/api/v1/zalo/reactions", json=[{"msg_id": "m_react", "sender_id": "third", "icon": "", "created_at": "2026-11-25 10:05:00"}])
     msgs = client.get(f"/api/v1/zalo/conversations/{tid}/messages").json()
     assert [x["icon"] for x in msgs[-1]["reactions"]] == ["/-strong"]
+
+
+def test_zalo_reactions_count_every_tap_once(client):
+    tid = "uid_taps"
+    client.post("/api/v1/zalo/session", json={"uid": "me_uid", "status": "connected"})
+    client.post("/api/v1/zalo/messages/incoming", json={"thread_id": tid, "msg_id": "m_taps", "content": "Cảm ơn con"})
+
+    def tap(event_id, icon="/-heart", second=0):
+        return {"msg_id": "m_taps", "thread_id": tid, "sender_id": "other", "icon": icon, "event_id": str(event_id),
+                "created_at": f"2026-12-21 20:05:{second:02d}"}
+
+    def shown():
+        msgs = client.get(f"/api/v1/zalo/conversations/{tid}/messages").json()
+        return [(r["icon"], r["count"]) for r in msgs[-1]["reactions"]]
+
+    # One person taps the heart 5 times within the same second, then a like: Zalo shows all of them
+    taps = [tap(9000 + i) for i in range(5)] + [tap(9005, "/-strong", 1)]
+    assert client.post("/api/v1/zalo/reactions", json=taps).json()["changed"] == 6
+    assert shown() == [("/-heart", 5), ("/-strong", 1)]
+
+    # Zalo repeats events after a reconnect: nothing is counted twice
+    assert client.post("/api/v1/zalo/reactions", json=taps).json()["changed"] == 0
+    assert shown() == [("/-heart", 5), ("/-strong", 1)]
+
+    # Taking it back clears every tap, a repeat of the old ones does not restore them, a new tap starts again at 1
+    client.post("/api/v1/zalo/reactions", json=[tap(9006, "", 2)])
+    assert shown() == []
+    client.post("/api/v1/zalo/reactions", json=taps)
+    assert shown() == []
+    client.post("/api/v1/zalo/reactions", json=[tap(9007, second=3)])
+    assert shown() == [("/-heart", 1)]
 
 
 def test_zalo_sent_file_gets_link_from_its_echo(client):

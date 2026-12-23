@@ -116,7 +116,8 @@ _MESSAGES_SQL = """
     );
 """
 
-# One row per (account, message, person): Zalo shows each person's latest reaction; an empty icon removes it.
+# One row per (account, message, person). icon = their latest one; counts = JSON {icon: taps}, since Zalo adds up every
+# tap (one person tapping the heart 5 times shows 5). last_event_id = the last Zalo event applied (see record_reactions).
 _REACTIONS_SQL = """
     CREATE TABLE IF NOT EXISTS {name} (
         account_uid TEXT NOT NULL DEFAULT '',
@@ -126,6 +127,8 @@ _REACTIONS_SQL = """
         sender_name TEXT NOT NULL DEFAULT '',
         icon TEXT NOT NULL,
         updated_at TEXT NOT NULL,
+        counts TEXT NOT NULL DEFAULT '',
+        last_event_id TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (account_uid, msg_id, sender_id)
     );
 """
@@ -177,6 +180,10 @@ def create_zalo_tables(conn: sqlite3.Connection) -> None:
     conn.execute(_CONVERSATIONS_SQL.format(name="zalo_conversations"))
     conn.execute(_MESSAGES_SQL.format(name="zalo_messages"))
     conn.execute(_REACTIONS_SQL.format(name="zalo_reactions"))
+    reaction_cols = _columns(conn, "zalo_reactions")
+    for col in ("counts", "last_event_id"):
+        if col not in reaction_cols:
+            conn.execute(f"ALTER TABLE zalo_reactions ADD COLUMN {col} TEXT NOT NULL DEFAULT '';")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_zalo_conv_driver ON zalo_conversations(driver_id);")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_zalo_conv_last_at ON zalo_conversations(account_uid, last_message_at DESC);")
     conn.execute("CREATE INDEX IF NOT EXISTS ix_zalo_msg_thread ON zalo_messages(account_uid, thread_id, id DESC);")
@@ -1214,9 +1221,21 @@ def record_messages_batch(items: list[dict[str, Any]]) -> int:
     return inserted
 
 
+def _reaction_counts(raw: str, icon: str) -> dict[str, int]:
+    """One person's taps per icon. A row from before taps were counted has only its icon: one tap."""
+    try:
+        counts = json.loads(raw) if raw else None
+    except ValueError:
+        counts = None
+    if not isinstance(counts, dict):
+        return {icon: 1} if icon else {}
+    return {str(k): int(v) for k, v in counts.items()}
+
+
 def record_reactions(items: list[dict[str, Any]]) -> int:
-    """Apply reactions (live or the recent list Zalo sends on connect). Idempotent; an older event never
-    overrides a newer one, and an empty icon removes that person's reaction."""
+    """Apply reaction events (live or the recent list Zalo sends on connect). Like Zalo, every tap adds one to that
+    person's count for the icon and an empty icon clears all of theirs. Idempotent: an event at or before the last
+    one applied to the row (by event id, by time when either side has none) is skipped."""
     now = _now()
     changed = 0
     with _conn() as conn:
@@ -1228,35 +1247,54 @@ def record_reactions(items: list[dict[str, Any]]) -> int:
                 continue
             icon = str(item.get("icon") or "")
             ts = str(item.get("created_at") or now)
+            event_id = str(item.get("event_id") or "").strip()
+            if not event_id.isdecimal() or int(event_id) == 0:
+                event_id = ""
             existing = conn.execute(
-                "SELECT updated_at FROM zalo_reactions WHERE account_uid = ? AND msg_id = ? AND sender_id = ?;",
+                "SELECT updated_at, icon, counts, last_event_id FROM zalo_reactions "
+                "WHERE account_uid = ? AND msg_id = ? AND sender_id = ?;",
                 (uid, msg_id, sender_id),
             ).fetchone()
-            if existing and existing[0] > ts:
-                continue
-            if not icon:
-                cur = conn.execute("DELETE FROM zalo_reactions WHERE account_uid = ? AND msg_id = ? AND sender_id = ?;",
-                                   (uid, msg_id, sender_id))
-                changed += cur.rowcount
-                continue
+            counts: dict[str, int] = {}
+            last_event_id = ""
+            if existing:
+                last_ts, last_icon, raw, last_event_id = existing
+                counts = _reaction_counts(raw, last_icon)
+                if event_id and last_event_id:
+                    if int(event_id) <= int(last_event_id):
+                        continue
+                elif last_ts > ts or (last_ts == ts and last_icon == icon):
+                    continue
+            had_any = bool(counts)
+            if icon:
+                counts[icon] = counts.get(icon, 0) + 1
+            else:
+                counts = {}
+            # A cleared row stays (no icon, no counts), so a replay of the earlier taps does not bring them back.
             conn.execute(
                 """
-                INSERT INTO zalo_reactions (account_uid, msg_id, thread_id, sender_id, sender_name, icon, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO zalo_reactions
+                    (account_uid, msg_id, thread_id, sender_id, sender_name, icon, updated_at, counts, last_event_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(account_uid, msg_id, sender_id) DO UPDATE SET
                     icon = excluded.icon,
                     sender_name = COALESCE(NULLIF(excluded.sender_name, ''), sender_name),
                     thread_id = COALESCE(NULLIF(excluded.thread_id, ''), thread_id),
-                    updated_at = excluded.updated_at;
+                    updated_at = MAX(excluded.updated_at, updated_at),
+                    counts = excluded.counts,
+                    last_event_id = excluded.last_event_id;
                 """,
-                (uid, msg_id, str(item.get("thread_id") or ""), sender_id, str(item.get("sender_name") or ""), icon, ts),
+                (uid, msg_id, str(item.get("thread_id") or ""), sender_id, str(item.get("sender_name") or ""), icon, ts,
+                 json.dumps(counts), event_id or last_event_id),
             )
-            changed += 1
+            if icon or had_any:
+                changed += 1
     return changed
 
 
 def _attach_reactions(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
-    """Add `reactions`: [{icon, count, mine, names}] to each message, most used icon first."""
+    """Add `reactions`: [{icon, count, mine, names, people}] to each message (count = taps), most used icon first.
+    people = who tapped it: [{uid, name, avatar, count, mine}]."""
     ids = [r["msg_id"] for r in rows if r.get("msg_id")]
     for r in rows:
         r["reactions"] = []
@@ -1265,17 +1303,30 @@ def _attach_reactions(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> N
     own_uid = _active_uid(conn)
     placeholders = ",".join("?" * len(ids))
     grouped: dict[str, dict[str, dict[str, Any]]] = {}
-    for msg_id, sender_id, sender_name, icon in conn.execute(
-        f"SELECT msg_id, sender_id, sender_name, icon FROM zalo_reactions "
+    found = conn.execute(
+        f"SELECT msg_id, sender_id, sender_name, icon, counts FROM zalo_reactions "
         f"WHERE account_uid = ? AND msg_id IN ({placeholders}) ORDER BY updated_at;",
         (own_uid, *ids),
-    ):
-        entry = grouped.setdefault(msg_id, {}).setdefault(icon, {"icon": icon, "count": 0, "mine": False, "names": []})
-        entry["count"] += 1
-        if own_uid and sender_id == own_uid:
-            entry["mine"] = True
-        if sender_name:
-            entry["names"].append(sender_name)
+    ).fetchall()
+    known_names, avatars = _people(conn, sorted({row[1] for row in found}))
+    # Our own name and picture are kept with the account, not among the people we chat with
+    own = conn.execute("SELECT display_name, avatar FROM zalo_accounts WHERE uid = ?;", (own_uid,)).fetchone()
+    if own_uid and own:
+        known_names[own_uid] = own[0] or known_names.get(own_uid, "")
+        avatars[own_uid] = own[1] or avatars.get(own_uid, "")
+    for msg_id, sender_id, sender_name, last_icon, raw in found:
+        for icon, taps in _reaction_counts(raw, last_icon).items():
+            entry = grouped.setdefault(msg_id, {}).setdefault(
+                icon, {"icon": icon, "count": 0, "mine": False, "names": [], "people": []})
+            entry["count"] += taps
+            mine = bool(own_uid) and sender_id == own_uid
+            entry["mine"] = entry["mine"] or mine
+            if sender_name:
+                entry["names"].append(sender_name)
+            entry["people"].append({
+                "uid": sender_id, "name": known_names.get(sender_id) or sender_name,
+                "avatar": avatars.get(sender_id, ""), "count": taps, "mine": mine,
+            })
     for r in rows:
         by_icon = grouped.get(r.get("msg_id") or "")
         if by_icon:

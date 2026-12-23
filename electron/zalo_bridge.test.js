@@ -358,3 +358,17 @@ test('pinned messages are read from a board answer', () => {
   ]);
   assert.equal(_test.pinBoardFromResponse({ boardVersion: 3, topics: [] }).version, 3);
 });
+
+// --- reactions ----------------------------------------------------------------------------------------------
+
+test('a reaction carries its event id, whether its content is parsed (live) or a JSON string (recent list)', () => {
+  const content = { rMsg: [{ gMsgID: '777', cMsgID: '1', msgType: 1 }], rIcon: '/-heart', rType: 5, source: 6 };
+  const event = (c) => ({ threadId: 't1', isSelf: false, data: { msgId: '9001', uidFrom: 'u1', dName: 'A', ts: '1700000000000', content: c } });
+  const live = _test.reactionItems(event(content), 'me');
+  assert.equal(live.length, 1);
+  assert.equal(live[0].msg_id, '777');
+  assert.equal(live[0].icon, '/-heart');
+  assert.equal(live[0].event_id, '9001');
+  assert.deepEqual(_test.reactionItems(event(JSON.stringify(content)), 'me'), live);
+  assert.deepEqual(_test.reactionItems(event('not json'), 'me'), []);
+});

@@ -21,6 +21,7 @@ import { BookingDetailModal } from '../booking/BookingDetailModal';
 import { ZaloConvAvatar } from './ZaloGroupAvatar';
 import { MessageScanStatus } from './MessageScanStatus';
 import { IconTip } from './IconTip';
+import { ReactionBar, mergeReactions } from './ZaloReactions';
 import type { TabId } from '../common/Tabs';
 import {
   CheckCircle2,
@@ -311,62 +312,10 @@ function groupPhotos(list: ZaloMessage[]): ZaloMessage[][] {
   return out;
 }
 
-/** One reaction chip for a photo group: the same icon on several photos adds up. */
-function mergeReactions(group: ZaloMessage[]): ZaloMessage['reactions'] {
-  const byIcon = new Map<string, { icon: string; count: number; mine: boolean; names: string[] }>();
-  for (const m of group) {
-    for (const r of m.reactions || []) {
-      const cur = byIcon.get(r.icon);
-      if (cur) {
-        cur.count += r.count;
-        cur.mine = cur.mine || r.mine;
-        cur.names = Array.from(new Set([...cur.names, ...r.names]));
-      } else {
-        byIcon.set(r.icon, { ...r, names: [...r.names] });
-      }
-    }
-  }
-  return Array.from(byIcon.values()).sort((a, b) => b.count - a.count);
-}
-
 /** List preview: stickers read as "[Sticker]" instead of their raw code. */
 function previewText(text: string): string {
   return STICKER_RE.test((text || '').trim()) ? '[Sticker]' : text;
 }
-
-// Zalo reaction codes (zca-js `Reactions`) to the emoji Zalo draws for them.
-const REACTION_EMOJI: Record<string, string> = {
-  '/-heart': '❤️', '/-strong': '👍', ':>': '😆', ':o': '😮', ':-((': '😭', ':-h': '😡', ':-*': '😘',
-  ":')": '😂', '/-shit': '💩', '/-rose': '🌹', '/-break': '💔', '/-weak': '👎', ';xx': '😍', ';-/': '😕',
-  ';-)': '😉', '/-fade': '🥀', '/-li': '☀️', '/-bd': '🎂', '/-bome': '💣', '/-ok': '👌', '/-v': '✌️',
-  '/-thanks': '🙏', '/-punch': '👊', '/-share': '🔗', '_()_': '🙏', '/-no': '🙅', '/-bad': '👎',
-  '/-loveu': '🥰', '--b': '😓', ':((': '😢', 'x-)': '😎', '8-)': '🤓', ';-d': '😁', 'b-)': '😎',
-  ':--|': '😐', 'p-(': '😞', ':-bye': '👋', '|-)': '😴', ':wipe': '😅', ':-dig': '🤔', '&-(': '😧',
-  ':handclap': '👏', '>-|': '😠', ':-f': '🪑', ':-l': '🪑', ':-r': '🪑', ';-x': '🤐', ':-o': '😲',
-  ';-s': '😳', ';-a': '😨', ':-<': '☹️', ':))': '🤣', '$-)': '🤑', '/-beer': '🍺',
-};
-
-/** Zalo-style reaction chip under a message: up to 3 emoji, then the total. */
-const ReactionBar: React.FC<{ reactions?: ZaloMessage['reactions']; isOut: boolean }> = ({ reactions, isOut }) => {
-  if (!reactions || reactions.length === 0) return null;
-  const total = reactions.reduce((n, r) => n + r.count, 0);
-  const title = reactions
-    .map((r) => `${REACTION_EMOJI[r.icon] || r.icon} ${r.count}${r.mine ? ' (có bạn)' : ''}${r.names.length ? ` — ${r.names.join(', ')}` : ''}`)
-    .join('\n');
-  return (
-    <div className={`-mt-2 relative z-10 flex ${isOut ? 'justify-end pr-2' : 'justify-start pl-2'}`}>
-      <span
-        title={title}
-        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 shadow-sm text-[11px] leading-none"
-      >
-        {reactions.slice(0, 3).map((r) => (
-          <span key={r.icon}>{REACTION_EMOJI[r.icon] || r.icon}</span>
-        ))}
-        {total > 1 && <span className="ml-0.5 text-slate-500 dark:text-slate-300 font-medium">{total}</span>}
-      </span>
-    </div>
-  );
-};
 
 const URL_RE = /(https?:\/\/[^\s<>"']+)/g;
 

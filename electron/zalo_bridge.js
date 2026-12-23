@@ -315,11 +315,24 @@ function stickerToken(obj) {
   return `[^${obj.catId},${obj.id}^]`;
 }
 
-// One row per reacted message. Zalo reports a reaction by the target's global id (gMsgID), which is the
-// msg_id we store; an empty icon means the person took the reaction back.
+// How long our own reaction waits for its echo before it is saved without one.
+const REACTION_ECHO_MS = 3000;
+
+function parseJsonObject(value) {
+  if (value && typeof value === 'object') return value;
+  try {
+    return JSON.parse(value) || {};
+  } catch {
+    return {};
+  }
+}
+
+// One row per reacted message, one event per tap. Zalo reports a reaction by the target's global id (gMsgID), which
+// is the msg_id we store; an empty icon means the person took the reaction back.
 function reactionItems(reaction, ownId) {
   const data = reaction?.data || {};
-  const content = data.content || {};
+  // Parsed by zca-js for a live reaction, still a JSON string in the recent list (`old_reactions`).
+  const content = parseJsonObject(data.content);
   const senderId = reaction?.isSelf ? String(ownId || data.uidFrom || '') : String(data.uidFrom || '');
   const targets = Array.isArray(content.rMsg) ? content.rMsg : [];
   return targets
@@ -330,6 +343,7 @@ function reactionItems(reaction, ownId) {
       sender_name: reaction?.isSelf ? '' : String(data.dName || ''),
       icon: String(content.rIcon || ''),
       created_at: formatTs(data.ts),
+      event_id: String(data.msgId || ''),
     }))
     .filter((it) => it.msg_id && it.msg_id !== '0' && it.sender_id);
 }
@@ -731,6 +745,10 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
   const sessionFile = path.join(userDataDir, 'zalo-session.json');
   let api = null;
   let listenerConnected = false;
+  // Reactions are counted per tap, so events are saved one after the other, in the order Zalo sent them.
+  let reactionQueue = Promise.resolve();
+  // Our own reactions waiting for the listener's echo: message id -> callbacks (see react).
+  const ownReactionWaiters = new Map();
   // start() on a zca-js listener throws "Already started" while its socket exists, so track it ourselves.
   let listenerStarted = false;
   // One restore/login at a time: a backend restart re-fires `ready`, and a second login on the same
@@ -876,10 +894,19 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
       }
     };
 
+    const queueReactions = (reactions) => {
+      const saved = reactionQueue.then(() => saveReactions(reactions));
+      reactionQueue = saved.catch(() => {});
+      return saved;
+    };
+
     listener.on('reaction', async (reaction) => {
       if (!isCurrent()) return;
       try {
-        await saveReactions([reaction]);
+        await queueReactions([reaction]);
+        if (reaction.isSelf) {
+          for (const it of reactionItems(reaction, '1')) ownReactionWaiters.get(it.msg_id)?.shift()?.();
+        }
       } catch (e) {
         log(`Reaction error: ${e.message}`);
       }
@@ -888,7 +915,7 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     listener.on('old_reactions', async (reactions) => {
       if (!isCurrent() || !Array.isArray(reactions)) return;
       try {
-        await saveReactions(reactions);
+        await queueReactions(reactions);
       } catch (e) {
         log(`Old reactions error: ${e.message}`);
       }
@@ -1616,16 +1643,30 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
 
   const zType = (t) => (t === 'group' ? ThreadType.Group : ThreadType.User);
 
-  // Our own reaction; an empty icon takes it back. Saved right away; the listener's echo repeats it harmlessly.
+  // Our own reaction; an empty icon takes it back. The listener's echo saves it (with its event id, so it counts
+  // once); only when no echo comes is it saved here.
   async function react({ messageId, icon = '' }) {
     if (!api) throw new Error('Chưa kết nối tài khoản Zalo');
     const ref = await messageRef(messageId);
     if (!ref.cli_msg_id) throw new Error('Tin này không thả cảm xúc được trên Zalo (thiếu mã tin).');
-    await api.addReaction(String(icon || ''), {
-      data: { msgId: String(ref.msg_id), cliMsgId: String(ref.cli_msg_id) },
-      threadId: String(ref.thread_id),
-      type: zType(ref.thread_type),
-    });
+    const key = String(ref.msg_id);
+    let onEcho;
+    const echoed = new Promise((resolve) => { onEcho = () => resolve(true); });
+    ownReactionWaiters.set(key, [...(ownReactionWaiters.get(key) || []), onEcho]);
+    let seen = false;
+    try {
+      await api.addReaction(String(icon || ''), {
+        data: { msgId: key, cliMsgId: String(ref.cli_msg_id) },
+        threadId: String(ref.thread_id),
+        type: zType(ref.thread_type),
+      });
+      seen = await Promise.race([echoed, new Promise((resolve) => setTimeout(() => resolve(false), REACTION_ECHO_MS))]);
+    } finally {
+      const left = (ownReactionWaiters.get(key) || []).filter((fn) => fn !== onEcho);
+      if (left.length > 0) ownReactionWaiters.set(key, left);
+      else ownReactionWaiters.delete(key);
+    }
+    if (seen) return { ok: true };
     const ownId = String(api.getOwnId?.() || state.uid || '');
     await backendRequest('POST', '/api/v1/zalo/reactions', [
       { msg_id: String(ref.msg_id), thread_id: String(ref.thread_id), sender_id: ownId, icon: String(icon || ''), created_at: formatTs(Date.now()) },
@@ -2248,7 +2289,7 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
 module.exports = {
   createZaloBridge,
   _test: {
-    parseObjectPayload, parseSyncedMessage, parseIncomingMessage, describeCall, normalizeMentions, buildMentions,
+    reactionItems, parseObjectPayload, parseSyncedMessage, parseIncomingMessage, describeCall, normalizeMentions, buildMentions,
     quoteFromData, undoItems, forwardKind, recallItemsFromContent, receiptItems, zaloMeta, buildQuote, syncedMeta, forwardText, groupInfoFromResponse, groupEventEffect, isSyncedRecall, pinTopicFor, pinBoardFromResponse, pinnedMessagesOf, gifsFromGiphy, cardFromObject, profileFromUser, pickProfile,
   },
 };
