@@ -235,16 +235,16 @@ function createWindow() {
   });
 
   win.on('close', (event) => {
-    if (isQuitting || !autoSyncActive) return;
+    if (isQuitting || !keepsRunning()) return;
     event.preventDefault();
     ensureTray();
-    win.hide();
+    hideToBackground(win);
     if (process.platform === 'win32' && tray && !trayHintShown) {
       trayHintShown = true;
       try {
         tray.displayBalloon({
           title: APP_NAME,
-          content: 'Ứng dụng vẫn chạy nền để tự động đồng bộ. Bấm biểu tượng ở khay hệ thống để mở lại.',
+          content: 'Ứng dụng vẫn chạy nền để đồng bộ và nhận tin Zalo. Bấm biểu tượng ở khay hệ thống để mở lại.',
         });
       } catch (e) {}
     }
@@ -428,11 +428,24 @@ function destroyTray() {
   tray = null;
 }
 
+/** macOS quits the app by itself about two seconds after its last window is hidden with win.hide() (seen on
+ *  macOS 27 with Electron 33). Hiding the whole app, like Cmd+H, or minimizing does not trigger that. */
+function hideToBackground(win) {
+  if (process.platform !== 'darwin') win.hide();
+  else if (BrowserWindow.getAllWindows().some((w) => w !== win && w.isVisible())) win.minimize();
+  else app.hide();
+}
+
+/** Work that has to go on with the window closed: scheduled sync, following Zalo messages. */
+function keepsRunning() {
+  return autoSyncActive || zaloBridge.isTracking();
+}
+
 function setAutoSyncActive(active) {
   autoSyncActive = !!active;
   if (autoSyncActive) {
     ensureTray();
-  } else {
+  } else if (!keepsRunning()) {
     // Never leave a hidden window without a way back
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) mainWindow.show();
     destroyTray();
@@ -823,6 +836,7 @@ function onReady() {
 
   // Catch up missed schedules after sleep
   powerMonitor.on('resume', () => {
+    setTimeout(() => zaloBridge.checkConnection(), 3000); // the network needs a moment
     setTimeout(() => {
       if (autoSyncActive && backend.state === 'ready') runSyncNow(false);
     }, 10000);

@@ -2346,7 +2346,7 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-              Chưa kết nối Zalo
+              {bridgeState.reconnecting ? 'Đang kết nối lại Zalo...' : 'Chưa kết nối Zalo'}
             </span>
           )}
           {bridgeState.lastError && (

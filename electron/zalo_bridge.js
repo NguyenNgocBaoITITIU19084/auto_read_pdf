@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const { Zalo, LoginQRCallbackEventType, ThreadType, CloseReason } = require('zca-js');
+const { Zalo, LoginQRCallbackEventType, ThreadType } = require('zca-js');
+const { createReconnector, watchSocket, closeKind, loginErrorKind, withTimeout } = require('./zalo_reconnect');
 const zaloVoice = require('./zalo_voice');
 
 const DEFAULT_USER_AGENT =
@@ -741,7 +742,7 @@ function samePinnedMessage(pin, ref) {
     (!!pin.cli_msg_id && pin.cli_msg_id === String(ref.cli_msg_id || ''));
 }
 
-function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sendToRenderer, showMainWindow, isAppFocused, Notification, log }) {
+function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sendToRenderer, showMainWindow, isAppFocused, Notification, log, ZaloClass = Zalo }) {
   const sessionFile = path.join(userDataDir, 'zalo-session.json');
   let api = null;
   let listenerConnected = false;
@@ -754,6 +755,16 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
   // One restore/login at a time: a backend restart re-fires `ready`, and a second login on the same
   // credentials kicks the first one (DuplicateConnection).
   let connectPromise = null;
+  // Logging out or quitting while a login is running: its result must not be used any more.
+  let session = 0;
+  let socketWatch = null;
+  // Contacts are fetched once per account and run, not again on every reconnect.
+  let contactsSyncedFor = '';
+  const reconnector = createReconnector({
+    connect: () => {
+      if (!api && state.status !== 'qr_pending') restoreSession().catch(() => {});
+    },
+  });
   let state = {
     status: 'disconnected', // 'disconnected' | 'qr_pending' | 'connected' | 'error'
     uid: '',
@@ -779,7 +790,7 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
   }
 
   function getState() {
-    return { ...state, hasSavedSession: !!readSavedCredentials() };
+    return { ...state, reconnecting: reconnector.waiting, hasSavedSession: !!readSavedCredentials() };
   }
 
   function emitState(extra = {}) {
@@ -817,6 +828,8 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
   function stopListener() {
     const old = api;
     api = null;
+    socketWatch?.stop();
+    socketWatch = null;
     listenerConnected = false;
     listenerStarted = false;
     try {
@@ -829,6 +842,10 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     listenerStarted = true;
     try {
       target.listener.start({ retryOnClose: false });
+      socketWatch?.stop();
+      socketWatch = target.listener.ws
+        ? watchSocket(target.listener.ws, { onDead: (why) => log(`Zalo socket ${why}, reconnecting`) })
+        : null;
     } catch (e) {
       listenerStarted = false;
       throw e;
@@ -846,7 +863,7 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
 
     try {
       uid = String(api.getOwnId?.() || '');
-      const info = await api.fetchAccountInfo?.();
+      const info = await withTimeout(Promise.resolve(connectedApi.fetchAccountInfo?.()), 15000, 'timeout');
       const profile = info?.profile || info || {};
       displayName = String(profile.displayName || profile.zaloName || '');
       avatar = String(profile.avatar || '');
@@ -854,7 +871,9 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
       if (!uid && profile.userId) uid = String(profile.userId);
     } catch (e) {
       log(`fetchAccountInfo warning: ${e.message}`);
+      if (uid && uid === state.uid) ({ displayName, avatar, phone } = state);
     }
+    if (!isCurrent()) return;
 
     state = {
       status: 'connected',
@@ -873,6 +892,13 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
       if (!isCurrent()) return;
       listenerConnected = true;
       log('Zalo listener connected');
+      reconnector.opened();
+    });
+
+    // Only once Zalo has set the connection up: it was seen closing sockets as NOT_AUTHENTICATED within
+    // milliseconds of opening, which is when this used to be sent.
+    listener.once('cipher_key', () => {
+      if (!isCurrent()) return;
       // Ask once for the recent reactions Zalo keeps (what Zalo Web shows on open); answered by `old_reactions`.
       try {
         listener.requestOldReactions?.(ThreadType.User);
@@ -1049,24 +1075,15 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
       }
     });
 
-    // retryOnClose is off (no reconnect loop), so any close of the current socket means messages stop
-    // arriving: say so instead of keeping the "connected" badge. Reconnecting is left to the user.
+    // zca-js's own retry covers only some close codes and reuses the old login, so it stays off: we log in
+    // again with the saved session instead (see zalo_reconnect.js).
     listener.on('closed', async (code, reason) => {
       if (!isCurrent()) return;
       log(`Zalo listener closed (${code}): ${reason || ''}`);
       api = null;
       listenerConnected = false;
       listenerStarted = false;
-      const kicked = code === CloseReason.DuplicateConnection || code === CloseReason.KickConnection;
-      state = {
-        ...state,
-        status: 'disconnected',
-        lastError: kicked
-          ? 'Phiên Zalo bị ngắt do đăng nhập ở nơi khác. Bấm "Kết nối lại" hoặc quét lại QR.'
-          : `Mất kết nối Zalo (mã ${code}). Bấm "Kết nối lại" để nhận tin tiếp.`,
-      };
-      await syncSessionToBackend();
-      emitState();
+      await connectionLost(closeKind(code, reason), `mã ${code}`);
     });
 
     listener.on('error', (err) => {
@@ -1076,12 +1093,15 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
 
     startListener(connectedApi);
 
+    if (contactsSyncedFor && contactsSyncedFor === uid && !autoSyncMessages) return;
+
     // Run post-login sync strictly sequentially: wait listener -> syncContacts -> syncMessagesFromPhone
     (async () => {
       try {
         await ensureListenerConnected();
         sendToRenderer('zalo-sync-progress', { stage: 'syncing_contacts', message: 'Đang đồng bộ danh bạ & nhóm Zalo...' });
         const contactRes = await syncContacts();
+        contactsSyncedFor = uid;
         sendToRenderer('zalo-sync-progress', {
           stage: 'contacts_done',
           message: `Đã đồng bộ ${contactRes?.synced || 0} bạn bè & nhóm.`,
@@ -1382,29 +1402,59 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     return { inserted: Number(r?.inserted || 0) };
   }
 
+  /** Not connected any more: try again by ourselves, or say what the user has to do. */
+  async function connectionLost(kind, detail) {
+    const retrying = reconnector.failed(kind);
+    // The app started without a network: keep showing the chats of the account that was logged in.
+    if (retrying && !state.uid) {
+      const known = await backendRequest('GET', '/api/v1/zalo/session').catch(() => null);
+      if (known?.uid) {
+        state = { ...state, uid: known.uid, displayName: known.display_name || '', phone: known.phone || '', avatar: known.avatar || '' };
+      }
+    }
+    if (api) return; // connected again meanwhile
+    if (retrying) {
+      state = { ...state, status: 'disconnected', lastError: `Mất kết nối Zalo (${detail}). Đang tự kết nối lại...` };
+    } else if (kind === 'kicked') {
+      state = {
+        ...state,
+        status: 'disconnected',
+        lastError: 'Phiên Zalo bị ngắt do đăng nhập ở nơi khác. Bấm "Kết nối lại" hoặc quét lại QR.',
+      };
+    } else {
+      state = {
+        status: 'disconnected', uid: '', displayName: '', phone: '', avatar: '',
+        lastError: 'Phiên Zalo đã hết hạn hoặc bị đăng xuất (có thể do đăng nhập Zalo Web/PC ở nơi khác), vui lòng quét mã QR.',
+      };
+    }
+    if (!retrying || state.uid) await syncSessionToBackend();
+    emitState();
+    if (!retrying && !isAppFocused() && Notification?.isSupported?.()) {
+      const n = new Notification({ title: 'Zalo đã ngừng nhận tin', body: state.lastError });
+      n.on('click', () => showMainWindow());
+      n.show();
+    }
+  }
+
   async function restoreSession() {
     if (api) return getState();
     if (connectPromise) return connectPromise;
     const creds = readSavedCredentials();
     if (!creds) return getState();
+    const mine = session;
     connectPromise = (async () => {
       try {
-        const zalo = new Zalo({ selfListen: true, checkUpdate: false });
-        const restoredApi = await zalo.login(creds);
+        const zalo = new ZaloClass({ selfListen: true, checkUpdate: false });
+        const restoredApi = await withTimeout(zalo.login(creds), 45000, 'Zalo không phản hồi');
+        if (mine !== session) return getState();
         await attachConnectedApi(restoredApi);
         log('Restored Zalo session successfully');
       } catch (e) {
-        log(`Saved Zalo session expired or invalid: ${e.message}`);
-        state = {
-          status: 'disconnected',
-          uid: '',
-          displayName: '',
-          phone: '',
-          avatar: '',
-          lastError: 'Phiên đăng nhập Zalo đã hết hạn, vui lòng quét mã QR.',
-        };
-        await syncSessionToBackend();
-        emitState();
+        if (mine !== session) return getState();
+        const kind = loginErrorKind(e);
+        log(`Zalo session restore failed (${kind}): ${e.message}`);
+        stopListener();
+        await connectionLost(kind, kind === 'refused' ? 'Zalo từ chối phiên' : 'lỗi mạng');
       }
       return getState();
     })().finally(() => {
@@ -1413,17 +1463,30 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     return connectPromise;
   }
 
+  /** The computer woke up: the socket is probably dead without anyone having noticed. */
+  function checkConnection() {
+    if (api) socketWatch?.checkNow();
+    else reconnector.retryNow();
+  }
+
+  /** Messages are being followed (or will be again shortly): closing the window must not end that. */
+  function isTracking() {
+    return !!(api || connectPromise || reconnector.waiting);
+  }
+
   async function loginQR() {
     // A restore still running (app start, backend restart) may connect on its own: wait for it rather
     // than racing it with a second login.
     if (connectPromise) await connectPromise.catch(() => {});
     if (api) return getState();
+    const wasRetrying = reconnector.waiting;
+    reconnector.cancel();
     stopListener();
     state = { ...state, status: 'qr_pending', lastError: '' };
     emitState();
 
     try {
-      const zalo = new Zalo({ selfListen: true, checkUpdate: false });
+      const zalo = new ZaloClass({ selfListen: true, checkUpdate: false });
       let capturedCreds = null;
       const loggedInApi = await zalo.loginQR(
         { userAgent: DEFAULT_USER_AGENT, language: 'vi' },
@@ -1468,6 +1531,8 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     } catch (e) {
       log(`Zalo QR login failed: ${e.message}`);
       state = { ...state, status: 'error', lastError: e.message || 'Đăng nhập QR thất bại' };
+      // The QR window was opened while we were reconnecting and then left: go on with the saved session.
+      if (wasRetrying && !api) reconnector.failed('lost');
       await syncSessionToBackend();
       emitState();
       throw e;
@@ -1475,6 +1540,9 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
   }
 
   async function logout() {
+    session += 1;
+    reconnector.cancel();
+    contactsSyncedFor = '';
     try {
       if (api?.logout) await api.logout().catch(() => {});
     } finally {
@@ -2282,7 +2350,13 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     leaveGroup,
     listFriends,
     getUserProfile,
-    stop: stopListener,
+    checkConnection,
+    isTracking,
+    stop() {
+      session += 1;
+      reconnector.cancel();
+      stopListener();
+    },
   };
 }
 

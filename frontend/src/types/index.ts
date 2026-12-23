@@ -651,6 +651,8 @@ export interface ZaloBridgeState {
   phone: string;
   avatar: string;
   lastError: string;
+  /** The connection was lost and the app is about to try again by itself. */
+  reconnecting?: boolean;
   /** Saved credentials exist, so "Kết nối lại" can restore without a new QR scan. */
   hasSavedSession?: boolean;
 }
