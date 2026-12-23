@@ -1,0 +1,2 @@
+# patch-package cannot apply a CRLF patch (Windows checkout) to the LF files of the package
+patches/*.patch text eol=lf
