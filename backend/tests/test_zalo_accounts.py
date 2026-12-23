@@ -153,3 +153,21 @@ def test_logout_then_login_keeps_watch_status_driver_and_old_messages(fresh_db):
     assert (conv["needs_attention"], conv["driver_id"], conv["watch_booking"]) == (1, driver, 1)
     assert [m["msg_id"] for m in zalo.list_messages("t1")] == ["old-0", "old-1", "old-2"]
     assert zalo.get_conversation("t2")["hidden"] == 1
+
+
+def test_old_pending_marks_are_cleared_once_and_later_ones_stay(fresh_db):
+    zalo.save_session(uid="acc-A", display_name="A", status="connected")
+    for tid in ("t1", "t2"):
+        zalo.record_message(thread_id=tid, direction="in", msg_id=f"m-{tid}", content="alo", sender_id=tid)
+    zalo.update_conversation("t1", needs_attention=True)
+    with get_connection() as conn:  # a database from before the clean-up existed
+        conn.execute("DELETE FROM system_settings WHERE key = 'zalo_pending_marks_cleared';")
+
+    init_db()
+    assert zalo.get_conversation("t1")["needs_attention"] == 0
+    assert zalo.get_conversation("t1")["unread_count"] == 1
+    assert _q("SELECT value FROM system_settings WHERE key = 'zalo_pending_marks_cleared';") == [('[["acc-A", "t1"]]',)]
+
+    zalo.update_conversation("t2", needs_attention=True)
+    init_db()
+    assert zalo.get_conversation("t2")["needs_attention"] == 1

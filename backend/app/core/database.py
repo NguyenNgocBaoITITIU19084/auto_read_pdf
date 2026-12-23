@@ -642,6 +642,9 @@ def init_db():
             );
         """)
 
+        from backend.app.core.zalo import clear_automatic_pending_marks
+        clear_automatic_pending_marks(conn)
+
         # Vessels looked up before this feature existed already know their cut-off: fill it in once at startup
         try:
             for (col_id,) in conn.execute("SELECT id FROM collections;").fetchall():

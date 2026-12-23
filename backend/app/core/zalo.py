@@ -329,6 +329,24 @@ def create_zalo_tables(conn: sqlite3.Connection) -> None:
             )
 
 
+_PENDING_CLEARED_KEY = "zalo_pending_marks_cleared"
+
+
+def clear_automatic_pending_marks(conn: sqlite3.Connection) -> None:
+    """Once per database: take every chat out of "Chờ xử lý". Before v2.22.0 each incoming message put its chat
+    there, and those marks stayed after the update; they cannot be told from marks set by hand, so all go.
+    The chats concerned are kept in system_settings."""
+    if conn.execute("SELECT 1 FROM system_settings WHERE key = ?;", (_PENDING_CLEARED_KEY,)).fetchone():
+        return
+    marked = conn.execute(
+        "SELECT account_uid, thread_id FROM zalo_conversations WHERE needs_attention != 0;").fetchall()
+    conn.execute("UPDATE zalo_conversations SET needs_attention = 0 WHERE needs_attention != 0;")
+    conn.execute("INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?);",
+                 (_PENDING_CLEARED_KEY, json.dumps([list(row) for row in marked]), _now()))
+    if marked:
+        logger.info("Cleared the old automatic 'Chờ xử lý' mark of %d Zalo chats", len(marked))
+
+
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?;", (name,)).fetchone() is not None
 
