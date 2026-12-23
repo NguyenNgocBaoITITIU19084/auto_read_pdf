@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ImageOff, RefreshCw } from 'lucide-react';
 import * as api from '../../services/api';
 import { zaloMessageMediaUrl } from '../../services/zaloApi';
@@ -7,6 +7,58 @@ import { useToastActions } from '../../context/ToastContext';
 import { stamp } from './FuelParts';
 import { useFuelProduct } from './fuelProduct';
 import { apiError } from './fleetUtils';
+import type { FuelPhotoLabel, FuelProofSlot } from '../../types';
+
+const SLOT_NAMES: [FuelProofSlot, string][] = [['odo', 'ODO'], ['pump', 'Cây dầu'], ['plate', 'Biển số'], ['ticket', 'Phiếu']];
+const INPUT = 'mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm tabular-nums dark:border-slate-700 dark:bg-slate-950';
+
+/** What the user reads on the photo, when neither OCR nor Gemini could */
+function TypeFigures({ busy, save }: { busy: boolean; save: (slot: FuelProofSlot, fields: FuelPhotoLabel['fields']) => void }) {
+  const { product, say } = useFuelProduct();
+  const [slot, setSlot] = useState<FuelProofSlot | ''>('');
+  const [v, setV] = useState({ odo: '', liters: '', ticket_no: '', plate: '' });
+  const [invalid, setInvalid] = useState('');
+  const field = (key: keyof typeof v, label: string, mode?: 'numeric' | 'decimal') => (
+    <label className="block text-xs">{label}
+      <input value={v[key]} inputMode={mode} disabled={busy} className={INPUT} onChange={e => setV({ ...v, [key]: e.target.value })} />
+    </label>
+  );
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!slot || busy) return;
+    const odo = v.odo.replace(/[.,\s]/g, '');
+    const liters = v.liters.trim().replace(',', '.');
+    const withLiters = slot === 'pump' || slot === 'ticket';
+    if (slot === 'odo' && !/^\d+$/.test(odo)) return setInvalid('Nhập số ODO, chỉ gồm chữ số');
+    if (withLiters && (liters || slot === 'pump') && !(Number(liters) > 0)) return setInvalid('Nhập số lít, ví dụ 185,5');
+    if (slot === 'plate' && !v.plate.trim()) return setInvalid('Nhập biển số');
+    if (slot === 'ticket' && !liters && !v.ticket_no.trim()) return setInvalid('Nhập số phiếu hoặc số lít');
+    setInvalid('');
+    save(slot, {
+      ...(slot === 'odo' ? { odo: Number(odo) } : {}),
+      ...(withLiters && liters ? { liters: Number(liters) } : {}),
+      ...(slot === 'ticket' && v.ticket_no.trim() ? { ticket_no: v.ticket_no.trim() } : {}),
+      ...(v.plate.trim() ? { plate: v.plate.trim() } : {}),
+    });
+  };
+  return <form onSubmit={submit} className="space-y-2" aria-label="Nhập tay">
+    <p className="font-semibold">Nhập tay</p>
+    <div className="grid grid-cols-4 gap-1" role="group" aria-label="Loại ảnh">
+      {SLOT_NAMES.filter(([s]) => product !== 'urea' || s !== 'ticket').map(([s, name]) => (
+        <button key={s} type="button" aria-pressed={slot === s} disabled={busy} onClick={() => { setSlot(s); setInvalid(''); }}
+          className={`whitespace-nowrap rounded-md border px-1 py-1.5 text-xs ${slot === s
+            ? 'border-sky-700 bg-sky-50 font-semibold text-sky-800 dark:bg-sky-950 dark:text-sky-200' : 'border-slate-300 dark:border-slate-700'}`}>
+          {say(name)}</button>
+      ))}
+    </div>
+    {slot === 'odo' && field('odo', 'ODO (km)', 'numeric')}
+    {slot === 'ticket' && field('ticket_no', 'Số phiếu')}
+    {(slot === 'pump' || slot === 'ticket') && field('liters', 'Số lít', 'decimal')}
+    {slot && field('plate', slot === 'plate' ? 'Biển số' : 'Biển số xe, nếu biết (để ghép đúng phiếu)')}
+    {invalid && <p role="alert" className="text-xs text-rose-600">{invalid}</p>}
+    {slot && <button type="submit" disabled={busy} className="w-full rounded-lg bg-sky-700 py-2 font-semibold text-white disabled:opacity-50">Lưu số</button>}
+  </form>;
+}
 
 export function FuelUnread({ close, changed, openSource }: {
   close: () => void;
@@ -35,15 +87,14 @@ export function FuelUnread({ close, changed, openSource }: {
   const src = !current ? '' : current.saved ? api.fuelEvidenceImageUrl(current.id)
     : zaloMessageMediaUrl({ ...current, media_url: current.media_url ?? '', archive_status: current.archive_status || null });
 
-  const resolve = async (action: 'retry' | 'skip') => {
+  const resolve = async (run: (id: number) => Promise<unknown>, done: string) => {
     if (busy || !current) return;
     setBusy(true);
     setError('');
     try {
-      await api.resolveUnreadFuelPhoto(current.id, action);
+      await run(current.id);
       changed();
-      addToast(action === 'skip' ? 'Đã bỏ qua ảnh, vẫn giữ ảnh gốc' :
-        'Đã đưa ảnh vào hàng đợi đọc lại', 'success');
+      addToast(done, 'success');
       if (items.length === 1) close();
       else {
         setItems(items.filter(item => item.id !== current.id));
@@ -79,11 +130,13 @@ export function FuelUnread({ close, changed, openSource }: {
             {current.error || say('Không nhận diện được thông tin đổ dầu.')}</p>
           {openSource && current.source_available && <button type="button" className="text-left text-sky-700 dark:text-sky-300"
             onClick={() => { close(); openSource(current.thread_id, current.id, current.created_at, current.account_uid); }}>Mở tin Zalo</button>}
+          <TypeFigures key={current.id} busy={busy} save={(slot, fields) =>
+            void resolve(id => api.typeUnreadFuelPhoto(id, slot, fields), 'Đã lưu số, ảnh đang được ghép vào phiếu')} />
           <div className="mt-auto flex gap-2">
-            <button type="button" disabled={busy} className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-sky-700 py-2 font-semibold text-white"
-              onClick={() => void resolve('retry')}><RefreshCw className="h-4 w-4" />Đọc lại</button>
+            <button type="button" disabled={busy} className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-slate-300 py-2 font-semibold dark:border-slate-700"
+              onClick={() => void resolve(id => api.resolveUnreadFuelPhoto(id, 'retry'), 'Đã đưa ảnh vào hàng đợi đọc lại')}><RefreshCw className="h-4 w-4" />Đọc lại</button>
             <button type="button" disabled={busy} className="rounded-lg border px-4 py-2"
-              onClick={() => void resolve('skip')}>Bỏ qua</button>
+              onClick={() => void resolve(id => api.resolveUnreadFuelPhoto(id, 'skip'), 'Đã bỏ qua ảnh, vẫn giữ ảnh gốc')}>Bỏ qua</button>
           </div>
           <p className="text-xs text-slate-500">Chỉ xử lý ảnh đang xem. Bỏ qua vẫn giữ ảnh gốc.</p>
         </div>

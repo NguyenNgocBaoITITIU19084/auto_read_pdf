@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 from backend.app.core import fuel
 from backend.app.core import zalo as zalo_core
 from backend.app.services import fuel_photos
+from backend.app.services.fuel_parser import clean_plate
 
 router = APIRouter(prefix="/fuel", tags=["Fuel"])
 
@@ -61,6 +62,12 @@ class PhotoLabel(BaseModel):
     remember: bool = False
     attach_ticket: str = Field("", max_length=64)
     fields: PhotoFields = Field(default_factory=PhotoFields)
+
+
+class PhotoTyped(BaseModel):
+    """What the user reads on a photo nobody could read. `plate` may go with any photo: it says which truck it is."""
+    slot: Literal["ticket", "plate", "pump", "odo"]
+    fields: PhotoFields
 
 
 def _range(date_from: str, date_to: str) -> tuple[str, str]:
@@ -179,6 +186,22 @@ def evidence_image(message_id: int):
 @router.get("/unread")
 def list_unread(product: Product = "diesel"):
     return fuel_photos.unread_photos(product)
+
+
+@router.put("/unread/{message_id}")
+def type_unread(message_id: int, body: PhotoTyped):
+    fields = body.fields.model_dump(exclude_none=True)
+    if fields.get("plate", "").strip():
+        fields["plate"] = clean_plate(fields["plate"])
+        if not fields["plate"]:
+            raise HTTPException(status_code=400, detail="Biển số không hợp lệ")
+    fields["ticket_no"] = fields.get("ticket_no", "").strip().upper()
+    needed = {"ticket": ("ticket_no", "liters"), "plate": ("plate",), "pump": ("liters",), "odo": ("odo",)}[body.slot]
+    if all(fields.get(k) in (None, "") for k in needed):
+        raise HTTPException(status_code=400, detail="Chưa nhập số trên ảnh")
+    if not fuel_photos.type_unread(message_id, body.slot, fields):
+        raise HTTPException(status_code=409, detail="Ảnh đã được xử lý. Vui lòng tải lại danh sách.")
+    return {"ok": True}
 
 
 @router.post("/unread/{message_id}/{action}")

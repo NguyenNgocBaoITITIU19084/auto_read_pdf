@@ -7,7 +7,7 @@ import {
   AutoImportSettings, AutoImportFile, AutoImportRunResult, AutoImportSchedule, BookingPageResult, BookingTask, BookingTasks,
   FleetVehicle, FleetDriver, FleetAssignment, FleetDocument, VehicleCategory, VehicleStatus, VehicleStatusResult, FleetHistoryPage,
   FleetTrashedVehicle, FleetTrashedDriver, FleetTrashedTrailer, DriverDocument, VehicleDocument, FleetTrailer, FleetHitch, FleetHitchPage, HitchResult, VehicleTrailerResult,
-  FuelAttachCandidate, FuelEntriesResponse, FuelFilters, FuelEntry, FuelEntryInput, FuelEvidence, FuelProduct, FuelRole, FuelPhotoLabel, FuelStats, FuelStatus, FuelView, FuelWatchedThread, ZaloConversation,
+  FuelAttachCandidate, FuelEntriesResponse, FuelFilters, FuelEntry, FuelEntryInput, FuelEvidence, FuelProduct, FuelRole, FuelPhotoLabel, FuelProofSlot, FuelStats, FuelStatus, FuelView, FuelWatchedThread, ZaloConversation,
 } from '../types';
 
 // The Docker build sets VITE_API_BASE=/api/v1 (same origin as the page); Electron keeps the local backend.
@@ -1103,5 +1103,8 @@ export interface UnreadFuelPhoto {
 }
 export const getUnreadFuelPhotos = async (scope?: { product?: FuelProduct }) =>
   (await apiClient.get<UnreadFuelPhoto[]>('/fuel/unread', { params: scope })).data;
+/** The figures the user reads on a photo the app could not: the photo then goes into a ticket like a read one. */
+export const typeUnreadFuelPhoto = async (id: number, slot: FuelProofSlot, fields: FuelPhotoLabel['fields']) =>
+  apiClient.put(`/fuel/unread/${id}`, { slot, fields });
 export const resolveUnreadFuelPhoto = async (id: number, action: 'retry' | 'skip') =>
   apiClient.post(`/fuel/unread/${id}/${action}`);

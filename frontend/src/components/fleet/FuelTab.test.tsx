@@ -13,7 +13,7 @@ const api = {
   rereadFuelEntryApi: vi.fn(),
   deleteFuelEntryApi: vi.fn(),
   getUnreadFuelPhotos: vi.fn(),
-  resolveUnreadFuelPhoto: vi.fn(),
+  typeUnreadFuelPhoto: vi.fn(), resolveUnreadFuelPhoto: vi.fn(),
   getFuelEntriesApi: vi.fn(),
   getFuelStatsApi: vi.fn(),
   getFuelWatchedApi: vi.fn(),
@@ -29,6 +29,7 @@ vi.mock('../../services/api', () => ({
   deleteFuelEntryApi: (id: number) => api.deleteFuelEntryApi(id),
   getUnreadFuelPhotos: (...a: unknown[]) => api.getUnreadFuelPhotos(...a),
   resolveUnreadFuelPhoto: (...a: unknown[]) => api.resolveUnreadFuelPhoto(...a),
+  typeUnreadFuelPhoto: (...a: unknown[]) => api.typeUnreadFuelPhoto(...a),
   fuelEvidenceImageUrl: (id: number) => `/fuel/evidence/${id}/image`,
   getFuelEntriesApi: (...a: unknown[]) => api.getFuelEntriesApi(...a),
   getFuelStatsApi: (...a: unknown[]) => api.getFuelStatsApi(...a),
@@ -287,6 +288,23 @@ it('opens the unread warning, previews the stored original and retries only the 
   expect(screen.getByAltText('Ảnh Zalo chưa đọc được')).toHaveAttribute('src', '/fuel/evidence/42/image');
   fireEvent.click(screen.getByRole('button', { name: 'Đọc lại' }));
   await waitFor(() => expect(api.resolveUnreadFuelPhoto).toHaveBeenCalledWith(42, 'retry'));
+});
+
+it('saves the figures the user types for a photo nobody could read', async () => {
+  api.getFuelEntriesApi.mockResolvedValue({ ...response([]), photos: { reading: 0, waiting: 0, unread: 1 } });
+  api.getUnreadFuelPhotos.mockResolvedValue([{ id: 42, saved: true, sender_name: '', thread_name: 'Kho B',
+    created_at: '2026-12-17 06:35:00', error: 'Không kết nối được tới Gemini' }]);
+  render(<FuelTab />);
+  fireEvent.click(await screen.findByRole('button', { name: /1 ảnh chưa đọc được/ }));
+  const form = within(await screen.findByRole('form', { name: 'Nhập tay' }));
+  fireEvent.click(form.getByRole('button', { name: 'ODO' }));
+  fireEvent.click(form.getByRole('button', { name: 'Lưu số' }));
+  expect(form.getByRole('alert')).toHaveTextContent('Nhập số ODO');
+  expect(api.typeUnreadFuelPhoto).not.toHaveBeenCalled();
+  fireEvent.change(form.getByLabelText('ODO (km)'), { target: { value: '280.618' } });
+  fireEvent.change(form.getByLabelText(/Biển số xe/), { target: { value: '50E-760.04' } });
+  fireEvent.click(form.getByRole('button', { name: 'Lưu số' }));
+  await waitFor(() => expect(api.typeUnreadFuelPhoto).toHaveBeenCalledWith(42, 'odo', { odo: 280618, plate: '50E-760.04' }));
 });
 
 it('drills into approved fills for a selected truck and month, including its original ticket', async () => {

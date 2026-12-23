@@ -564,3 +564,38 @@ def test_trash_restores_approval_and_expires_after_30_days(assigned, monkeypatch
             for table in ("fuel_photos", "fuel_photo_files", "fuel_photo_labels", "fuel_guard_reports"):
                 assert not conn.execute(f"SELECT 1 FROM {table} WHERE message_id=?", (mid,)).fetchone()
     assert c.post("/api/v1/fuel/rescan").json()["photos"] == 0
+
+
+def _type(c, mid, slot, **fields):
+    return c.put(f"/api/v1/fuel/unread/{mid}", json={"slot": slot, "fields": fields})
+
+
+def test_figures_typed_for_unread_photos_make_one_row(client):
+    """The network was down for the whole report: every photo is typed, one after the other."""
+    mids = [_send(client, "blur", f"2026-12-16 09:5{i}:00") for i in range(3)]
+    fp.drain()
+    assert _type(client, mids[0], "odo").status_code == 400
+    assert _type(client, mids[0], "pump", odo=5).status_code == 400
+    assert _type(client, mids[0], "odo", odo=280618).is_success
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 11:00:00")       # the other two go into the row unread
+    assert _type(client, mids[1], "pump", liters=185.5).is_success
+    assert _type(client, mids[2], "plate", plate="50e 76004").is_success
+    [row] = _entries(client)["items"]
+    assert (row["odo"], row["liters"], row["truck"], row["evidence"]) == (280618, 185.5, "50E-760.04", mids)
+    assert row["proof"]["odo"]["odo"] == 280618
+    assert _type(client, mids[0], "odo", odo=1).status_code == 409
+    assert _entries(client)["photos"]["unread"] == 0
+
+
+def test_typed_plate_puts_a_late_odo_in_its_truck_s_row(client):
+    _run_of = [_send(client, k, f"2026-12-16 09:5{i}:00") for i, k in enumerate(("ticket", "pump"))]
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 10:05:00")
+    late = _send(client, "blur", "2026-12-16 10:20:00", sender="")
+    fp.drain()
+    assert _type(client, late, "odo", odo=280618, plate="50E-760.04").is_success
+    fp.drain()
+    fp.assemble_ready(now="2026-12-16 11:00:00")
+    [row] = _entries(client)["items"]
+    assert (row["odo"], row["evidence"]) == (280618, [*_run_of, late])

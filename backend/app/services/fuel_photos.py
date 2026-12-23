@@ -264,6 +264,38 @@ def resolve_unread(message_id: int, retry: bool) -> bool:
     return bool(changed)
 
 
+MANUAL_KINDS = {"ticket": "ticket", "plate": "plate", "pump": "pump", "odo": "odometer"}
+
+
+def type_unread(message_id: int, slot: str, fields: dict) -> bool:
+    """The user types what a photo nobody could read shows: from here it is a read photo like any other. A photo of a
+    run that already made a row (its other photos were read or typed first) completes that row. False: handled already."""
+    read = {"kind": MANUAL_KINDS[slot], "plate": fields.get("plate") or "", "liters": fields.get("liters"),
+            "ticket_no": fields.get("ticket_no") or "", "odo": fields.get("odo"), "at": ""}
+    read["fields"] = sum(1 for k in ("plate", "liters", "ticket_no", "odo") if read[k] not in (None, ""))
+    if slot == "ticket":
+        read["app_kind"] = "old" if read["ticket_no"] else "unknown"
+    if not saved_photo(message_id):
+        archive_existing_photo(message_id)
+    with db.get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("""SELECT p.entry_id FROM fuel_photos p LEFT JOIN fuel_entries e ON e.id = p.entry_id
+            WHERE p.message_id=? AND p.status IN (?, ?)
+              AND (e.status = 'new' OR (p.entry_id IS NULL AND p.assembled = 0))""",
+            (message_id, UNREAD, ERROR)).fetchone()
+        if not row:
+            return False
+        conn.execute("UPDATE fuel_photos SET status=?, engine='manual', read_json=?, error='', updated_at=? WHERE message_id=?",
+                     (DONE, json.dumps(read, ensure_ascii=False), now_vn_str(), message_id))
+        if row[0]:
+            from backend.app.core import fuel
+            fuel.finish_reread(conn, row[0])
+    if not row[0]:
+        _put(message_id)        # wakes the worker: nothing to read, it puts the run together right away
+        _ensure_worker()
+    return True
+
+
 def summary(product: str = "diesel") -> dict:
     with db.get_connection() as conn:
         photos = _rows(conn, """SELECT p.status, p.account_uid, p.thread_id, COALESCE(e.product, p.product) AS product
