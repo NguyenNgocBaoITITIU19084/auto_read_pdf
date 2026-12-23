@@ -1,3 +1,4 @@
+import { productText } from '../components/fleet/fuelProduct';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from './AppContext';
 import { useToastActions } from './ToastContext';
@@ -91,7 +92,7 @@ export const NotificationsProvider: React.FC<{ children: React.ReactNode }> = ({
         const others = fresh.filter(n => n.kind !== 'fuel_review');
         const reviewCount = Math.max(reviews.length, discovered.size);
         if (reviewCount > 1) {
-          addToastRef.current(tf(tRef.current.notifications.fuelReviewMany, { count: reviewCount }), 'info');
+          addToastRef.current(tf(productText(tRef.current.notifications.fuelReviewMany, reviews.length > 0 && reviews.every(n => n.nav_tab === 'urea') ? 'urea' : 'diesel'), { count: reviewCount }), 'info');
         } else if (reviews.length) {
           addToastRef.current(notificationTitle(reviews[0], tRef.current), 'info');
         }

@@ -646,11 +646,11 @@ function registerIpc() {
     if (!threadId || threadId.length > 64) throw new Error('Invalid thread');
     openZaloChatWindow(threadId, String(payload?.title || '').slice(0, 120));
   });
-  ipcMain.handle('zalo-open-fuel-entry', (event, id) => {
+  ipcMain.handle('zalo-open-fuel-entry', (event, id, tab) => {
     if (!isFromChatWindow(event)) throw new Error('Forbidden');
     if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid fuel entry');
     showMainWindow();
-    sendToRenderer('notification-navigate', { tab: 'fuel', query: String(id) });
+    sendToRenderer('notification-navigate', { tab: tab === 'urea' ? 'urea' : 'fuel', query: String(id) });
   });
   ipcMain.handle('zalo-chat-windows', (event) => {
     if (!isFromAppWindow(event)) throw new Error('Forbidden');

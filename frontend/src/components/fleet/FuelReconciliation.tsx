@@ -4,8 +4,9 @@ import { fuelEvidenceImageUrl, updateFuelEvidenceApi } from '../../services/api'
 import { zaloMessageMediaUrl } from '../../services/zaloApi';
 import type { FuelEntry, FuelEvidence, FuelProofSlot, FuelRole } from '../../types';
 import { apiError } from './fleetUtils';
+import { useFuelProduct } from './fuelProduct';
 import { roleLabels as labels } from './FuelGroupRoles';
-import { FuelReviewColumns, nf, stamp } from './FuelParts';
+import { FuelReviewColumns, nf, proofSlots, stamp } from './FuelParts';
 
 const slotNames = { ticket: 'Phiếu dầu', plate: 'Biển số', pump: 'Cây dầu', odo: 'ODO' };
 const slots: Record<FuelRole, FuelProofSlot[]> = {
@@ -33,8 +34,11 @@ interface Props {
 
 export function FuelReconciliation({ entry, messages, onPreview, onSource, onChanged, warnings, editDetails, fallbackComparison }: Props) {
   const [editing, setEditing] = useState<FuelEvidence | null>(null);
+  const { say } = useFuelProduct();
   const report = entry.reconciliation;
   if (!report) return null;
+  const asked = (role: FuelRole) => role === 'guard' && !(messages ?? []).some(m => m.role === 'guard' && m.slot === 'ticket')
+    ? slots.guard.filter(slot => proofSlots(entry).includes(slot)) : slots[role];
   const remaining = (messages ?? []).filter(m => m.msg_type === 'image' && (!m.role || !m.slot || !slots[m.role].includes(m.slot)));
 
   const tile = (m: FuelEvidence) => {
@@ -90,7 +94,7 @@ export function FuelReconciliation({ entry, messages, onPreview, onSource, onCha
   ];
 
   return (
-    <section aria-label="Đối chiếu đổ dầu" className="flex min-h-0 flex-1 flex-col">
+    <section aria-label={say('Đối chiếu đổ dầu')} className="flex min-h-0 flex-1 flex-col">
       <FuelReviewColumns evidence={
         <>
           {messages === null && <p className="text-sm text-slate-500">Đang tải chứng từ…</p>}
@@ -102,19 +106,19 @@ export function FuelReconciliation({ entry, messages, onPreview, onSource, onCha
             {roles.length === 1 && <p className="text-xs text-slate-500">Chưa thấy phiếu gửi duyệt. Có thể duyệt bằng bộ ảnh Bảo vệ.</p>}
             {roles.map(role => {
               const assigned = (messages ?? []).filter(m => m.role === role && m.slot && slots[role].includes(m.slot));
-              const missing = slots[role].filter(slot => !assigned.some(m => m.slot === slot));
+              const missing = asked(role).filter(slot => !assigned.some(m => m.slot === slot));
               const unread = slots[role].filter(slot => report.missing.some(key => key.startsWith(`${role}.${slot}.`)));
               return (
                 <details key={role} open={report.counts[role] > 0 || undefined}
                   className="group rounded-lg border border-slate-200 dark:border-slate-800">
                   <summary className="flex min-h-10 cursor-pointer list-none items-center gap-x-2 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 [&::-webkit-details-marker]:hidden">
                     <span className="text-sm font-medium">{labels[role]}</span>
-                    <span className="ml-auto rounded bg-slate-100 px-1.5 py-0.5 text-xs tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">{report.counts[role]}/{slots[role].length} ảnh</span>
+                    <span className="ml-auto rounded bg-slate-100 px-1.5 py-0.5 text-xs tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">{report.counts[role]}/{asked(role).length} ảnh</span>
                     <ChevronDown className="h-4 w-4 text-slate-400 group-open:rotate-180" />
                   </summary>
                   <div className="space-y-2 border-t border-slate-100 px-3 py-2.5 dark:border-slate-800">
-                    {!!missing.length && <p className="text-xs text-slate-500">Thiếu {missing.map(slot => slotNames[slot]).join(' · ')}</p>}
-                    {!!unread.length && <p className="text-xs text-amber-700 dark:text-amber-300">Chưa đọc đủ số trên {unread.map(slot => slotNames[slot]).join(' · ')}</p>}
+                    {!!missing.length && <p className="text-xs text-slate-500">Thiếu {missing.map(slot => say(slotNames[slot])).join(' · ')}</p>}
+                    {!!unread.length && <p className="text-xs text-amber-700 dark:text-amber-300">Chưa đọc đủ số trên {unread.map(slot => say(slotNames[slot])).join(' · ')}</p>}
                     {!!assigned.length && <div className="grid gap-2 sm:grid-cols-2">{assigned.map(tile)}</div>}
                   </div>
                 </details>
@@ -126,7 +130,7 @@ export function FuelReconciliation({ entry, messages, onPreview, onSource, onCha
         <>
           <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
             <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3.5 py-2.5 dark:bg-slate-800/60">
-              <h4 className="text-sm font-semibold">Đối chiếu đổ dầu</h4>
+              <h4 className="text-sm font-semibold">{say('Đối chiếu đổ dầu')}</h4>
               <span className={report.state === 'matched' ? 'text-xs font-medium text-emerald-700 dark:text-emerald-400' : 'text-xs font-medium text-amber-700 dark:text-amber-300'}>
                 {{ matched: 'Khớp đủ chứng từ', waiting: 'Chờ bổ sung', review: 'Cần đối soát' }[report.state]}
               </span>
@@ -182,6 +186,7 @@ function Metric({ label, value }: { label: string; value: string }) {
 function PhotoEditor({ entryId, photo, close, saved }: {
   entryId: number; photo: FuelEvidence; close: () => void; saved: (messages: FuelEvidence[]) => void;
 }) {
+  const { say } = useFuelProduct();
   const [role, setRole] = useState<FuelRole | ''>(photo.role || '');
   const [slot, setSlot] = useState<FuelProofSlot>(photo.slot || 'ticket');
   const [appKind, setAppKind] = useState(photo.read.app_kind || 'unknown');
@@ -246,7 +251,7 @@ function PhotoEditor({ entryId, photo, close, saved }: {
             {(Object.keys(labels) as FuelRole[]).map(r => <option value={r} key={r}>{labels[r]}</option>)}
           </select></label>
           <label>Loại ảnh<select className={fieldClass} value={slot} onChange={e => setSlot(e.target.value as FuelProofSlot)}>
-            {(role ? slots[role] : slots.guard).map(s => <option value={s} key={s}>{slotNames[s]}</option>)}
+            {(role ? slots[role] : slots.guard).map(s => <option value={s} key={s}>{say(slotNames[s])}</option>)}
           </select></label>
           {role && role !== 'guard' && <label className="col-span-2">Mẫu phiếu<select className={fieldClass} value={appKind}
             onChange={e => setAppKind(e.target.value as typeof appKind)}>

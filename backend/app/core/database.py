@@ -2540,7 +2540,7 @@ def _trim_notifications(conn: sqlite3.Connection, now: datetime) -> None:
 # ---------------------------------------------------------------------------
 # Each table keeps its own saved export templates (the fleet tabs have six tables)
 EXPORT_TABS = ("booking", "vessel", "container", "fleet_vehicle", "fleet_truck", "fleet_driver", "fleet_history", "fleet_trailer",
-               "fleet_hitch", "fuel_log", "fuel_stats")
+               "fleet_hitch", "fuel_log", "fuel_stats", "urea_log", "urea_stats")
 EXPORT_NAME_MAX = 80
 
 
@@ -2965,6 +2965,8 @@ def _summarize_for_os(rows: list[dict]) -> dict:
             body += " · " + ", ".join(bookings[:3])
         return {"title": r["title"], "body": body, "count": 1, "nav_tab": r["nav_tab"], "nav_query": r["nav_query"],
                 "notification_id": r["id"]}
+    urea = [r["nav_tab"] == "urea" for r in rows if r["kind"] == "fuel_review"]
+    fluid = "đổ urê" if urea and all(urea) else "đổ dầu, urê" if any(urea) else "đổ dầu"
     counts: dict[str, int] = {}
     for r in rows:
         counts[r["kind"]] = counts.get(r["kind"], 0) + 1
@@ -2974,12 +2976,12 @@ def _summarize_for_os(rows: list[dict]) -> dict:
         cd.VESSEL_OPEN_GATE: "tàu đổi giờ mở cổng hạ", cd.VESSEL_ETA: "tàu đổi ETA", cd.VESSEL_ETD: "tàu đổi ETD",
         cd.VESSEL_SCHEDULE: "tàu đổi lịch",
         cd.BOOKING_CUTOFF: "nhắc cut-off", cd.MORNING_BRIEF: "bản tin sáng", "fuel_manual": "phiếu cần tạo trên app cũ",
-        "fuel_review": "phiếu đổ dầu cần kiểm tra",
+        "fuel_review": f"phiếu {fluid} cần kiểm tra",
     }
     body = " · ".join(f"{counts[k]} {words.get(k, k)}" for k in (cd.VESSEL_SCHEDULE, *cd.ALL_KINDS, "fuel_manual", "fuel_review") if k in counts)
     if len(counts) == 1 and "fuel_review" in counts:
-        return {"title": body, "body": "Mở sổ đổ dầu để kiểm tra", "count": len(rows),
-                "nav_tab": "fuel", "nav_query": "review", "notification_id": None}
+        return {"title": body, "body": f"Mở sổ {fluid} để kiểm tra", "count": len(rows),
+                "nav_tab": rows[0]["nav_tab"], "nav_query": "review", "notification_id": None}
     first = rows[0]
     only_reminders = all(r["kind"] in cd.REMINDER_KINDS for r in rows)
     return {"title": f"{len(rows)} {'nhắc việc' if only_reminders else 'thay đổi mới'}", "body": body, "count": len(rows),

@@ -580,15 +580,17 @@ def get_conversation(thread_id: str) -> Optional[dict[str, Any]]:
 
 
 def _attach_fuel_watch(conn: sqlite3.Connection, uid: str, rows: list[dict[str, Any]]) -> None:
-    """`watch_fuel` (0/1): the chat is read for fuel reports (core/fuel.py keeps that list in system_settings)."""
-    try:
-        row = conn.execute("SELECT value FROM system_settings WHERE key = 'fuel_watch_threads';").fetchone()
-        items = json.loads(row[0]) if row and row[0] else []
-    except (sqlite3.Error, ValueError):
-        items = []
-    watched = {i.get("thread_id") for i in items if isinstance(i, dict) and i.get("account_uid", "") == uid}
-    for r in rows:
-        r["watch_fuel"] = 1 if r.get("thread_id") in watched else 0
+    """`watch_fuel` / `watch_urea` (0/1): the chat is read for fuel / urea reports (core/fuel.py keeps those lists in
+    system_settings)."""
+    for field, key in (("watch_fuel", "fuel_watch_threads"), ("watch_urea", "urea_watch_threads")):
+        try:
+            row = conn.execute("SELECT value FROM system_settings WHERE key = ?;", (key,)).fetchone()
+            items = json.loads(row[0]) if row and row[0] else []
+        except (sqlite3.Error, ValueError):
+            items = []
+        watched = {i.get("thread_id") for i in items if isinstance(i, dict) and i.get("account_uid", "") == uid}
+        for r in rows:
+            r[field] = 1 if r.get("thread_id") in watched else 0
 
 
 def _attach_group_faces(conn: sqlite3.Connection, uid: str, rows: list[dict[str, Any]]) -> None:

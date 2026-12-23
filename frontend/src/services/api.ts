@@ -7,7 +7,7 @@ import {
   AutoImportSettings, AutoImportFile, AutoImportRunResult, AutoImportSchedule, BookingPageResult, BookingTask, BookingTasks,
   FleetVehicle, FleetDriver, FleetAssignment, FleetDocument, VehicleCategory, VehicleStatus, VehicleStatusResult, FleetHistoryPage,
   FleetTrashedVehicle, FleetTrashedDriver, FleetTrashedTrailer, DriverDocument, VehicleDocument, FleetTrailer, FleetHitch, FleetHitchPage, HitchResult, VehicleTrailerResult,
-  FuelAttachCandidate, FuelEntriesResponse, FuelFilters, FuelEntry, FuelEntryInput, FuelEvidence, FuelRole, FuelPhotoLabel, FuelStats, FuelStatus, FuelView, FuelWatchedThread, ZaloConversation,
+  FuelAttachCandidate, FuelEntriesResponse, FuelFilters, FuelEntry, FuelEntryInput, FuelEvidence, FuelProduct, FuelRole, FuelPhotoLabel, FuelStats, FuelStatus, FuelView, FuelWatchedThread, ZaloConversation,
 } from '../types';
 
 // The Docker build sets VITE_API_BASE=/api/v1 (same origin as the page); Electron keeps the local backend.
@@ -1043,10 +1043,10 @@ export const setFuelEntryStatusApi = async (id: number, status: FuelStatus): Pro
   (await apiClient.post<FuelEntry>(`/fuel/entries/${id}/status`, { status })).data;
 export const getFuelStatsApi = async (params: FuelFilters): Promise<FuelStats> =>
   (await apiClient.get<FuelStats>('/fuel/stats', { params })).data;
-export const getFuelWatchedApi = async (): Promise<FuelWatchedThread[]> =>
-  (await apiClient.get<FuelWatchedThread[]>('/fuel/watch')).data;
-export const setFuelWatchApi = async (threadId: string, watch: boolean): Promise<{ added: number; conversation: ZaloConversation | null }> =>
-  (await apiClient.post<{ added: number; conversation: ZaloConversation | null }>(`/fuel/watch/${encodeURIComponent(threadId)}`, { watch })).data;
+export const getFuelWatchedApi = async (scope?: { product?: FuelProduct }): Promise<FuelWatchedThread[]> =>
+  (await apiClient.get<FuelWatchedThread[]>('/fuel/watch', { params: scope })).data;
+export const setFuelWatchApi = async (threadId: string, watch: boolean, scope?: { product?: FuelProduct }): Promise<{ added: number; conversation: ZaloConversation | null }> =>
+  (await apiClient.post<{ added: number; conversation: ZaloConversation | null }>(`/fuel/watch/${encodeURIComponent(threadId)}`, { watch }, { params: scope })).data;
 export const rereadFuelEntryApi = async (id: number) =>
   (await apiClient.post<{ photos: number }>(`/fuel/entries/${id}/reread`)).data;
 export const deleteFuelEntryApi = async (id: number) =>
@@ -1056,14 +1056,17 @@ export const rescanFuelApi = async (): Promise<{ added: number; photos: number }
 export interface FuelReadResult {
   status: 'exists' | 'added' | 'nothing' | 'reading';
   entry_id?: number;
+  /** the log it went to */
+  product?: FuelProduct;
   photos?: number;
   queued?: number;
   parsed?: { liters: number | null; ticket_no: string; plate: string; odo: number | null };
 }
-export const getFuelEntryIdForMessage = async (messageId: number): Promise<number> =>
-  (await apiClient.get<{ entry_id: number }>(`/fuel/messages/${messageId}/entry`)).data.entry_id;
-export const readFuelMessageApi = async (messageId: number): Promise<FuelReadResult> =>
-  (await apiClient.post<FuelReadResult>(`/fuel/messages/${messageId}/read`)).data;
+export const getFuelEntryForMessage = async (messageId: number): Promise<{ entry_id: number; product: FuelProduct }> =>
+  (await apiClient.get<{ entry_id: number; product: FuelProduct }>(`/fuel/messages/${messageId}/entry`)).data;
+/** `scope`: the log the user picked; none = the one the message names, else its chat's */
+export const readFuelMessageApi = async (messageId: number, scope?: { product?: FuelProduct }): Promise<FuelReadResult> =>
+  (await apiClient.post<FuelReadResult>(`/fuel/messages/${messageId}/read`, null, { params: scope })).data;
 export const fuelEvidenceImageUrl = (id: number) => API_BASE + '/fuel/evidence/' + id + '/image';
 
 export const updateFuelEvidenceApi = async (entryId: number, messageId: number, payload: FuelPhotoLabel) =>
@@ -1098,7 +1101,7 @@ export interface UnreadFuelPhoto {
   saved: boolean;
   source_available: boolean;
 }
-export const getUnreadFuelPhotos = async () =>
-  (await apiClient.get<UnreadFuelPhoto[]>('/fuel/unread')).data;
+export const getUnreadFuelPhotos = async (scope?: { product?: FuelProduct }) =>
+  (await apiClient.get<UnreadFuelPhoto[]>('/fuel/unread', { params: scope })).data;
 export const resolveUnreadFuelPhoto = async (id: number, action: 'retry' | 'skip') =>
   apiClient.post(`/fuel/unread/${id}/${action}`);

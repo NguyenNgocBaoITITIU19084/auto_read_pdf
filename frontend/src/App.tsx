@@ -13,6 +13,7 @@ import { getZaloConversations } from './services/zaloApi';
 import { getGmailUnreadCount } from './services/gmailApi';
 import { getOutlookUnreadCount } from './services/outlookApi';
 import type { FuelFocus } from './types';
+import { FuelProductContext } from './components/fleet/fuelProduct';
 import type { ZaloFocusRequest } from './components/zalo/ZaloTab';
 
 const DashboardTab = lazy(() => import('./components/dashboard/DashboardTab').then((m) => ({ default: m.DashboardTab })));
@@ -62,7 +63,7 @@ export const App: React.FC = () => {
     if (tab === 'tasks') void import('./components/tasks/TasksTab');
     if (tab === 'fleet' || tab === 'trucks' || tab === 'drivers') void import('./components/fleet/FleetTab');
     if (tab === 'trailers') void import('./components/fleet/TrailerTab');
-    if (tab === 'fuel') void import('./components/fleet/FuelTab');
+    if (tab === 'fuel' || tab === 'urea') void import('./components/fleet/FuelTab');
     if (tab === 'zalo') void import('./components/zalo/ZaloTab');
     if (tab === 'gmail') void import('./components/gmail/GmailTab');
     if (tab === 'outlook') void import('./components/outlook/OutlookTab');
@@ -70,7 +71,7 @@ export const App: React.FC = () => {
   }, []);
 
   const handleNavigateTab = useCallback((tabId: TabId, searchKeyword?: string) => {
-    if (tabId === 'fuel' && searchKeyword) setFuelFocus(searchKeyword === 'review' ? { view: 'review' } : { id: Number(searchKeyword) });
+    if ((tabId === 'fuel' || tabId === 'urea') && searchKeyword) setFuelFocus(searchKeyword === 'review' ? { view: 'review' } : { id: Number(searchKeyword) });
     if (searchKeyword && tabId !== 'dashboard') {
       setDrilldownKeywords((prev) => ({
         ...prev,
@@ -214,11 +215,13 @@ export const App: React.FC = () => {
           {activeTab === 'trucks' && <FleetTab screen="trucks" initialSearchQuery={drilldownKeywords.trucks} />}
           {activeTab === 'drivers' && <FleetTab screen="drivers" initialSearchQuery={drilldownKeywords.drivers} />}
           {activeTab === 'trailers' && <TrailerTab initialSearchQuery={drilldownKeywords.trailers} />}
-          {activeTab === 'fuel' && (
-            <FuelTab focus={fuelFocus} onFocused={() => setFuelFocus(undefined)} onOpenInZalo={(threadId, messageId, createdAt, accountUid) => {
+          {(activeTab === 'fuel' || activeTab === 'urea') && (
+            <FuelProductContext.Provider value={activeTab === 'urea' ? 'urea' : 'diesel'}>
+            <FuelTab key={activeTab} focus={fuelFocus} onFocused={() => setFuelFocus(undefined)} onOpenInZalo={(threadId, messageId, createdAt, accountUid) => {
               setZaloFocus({ threadId, messageId, createdAt, accountUid, nonce: Date.now() });
               setActiveTab('zalo');
             }} />
+            </FuelProductContext.Provider>
           )}
           {activeTab === 'zalo' && (
             <ZaloTab

@@ -1,8 +1,8 @@
 import React, { useEffect, useRef } from 'react';
-import { LayoutDashboard, FileText, Ship, Box, ScrollText, CalendarClock, Container, Package, Truck, Users, MessageCircle, Mail, Inbox, Fuel } from 'lucide-react';
+import { LayoutDashboard, FileText, Ship, Box, ScrollText, CalendarClock, Container, Package, Truck, Users, MessageCircle, Mail, Inbox, Fuel, Droplets } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 
-export type TabId = 'dashboard' | 'booking' | 'vessel' | 'container' | 'tasks' | 'fleet' | 'trucks' | 'drivers' | 'trailers' | 'fuel' | 'zalo' | 'gmail' | 'outlook' | 'logs';
+export type TabId = 'dashboard' | 'booking' | 'vessel' | 'container' | 'tasks' | 'fleet' | 'trucks' | 'drivers' | 'trailers' | 'fuel' | 'urea' | 'zalo' | 'gmail' | 'outlook' | 'logs';
 
 interface TabsProps {
   activeTab: TabId;
@@ -37,6 +37,7 @@ export const Tabs: React.FC<TabsProps> = ({ activeTab, onChange, onHoverTab, zal
       { id: 'drivers', label: t.tabs.drivers, icon: <Users className="w-4 h-4" /> },
       { id: 'trailers', label: t.tabs.trailers, icon: <Container className="w-4 h-4" /> },
       { id: 'fuel', label: t.tabs.fuel, icon: <Fuel className="w-4 h-4" /> },
+      { id: 'urea', label: t.tabs.urea, icon: <Droplets className="w-4 h-4" /> },
     ],
     [
       { id: 'zalo', label: t.tabs.zalo, icon: <MessageCircle className="w-4 h-4" />, badge: zaloUnreadCount > 0 ? zaloUnreadCount : undefined },

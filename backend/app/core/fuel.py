@@ -9,6 +9,10 @@
 - Consumption uses the full-to-full method: km of a fill = its ODO - the truck's previous ODO, L/100km = its litres /
   those km * 100. The first fill of a truck has no interval.
 - The log is fleet data: it is not split by Zalo account (rows remember the account and chat they came from).
+- Urea (AdBlue, tab "Đổ urê") is reported the same way and uses the same code: `product` ("diesel" / "urea") says which
+  log a row is in. The two never mix: matching, duplicate tickets, km and L/100km are worked out inside one product.
+  A report that names urea goes to the urea log whatever the chat; one that names nothing goes to the log its chat is
+  watched for (diesel when both). A photo of a pump or plate names nothing, so the user can move a row to the other log.
 """
 import json
 import logging
@@ -22,12 +26,16 @@ from backend.app.core.fuel_reconciliation import ISSUERS, ROLES, SLOTS, SLOT_OF,
 from backend.app.services.fuel_photo_parser import ticket_key
 from backend.app.core.timezone import now_vn_str
 from backend.app.services.fuel_parser import (clean_plate, fold, has_fuel_figures, looks_like_fuel_report,
-                                               parse_fuel_message, parse_liters)
+                                               parse_fuel_message, parse_liters, product_text, split_products)
 from backend.app.services.fuel_photos import REPORT_GAP_MINUTES
 
 logger = logging.getLogger("backend.fuel")
 
 KEY_WATCH = "fuel_watch_threads"
+PRODUCTS = ("diesel", "urea")
+WATCH_KEYS = {"diesel": KEY_WATCH, "urea": "urea_watch_threads"}
+NAV_TAB = {"diesel": "fuel", "urea": "urea"}
+PRODUCT_NAME = {"diesel": "đổ dầu", "urea": "đổ urê"}
 STATUSES = ("new", "confirmed", "dismissed")
 WARNINGS = ("missing_liters", "missing_ticket", "missing_plate", "missing_odo", "unknown_plate", "odo_backwards",
             "duplicate_ticket", "recalled", "unusual_consumption", "liters_mismatch", "odo_mismatch", "guard_late")
@@ -96,7 +104,8 @@ def create_fuel_tables(conn: sqlite3.Connection) -> None:
                        ("reminded", "INTEGER NOT NULL DEFAULT 0"), ("review_notified", "INTEGER NOT NULL DEFAULT 0"),
                        # litres the ticket allowed, when they differ from what was pumped (`liters`): "phiếu 300 l,
                        # đổ 190 đầy". `liters` stays the litres pumped: totals and L/100km use it.
-                       ("ticket_liters", "REAL"), ("full_tank", "INTEGER NOT NULL DEFAULT 0")):
+                       ("ticket_liters", "REAL"), ("full_tank", "INTEGER NOT NULL DEFAULT 0"),
+                       ("product", "TEXT NOT NULL DEFAULT 'diesel'")):
         if name not in cols:
             conn.execute(f"ALTER TABLE fuel_entries ADD COLUMN {name} {kind}")
     # Give legacy dismissed rows a full recovery period from the upgrade.
@@ -114,10 +123,10 @@ def _rows(conn, sql: str, params: tuple = ()) -> list[dict]:
 # ---------------------------------------------------------------------------
 # Watched chats
 # ---------------------------------------------------------------------------
-def _watch_list() -> list[dict]:
+def _watch_list(product: str = "diesel") -> list[dict]:
     from backend.app.core.database import get_system_setting
     try:
-        items = json.loads(get_system_setting(KEY_WATCH, "[]") or "[]")
+        items = json.loads(get_system_setting(WATCH_KEYS[product], "[]") or "[]")
     except ValueError:
         return []
     return [i for i in items if isinstance(i, dict) and i.get("thread_id")]
@@ -128,14 +137,24 @@ def _active_uid() -> str:
     return zalo.active_uid() or ""
 
 
+def watched_products(account_uid: str, thread_id: str) -> set[str]:
+    return {p for p in PRODUCTS if any(i.get("account_uid", "") == (account_uid or "") and i["thread_id"] == thread_id
+                                       for i in _watch_list(p))}
+
+
 def is_watched(account_uid: str, thread_id: str) -> bool:
-    return any(i.get("account_uid", "") == (account_uid or "") and i["thread_id"] == thread_id for i in _watch_list())
+    return bool(watched_products(account_uid, thread_id))
 
 
-def watched_threads() -> list[dict]:
+def default_product(account_uid: str, thread_id: str) -> str:
+    """The log of a report that does not say what was filled."""
+    return "urea" if watched_products(account_uid, thread_id) == {"urea"} else "diesel"
+
+
+def watched_threads(product: str = "diesel") -> list[dict]:
     """The active account's watched chats with their names."""
     uid = _active_uid()
-    ids = [i["thread_id"] for i in _watch_list() if i.get("account_uid", "") == uid]
+    ids = [i["thread_id"] for i in _watch_list(product) if i.get("account_uid", "") == uid]
     if not ids:
         return []
     with _conn() as conn:
@@ -145,15 +164,15 @@ def watched_threads() -> list[dict]:
     return [known.get(t) or {"thread_id": t, "display_name": "", "thread_type": "", "avatar": ""} for t in ids]
 
 
-def set_watch(thread_id: str, watch: bool) -> dict:
+def set_watch(thread_id: str, watch: bool, product: str = "diesel") -> dict:
     """Turning a chat on reads every message already stored for it, so the log starts with its history."""
     from backend.app.core.database import set_system_setting
     uid = _active_uid()
-    items = [i for i in _watch_list() if not (i.get("account_uid", "") == uid and i["thread_id"] == thread_id)]
+    items = [i for i in _watch_list(product) if not (i.get("account_uid", "") == uid and i["thread_id"] == thread_id)]
     if watch:
         items.append({"account_uid": uid, "thread_id": thread_id})
-    set_system_setting(KEY_WATCH, json.dumps(items))
-    added = scan_thread(uid, thread_id, reread=True) if watch else 0
+    set_system_setting(WATCH_KEYS[product], json.dumps(items))
+    added = scan_thread(uid, thread_id, reread=True, product=product) if watch else 0
     return {"thread_id": thread_id, "watch": watch, "added": added}
 
 
@@ -196,6 +215,10 @@ def assignment(conn, msg):
                                (uid, thread)).fetchone():
         matches = [(group, json.loads(roles).get(sender or thread)) for group, roles in groups]
         issuers = [(group, role) for group, role in matches if role in ISSUERS]
+        if len(issuers) > 1:
+            # the same dispatcher in a diesel group and a urea group: this chat's log decides
+            mine = watched_products(uid, thread)
+            issuers = [(g, r) for g, r in issuers if not (theirs := watched_products(uid, g)) or theirs & mine]
         return issuers[0] if len(issuers) == 1 else (thread, "")
     return "", ""
 
@@ -222,20 +245,23 @@ def _remind(conn, entry_id, photos):
                             (entry_id,)).rowcount or p["history"]:
             return
         read = p["read"]
+        product = conn.execute("SELECT product FROM fuel_entries WHERE id=?", (entry_id,)).fetchone()[0]
         label = " · ".join(filter(None, [read.get("plate"), f'{read["liters"]:g} L' if read.get("liters") else "",
                                          p["sender_name"]]))
         db._insert_notification(conn, None, {
             "kind": "fuel_manual", "entity_key": str(entry_id), "title": f"Cần tạo phiếu trên app cũ · {label}",
-            "new": label, "nav_tab": "fuel", "nav_query": str(entry_id),
+            "new": label, "nav_tab": NAV_TAB[product], "nav_query": str(entry_id),
             "detail": {"photo_id": p["message_id"]},
         }, db.NOTIFY_SOURCE_AUTO, now_vn_str())
         return
 
 
-def _reports(conn, ids=None):
+def _reports(conn, ids=None, product="diesel"):
+    """A line reporting both products keeps the urea figures under "urea"."""
     where = "" if ids is None else f"WHERE message_id IN ({','.join('?' * len(ids))})"
-    return {mid: json.loads(data) for mid, data in conn.execute(
+    found = {mid: json.loads(data) for mid, data in conn.execute(
         f"SELECT message_id, data FROM fuel_guard_reports {where}", tuple(ids or ()))}
+    return {mid: d["urea"] if product == "urea" and "urea" in d else d for mid, d in found.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -280,25 +306,28 @@ def _neighbours(conn, account_uid: str, thread_id: str, sender: str, ids: list[i
     return chain(before, first), between, chain(after, last)
 
 
-def _report_context(conn, account_uid: str, thread_id: str, sender: str, ids: list[int]) -> tuple[list, list]:
+def _report_context(conn, account_uid: str, thread_id: str, sender: str, ids: list[int],
+                    product: str = "diesel") -> tuple[list, list]:
     """(rows, fragments) of this person's report around `ids`:
     - rows: the unchecked rows the neighbouring messages already went into, nearest first (at most one on each side:
       a message in a row closes that side);
-    - fragments: their lines of text with a fuel figure that are in no row yet, in send order."""
+    - fragments: their lines of text with a figure of this product that are in no row yet, in send order. `text` is
+      the part of the line about it."""
     before, between, after = _neighbours(conn, account_uid, thread_id, sender, ids)
     rows: list[dict] = []
     frags: list[dict] = []
 
     def look(r: dict) -> bool:
         """True when `r` is in a row (that side stops there)."""
-        entry_id = entry_for_message(conn, r["id"])
+        entry_id = entry_for_message(conn, r["id"], product) or entry_for_message(conn, r["id"])
         if entry_id:
             row = _rows(conn, "SELECT * FROM fuel_entries WHERE id = ?", (entry_id,))
             if row and row[0]["status"] == "new" and all(x["id"] != entry_id for x in rows):
                 rows.append(row[0])
             return True
-        if r["msg_type"] == "text" and has_fuel_figures(parse_fuel_message(r["content"] or "")):
-            frags.append(r)
+        text = product_text(r["content"] or "", product) if r["msg_type"] == "text" else ""
+        if text and has_fuel_figures(parse_fuel_message(text)):
+            frags.append(dict(r, text=text))
         return False
 
     for r in between:
@@ -317,7 +346,7 @@ def _row_actual(conn, row: dict) -> Optional[float]:
     pump = _proof(conn, ids).get("pump") or {}
     if pump.get("liters") is not None:
         return pump["liters"]
-    typed = [r["liters"] for r in _reports(conn, ids).values() if r.get("liters") is not None]
+    typed = [r["liters"] for r in _reports(conn, ids, row["product"]).values() if r.get("liters") is not None]
     if typed:
         return typed[0]
     if row["source"] in ("zalo", "manual"):
@@ -329,6 +358,8 @@ def _fits(conn, row: dict, fill: dict) -> bool:
     """`fill` can be more of the report in `row`: none of its figures says it is another fill, and it brings no photo
     of a kind the same person already sent for that row (a second pump display is the next truck, even with the same
     litres), unless it is the very same picture sent again."""
+    if fill.get("product") and fill["product"] != row["product"]:
+        return False
     slots = fill.get("slots") or set()
     if slots:
         digests = fill.get("digests") or set()
@@ -357,7 +388,7 @@ def _with_text(fill: dict, frags: list[dict]) -> tuple[dict, str]:
     if not frags:
         return fill, ""
     text = "\n".join(str(r["content"] or "") for r in frags)
-    parsed = parse_fuel_message(text)
+    parsed = parse_fuel_message("\n".join(r["text"] for r in frags))
     out = dict(fill, evidence=list(fill["evidence"]) + [r["id"] for r in frags if r["id"] not in fill["evidence"]])
     for key in ("plate", "ticket_no", "odo", "ticket_liters"):
         if out.get(key) in (None, "") and parsed.get(key) not in (None, ""):
@@ -375,17 +406,21 @@ def _fill_fields(fill: dict) -> dict:
     return {k: fill.get(k) for k in ("plate", "ticket_no", "liters", "odo", "ticket_liters", "full_tank")}
 
 
-def _save_guard_reports(conn, frags: list[dict]) -> None:
+def _save_guard_reports(conn, frags: list[dict], product: str = "diesel") -> None:
     """A guard's lines of text that complete a report are part of the guard's figures (see reconcile)."""
     for r in frags:
-        parsed = parse_fuel_message(r["content"] or "")
-        conn.execute("INSERT OR REPLACE INTO fuel_guard_reports VALUES (?, ?)",
-                     (r["id"], json.dumps(dict(parsed, created_at=r["created_at"]))))
+        content = r["content"] or ""
+        data = dict(parse_fuel_message(product_text(content, product) or content), created_at=r["created_at"])
+        if product == "urea" and len(split_products(content)) > 1:
+            saved = conn.execute("SELECT data FROM fuel_guard_reports WHERE message_id=?", (r["id"],)).fetchone()
+            data = dict(json.loads(saved[0]) if saved else {"created_at": r["created_at"]}, urea=data)
+        conn.execute("INSERT OR REPLACE INTO fuel_guard_reports VALUES (?, ?)", (r["id"], json.dumps(data)))
 
 
 def _save_scoped(conn, group, uid, thread, sender, fill, text, photos, role, open_rows=()):
     """Match only within this group (including its issuers' watched DMs)."""
     ids, at = fill["evidence"], fill["fuel_at"]
+    product = fill.get("product") or default_product(uid, thread)
     code, plate = ticket_key(fill["ticket_no"]), _plate_key(fill["plate"])
     # Reposts can have fresh Zalo IDs. An identical issuer screenshot belongs
     # to the same request even if it has no readable code or plate.
@@ -395,9 +430,9 @@ def _save_scoped(conn, group, uid, thread, sender, fill, text, photos, role, ope
                 continue
             duplicate = conn.execute("""SELECT p.entry_id FROM fuel_photos p
                 JOIN fuel_entries e ON e.id=p.entry_id WHERE p.account_uid=? AND p.group_id=?
-                AND e.status!='dismissed' AND p.digest=? AND p.assigned_role IN ('manager','dispatcher')
+                AND e.product=? AND e.status!='dismissed' AND p.digest=? AND p.assigned_role IN ('manager','dispatcher')
                 AND p.assembled=1 ORDER BY p.message_id DESC LIMIT 1""",
-                (uid, group, photo["digest"])).fetchone()
+                (uid, group, product, photo["digest"])).fetchone()
             if duplicate:
                 return _link_photo_batch(conn, duplicate[0], ids)
     if role == "guard":
@@ -409,10 +444,10 @@ def _save_scoped(conn, group, uid, thread, sender, fill, text, photos, role, ope
                              (at, row["id"], at))
                 _remind(conn, row["id"], photos)
                 return _link_photo_batch(conn, row["id"], ids)
-    candidates = _rows(conn, """SELECT * FROM fuel_entries WHERE account_uid=? AND group_id=?
+    candidates = _rows(conn, """SELECT * FROM fuel_entries WHERE account_uid=? AND group_id=? AND product=?
         AND status!='dismissed' AND source='zalo_photo'
         AND fuel_at BETWEEN datetime(?, ?) AND datetime(?, ?)""",
-        (uid, group, at, f"-{TICKET_JOIN_HOURS} hours", at, f"+{TICKET_JOIN_HOURS} hours"))
+        (uid, group, product, at, f"-{TICKET_JOIN_HOURS} hours", at, f"+{TICKET_JOIN_HOURS} hours"))
     exact, possible = [], []
     for row in candidates:
         if set(ids).intersection(_evidence(row)):
@@ -428,7 +463,7 @@ def _save_scoped(conn, group, uid, thread, sender, fill, text, photos, role, ope
             continue
         prior = _photo_reads(conn, _evidence(row))
         prior_guard = [p for p in prior.values() if p["role"] == "guard"]
-        has_guard = bool(prior_guard or _reports(conn, _evidence(row)))
+        has_guard = bool(prior_guard or _reports(conn, _evidence(row), product))
         if role == "guard" and has_guard and row["status"] == "new":
             # A late dashboard or pump has no ticket or plate. Only attach complementary
             # slots from the same sender, with one unambiguous open batch.
@@ -462,11 +497,11 @@ def _save_scoped(conn, group, uid, thread, sender, fill, text, photos, role, ope
     else:
         entry_id = conn.execute("""INSERT INTO fuel_entries
             (message_id, account_uid, thread_id, group_id, sender_name, fuel_at, liters, ticket_no, plate, odo,
-             raw_text, source, evidence, created_at, updated_at, ticket_liters, full_tank)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,'zalo_photo',?,?,?,?,?)""",
+             raw_text, source, evidence, created_at, updated_at, ticket_liters, full_tank, product)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,'zalo_photo',?,?,?,?,?,?)""",
             (fill["anchor"], uid, thread, group, sender, at, fill["liters"], fill["ticket_no"], fill["plate"],
              fill["odo"], text, json.dumps(ids), now, now, fill.get("ticket_liters"),
-             int(bool(fill.get("full_tank"))))).lastrowid
+             int(bool(fill.get("full_tank"))), product)).lastrowid
     if role == "guard":
         conn.execute("UPDATE fuel_entries SET fuel_at=? WHERE id=? AND status='new'", (at, entry_id))
     _remind(conn, entry_id, photos)
@@ -489,10 +524,9 @@ def ingest_message(conn: sqlite3.Connection, msg: dict, history: bool = False) -
         return None
     if fuel_photos.is_photo(msg):
         if role == "guard" and msg.get("content"):
-            parsed = parse_fuel_message(msg["content"])
-            if looks_like_fuel_report(parsed):
-                conn.execute("INSERT OR REPLACE INTO fuel_guard_reports VALUES (?, ?)",
-                             (message_id, json.dumps(dict(parsed, created_at=msg["created_at"]))))
+            for product, text in split_products(msg["content"]).items():
+                if looks_like_fuel_report(parse_fuel_message(text)):
+                    _save_guard_reports(conn, [msg], product or "diesel")
         fuel_photos.enqueue(conn, msg, history=history)
         return None
     if not _readable(msg):
@@ -502,60 +536,97 @@ def ingest_message(conn: sqlite3.Connection, msg: dict, history: bool = False) -
     return _ingest_text(conn, msg, group, role)
 
 
-def _ingest_text(conn, msg: dict, group: str, role: str, force: bool = False) -> Optional[int]:
+def _ingest_text(conn, msg: dict, group: str, role: str, force: bool = False, product: str = "") -> Optional[int]:
+    """Reads a typed line into the log(s) it is about (`product`: the log the user chose). Returns the first row it
+    made or completed."""
+    parts = split_products(msg.get("content") or "")
+    if product:
+        parts = {product: parts.get(product) or str(msg.get("content") or "")}
+    if len(parts) > 1 and conn.execute("""
+            SELECT COUNT(DISTINCT e.id) FROM fuel_entries e, json_each(
+                CASE WHEN json_valid(e.evidence) THEN e.evidence ELSE '[]' END) j WHERE j.value = ?
+            """, (int(msg["id"]),)).fetchone()[0] >= len(parts):
+        return None          # both halves are in a row, whichever log the user moved them to
+    made = [_ingest_part(conn, msg, group, role, force, p, text, len(parts) > 1) for p, text in parts.items()]
+    return next((entry_id for entry_id in made if entry_id), None)
+
+
+def _ingest_part(conn, msg: dict, group: str, role: str, force: bool, product: str, text: str,
+                 mixed: bool) -> Optional[int]:
     """A typed line of a report. Returns the row it made or completed.
     - Lines the same person sent just before or after it (REPORT_GAP_MINUTES) that are in no row yet are read with it:
       "phiếu 300 l" + "đổ 190 đầy", or a report cut in two lines by the network.
     - A line next to a report already in the log (their photos or text, still unchecked) completes that row, unless
       a figure says it is another fill.
-    - Otherwise a new row when the lines read as a report (`force`, the menu: when they give any figure)."""
+    - Otherwise a new row when the lines read as a report (`force`, the menu: when they give any figure).
+    `product` '' = the line does not name one: with litres it is about the chat's usual product, without ("ODO 125430")
+    it completes whichever report it follows. `mixed`: the line reports both products, this is one half of it."""
     message_id = int(msg["id"])
-    if entry_for_message(conn, message_id):
+    if entry_for_message(conn, message_id, product if mixed else ""):
         return None
-    text = str(msg.get("content") or "")
     own = parse_fuel_message(text)
     uid, thread = msg.get("account_uid") or "", msg.get("thread_id") or ""
-    open_rows, frags = _report_context(conn, uid, thread, _sender_of(msg), [message_id])
-    lines = sorted(frags + [msg], key=lambda r: (r["created_at"] or "", int(r["id"])))
+    usual = default_product(uid, thread)
+    if not product and own["liters"] is not None:
+        product = usual
+    open_rows, frags = _report_context(conn, uid, thread, _sender_of(msg), [message_id], product or usual)
+    if not product and usual == "diesel" and not frags:
+        # "ure 20 lít", then "xe 51C-123.45 ODO 125430"
+        near = _report_context(conn, uid, thread, _sender_of(msg), [message_id], "urea")[1]
+        if any("urea" in split_products(r["content"]) for r in near):
+            product, frags = "urea", near
+    lines = sorted(frags + [dict(msg, text=text)], key=lambda r: (r["created_at"] or "", int(r["id"])))
     combined = "\n".join(str(r["content"] or "") for r in lines)
-    parsed = parse_fuel_message(combined)
+    parsed = parse_fuel_message("\n".join(r["text"] for r in lines))
     if not (has_fuel_figures(own) or (frags and parsed["fields"] > parse_fuel_message(
-            "\n".join(str(r["content"] or "") for r in frags))["fields"])):
+            "\n".join(r["text"] for r in frags))["fields"])):
         return None          # chat ("ok", "anh ơi") never touches a row
+    if product == "urea" and parsed["liters"] is not None:
+        # "ure 20 lít" right after the same truck's diesel report: that report has the truck and the ODO
+        same = next((r for r in open_rows if r["product"] != product and r["plate"]
+                     and _plate_key(parsed["plate"]) in ("", _plate_key(r["plate"]))), None)
+        if same:
+            parsed["plate"] = parsed["plate"] or same["plate"]
+            parsed["odo"] = parsed["odo"] if parsed["odo"] is not None else same["odo"]
+            parsed["fields"] = sum(1 for k in ("liters", "ticket_no", "plate", "odo", "ticket_liters")
+                                   if parsed[k] not in (None, ""))
     ids = [int(r["id"]) for r in lines]
     at = msg.get("created_at") or now_vn_str()
-    fill = dict(parsed, actual_liters=parsed["liters"], fuel_at=at, evidence=ids, anchor=message_id)
+    fill = dict(parsed, actual_liters=parsed["liters"], fuel_at=at, evidence=ids, product=product,
+                anchor=None if mixed and product == "urea" else message_id)      # message_id is unique per row
     if group:
-        _save_guard_reports(conn, lines)
+        _save_guard_reports(conn, lines, product or usual)
     for row in open_rows:
         if (not group or row["group_id"] == group) and _fits(conn, row, fill):
             _join(conn, row, ids, combined[:2000], actual_liters=parsed["liters"], **_fill_fields(fill))
             return row["id"]
     if not (looks_like_fuel_report(parsed) or (force and parsed["fields"])):
         return None
+    product = fill["product"] = product or usual
     if group:
         return _save_scoped(conn, group, uid, thread, msg.get("sender_name", ""), fill, combined, [], role)
-    joined = _join_typed(conn, msg, parsed, combined, ids)
+    joined = _join_typed(conn, msg, parsed, combined, ids, product)
     if joined:
         return joined
     now = now_vn_str()
     cur = conn.execute(
         """
         INSERT OR IGNORE INTO fuel_entries (message_id, account_uid, thread_id, sender_name, fuel_at, liters, ticket_no,
-            plate, odo, raw_text, source, status, evidence, ticket_liters, full_tank, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'zalo', 'new', ?, ?, ?, ?, ?);
+            plate, odo, raw_text, source, status, evidence, ticket_liters, full_tank, created_at, updated_at, product)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'zalo', 'new', ?, ?, ?, ?, ?, ?);
         """,
-        (message_id, uid, thread, msg.get("sender_name") or "", at, parsed["liters"], parsed["ticket_no"],
+        (fill["anchor"], uid, thread, msg.get("sender_name") or "", at, parsed["liters"], parsed["ticket_no"],
          parsed["plate"], parsed["odo"], combined[:2000], json.dumps(ids), parsed["ticket_liters"],
-         int(parsed["full_tank"]), now, now),
+         int(parsed["full_tank"]), now, now, product),
     )
     return cur.lastrowid if cur.rowcount else None
 
 
-def _join_typed(conn, msg: dict, parsed: dict, text: str, ids: Optional[list[int]] = None) -> Optional[int]:
+def _join_typed(conn, msg: dict, parsed: dict, text: str, ids: Optional[list[int]] = None,
+                product: str = "diesel") -> Optional[int]:
     """A typed report whose ticket is waiting for the guard completes that row; returns its id."""
     row = _ticket_row(conn, parsed.get("ticket_no") or "", parsed.get("plate") or "",
-                      msg.get("created_at") or now_vn_str(), msg.get("account_uid") or "", waiting_only=True)
+                      msg.get("created_at") or now_vn_str(), msg.get("account_uid") or "", waiting_only=True, product=product)
     if not row:
         return None
     _join(conn, row, ids or [int(msg["id"])], text[:2000], actual_liters=parsed.get("liters"), odo=parsed.get("odo"),
@@ -579,8 +650,10 @@ def on_message(msg: Optional[dict], conversation: Optional[dict], history: bool 
         logger.exception("Could not read a fuel report from a Zalo message")
 
 
-def scan_thread(account_uid: str, thread_id: str, reread: bool = False, history: bool = True) -> int:
-    """`reread` (the user's own action): messages read before that did not become a row are read again, so a reader
+def scan_thread(account_uid: str, thread_id: str, reread: bool = False, history: bool = True,
+                product: str = "") -> int:
+    """Returns how many messages went into the log (`product`: into that one).
+    `reread` (the user's own action): messages read before that did not become a row are read again, so a reader
     fixed for a new way of typing picks up what it missed. A row once made (dismissed too) is never made again."""
     with _conn() as conn:
         if reread:
@@ -601,7 +674,9 @@ def scan_thread(account_uid: str, thread_id: str, reread: bool = False, history:
             WHERE m.account_uid = ? AND m.thread_id = ? AND s.message_id IS NULL
             ORDER BY m.created_at, m.id;
         """, (account_uid, thread_id))
-        added = sum(1 for m in msgs if ingest_message(conn, m, history=history))
+        made = [e for m in msgs if (e := ingest_message(conn, m, history=history))]
+        added = sum(1 for e in made if not product or conn.execute(
+            "SELECT 1 FROM fuel_entries WHERE id=? AND product=?", (e, product)).fetchone())
     from backend.app.services import fuel_photos
     fuel_photos.kick()
     return added
@@ -611,10 +686,10 @@ def sweep(reread: bool = False) -> int:
     """Reads what a history sync (or a missed live hook) stored in the watched chats; `reread` = the user's
     "read the chats again" button."""
     added = 0
-    for item in _watch_list():
+    for uid, thread in dict.fromkeys((i.get("account_uid", ""), i["thread_id"]) for p in PRODUCTS for i in _watch_list(p)):
         try:
             # a history sync brings recent messages: their photos are read like live ones
-            added += scan_thread(item.get("account_uid", ""), item["thread_id"], reread=reread, history=True)
+            added += scan_thread(uid, thread, reread=reread, history=True)
         except Exception:
             logger.exception("Fuel sweep failed for a chat")
     return added
@@ -644,16 +719,31 @@ def message_statuses(ids: list[int]) -> dict[int, str]:
         return statuses
 
 
-def entry_for_message(conn, message_id: int) -> Optional[int]:
-    """The row a message already belongs to (as its own message or as proof), if any."""
-    row = conn.execute("SELECT id FROM fuel_entries WHERE message_id = ?;", (message_id,)).fetchone()
+def message_products(ids: list[int]) -> dict[int, str]:
+    """message id -> the log its row is in (the diesel one for a line that reports both)."""
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    with _conn() as conn:
+        return dict(conn.execute(f"""
+            SELECT CAST(j.value AS INTEGER), MIN(e.product) FROM fuel_entries e,
+                json_each(CASE WHEN json_valid(e.evidence) THEN e.evidence ELSE '[]' END) j
+            WHERE e.status!='dismissed' AND CAST(j.value AS INTEGER) IN ({marks}) GROUP BY 1""", ids))
+
+
+def entry_for_message(conn, message_id: int, product: str = "") -> Optional[int]:
+    """The row a message already belongs to (as its own message or as proof), if any (`product`: in that log)."""
+    row = conn.execute("SELECT id FROM fuel_entries WHERE message_id = ? AND ? IN ('', product);",
+                       (message_id, product)).fetchone()
     if row:
         return row[0]
-    row = conn.execute("SELECT entry_id FROM fuel_photos WHERE message_id = ? AND entry_id IS NOT NULL;",
-                       (message_id,)).fetchone()
+    row = conn.execute("""SELECT p.entry_id FROM fuel_photos p LEFT JOIN fuel_entries e ON e.id = p.entry_id
+                          WHERE p.message_id = ? AND p.entry_id IS NOT NULL AND ? IN ('', e.product);""",
+                       (message_id, product)).fetchone()
     if row:
         return row[0]
-    for r in conn.execute("SELECT id, evidence FROM fuel_entries WHERE evidence LIKE ?;", (f"%{message_id}%",)):
+    for r in conn.execute("SELECT id, evidence FROM fuel_entries WHERE evidence LIKE ? AND ? IN ('', product) "
+                          "ORDER BY id;", (f"%{message_id}%", product)):
         try:
             if message_id in json.loads(r[1] or "[]"):
                 return r[0]
@@ -662,11 +752,12 @@ def entry_for_message(conn, message_id: int) -> Optional[int]:
     return None
 
 
-def read_message(message_id: int) -> dict:
+def read_message(message_id: int, product: str = "") -> dict:
     """The "read into the fuel log" item of a message's menu, in any chat (watched or not), at any age.
     - text: read now; a row is made when it gives at least one figure (the warnings show what is missing).
     - photo: the run of photos the same person sent around it is read (OCR, then Gemini); rows come a little later.
-    Returns {status: exists | added | nothing | reading, entry_id?, photos?, parsed?}."""
+    `product`: the log the user picked; '' = what the message says, else its chat's log.
+    Returns {status: exists | added | nothing | reading, entry_id?, product?, photos?, parsed?}."""
     from backend.app.services import fuel_photos
     with _conn() as conn:
         msgs = _rows(conn, "SELECT * FROM zalo_messages WHERE id = ?;", (message_id,))
@@ -675,7 +766,7 @@ def read_message(message_id: int) -> dict:
         msg = msgs[0]
         existing = entry_for_message(conn, message_id)
         if existing:
-            return {"status": "exists", "entry_id": existing}
+            return {"status": "exists", "entry_id": existing, "product": _product_of(conn, existing)}
         group, role = assignment(conn, msg)
         if group and not role:
             raise FuelError("Hãy gán vai trò trong nhóm Zalo trước khi đọc tin này")
@@ -683,8 +774,8 @@ def read_message(message_id: int) -> dict:
             if role != "guard":
                 return {"status": "nothing"}
             conn.execute("INSERT OR IGNORE INTO fuel_seen (message_id) VALUES (?);", (message_id,))
-            entry_id = _ingest_text(conn, msg, group, role) if _readable(msg) else None
-            return {"status": "added", "entry_id": entry_id} if entry_id else {"status": "nothing"}
+            entry_id = _ingest_text(conn, msg, group, role, product=product) if _readable(msg) else None
+            return {"status": "added", "entry_id": entry_id, "product": _product_of(conn, entry_id)} if entry_id else {"status": "nothing"}
         if fuel_photos.is_photo(msg):
             run = fuel_photos.run_around(conn, msg)
             queued = 0
@@ -692,22 +783,31 @@ def read_message(message_id: int) -> dict:
                 conn.execute("INSERT OR IGNORE INTO fuel_seen (message_id) VALUES (?);", (m["id"],))
                 if fuel_photos.enqueue(conn, m) or fuel_photos.reset_for_reread(conn, m["id"]):
                     queued += 1
+                if product:
+                    conn.execute("UPDATE fuel_photos SET product=? WHERE message_id=? AND entry_id IS NULL", (product, m["id"]))
             conn.execute("UPDATE fuel_photos SET forced = 1 WHERE message_id = ?", (message_id,))
-            result = {"status": "reading", "photos": len(run), "queued": queued}
+            result = {"status": "reading", "photos": len(run), "queued": queued,
+                      "product": product or default_product(msg["account_uid"], msg["thread_id"])}
         else:
             text = str(msg.get("content") or "").strip()
             parsed = parse_fuel_message(text) if text else {"fields": 0}
             if not has_fuel_figures(parsed):
                 return {"status": "nothing"}
             conn.execute("INSERT OR IGNORE INTO fuel_seen (message_id) VALUES (?);", (message_id,))
-            entry_id = _ingest_text(conn, msg, "", "", force=True)
+            entry_id = _ingest_text(conn, msg, "", "", force=True, product=product)
             if not entry_id:
                 return {"status": "nothing"}
-            return {"status": "added", "entry_id": entry_id,
+            saved = _product_of(conn, entry_id)
+            parsed = parse_fuel_message(product_text(text, saved) or text)
+            return {"status": "added", "entry_id": entry_id, "product": saved,
                     "parsed": {k: parsed[k] for k in ("liters", "ticket_no", "plate", "odo", "ticket_liters",
                                                       "full_tank")}}
     fuel_photos.kick()
     return result
+
+
+def _product_of(conn, entry_id: int) -> str:
+    return conn.execute("SELECT product FROM fuel_entries WHERE id=?", (entry_id,)).fetchone()[0]
 
 
 # The dispatcher's ticket and the guard's report of the same fill meet on the ticket code, within this many hours
@@ -715,7 +815,7 @@ TICKET_JOIN_HOURS = 12
 
 
 def _ticket_row(conn, ticket_no: str, plate: str, at: str, account_uid: str,
-                waiting_only: bool = False, group_id: str = "") -> Optional[dict]:
+                waiting_only: bool = False, group_id: str = "", product: str = "diesel") -> Optional[dict]:
     """The row already holding this ticket (same code however typed, a plate that agrees, near in time), if any.
     `waiting_only`: only a row that has the ticket and nothing of the fill yet (a typed report joins those only, so
     the same ticket typed twice still shows as a duplicate)."""
@@ -723,8 +823,8 @@ def _ticket_row(conn, ticket_no: str, plate: str, at: str, account_uid: str,
     if not key:
         return None
     pk = _plate_key(plate)
-    for r in _rows(conn, "SELECT * FROM fuel_entries WHERE account_uid = ? AND status != 'dismissed' "
-                   "AND ticket_no != '' ORDER BY fuel_at, id;", (account_uid,)):
+    for r in _rows(conn, "SELECT * FROM fuel_entries WHERE account_uid = ? AND product = ? AND status != 'dismissed' "
+                   "AND ticket_no != '' ORDER BY fuel_at, id;", (account_uid, product)):
         if r["group_id"] != group_id or ticket_key(r["ticket_no"]) != key:
             continue
         if waiting_only and (pk and r["plate"] and _plate_key(r["plate"]) != pk
@@ -736,13 +836,13 @@ def _ticket_row(conn, ticket_no: str, plate: str, at: str, account_uid: str,
     return None
 
 
-def _waiting_for_plate(conn, plate: str, at: str, account_uid: str) -> Optional[dict]:
+def _waiting_for_plate(conn, plate: str, at: str, account_uid: str, product: str = "diesel") -> Optional[dict]:
     """A fill whose ticket code could not be read: the one ticket of the same truck still waiting for the guard, sent
     up to TICKET_JOIN_HOURS before (in any chat: the dispatcher may send it privately)."""
     key = _plate_key(plate)
     if not key:
         return None
-    hits = [r for r in _rows(conn, "SELECT * FROM fuel_entries WHERE status = 'new' AND source = 'zalo_photo';")
+    hits = [r for r in _rows(conn, "SELECT * FROM fuel_entries WHERE status = 'new' AND source = 'zalo_photo' AND product = ?;", (product,))
             if r["account_uid"] == account_uid and not r["group_id"] and _plate_key(r["plate"]) == key and 0 <= _gap_minutes(r["fuel_at"], at) <= TICKET_JOIN_HOURS * 60
             and _stage(_proof(conn, _evidence(r)), r) == "waiting"]
     return hits[0] if len(hits) == 1 else None
@@ -798,7 +898,18 @@ def save_photo_fill(fill: dict, account_uid: str, thread_id: str, sender_name: s
             return 0
         fill.update(sender=sender, slots={p["slot"] for p in photos.values() if p["slot"]},
                     digests={p["digest"] for p in photos.values() if p["digest"]})
-        open_rows, frags = _report_context(conn, account_uid, thread_id, sender, photo_ids) if sender else ([], [])
+        usual = default_product(account_uid, thread_id)
+        fill["product"] = _photo_product(conn, photos, usual)
+        open_rows, frags = _report_context(conn, account_uid, thread_id, sender, photo_ids,
+                                           fill["product"] or usual) if sender else ([], [])
+        if fill["product"] != "urea" and usual == "diesel" and sender:
+            # photos that name nothing, sent with "ure 20 lít": urea, unless they show other litres
+            near = _report_context(conn, account_uid, thread_id, sender, photo_ids, "urea")[1]
+            said = parse_fuel_message("\n".join(r["text"] for r in near))["liters"]
+            if said is not None and any("urea" in split_products(r["content"]) for r in near) \
+                    and (abs((fill["liters"] or 0) - said) <= LITERS_TOLERANCE or (fill["liters"] is None and not frags)):
+                fill["product"], frags = "urea", near
+        product = fill["product"] or usual
         fill, typed = _with_text(fill, frags)
         if typed:
             raw_text = raw_text + "\n" + typed
@@ -807,7 +918,7 @@ def save_photo_fill(fill: dict, account_uid: str, thread_id: str, sender_name: s
         if anchor.get("group_id") and anchor.get("role"):
             fill["fuel_at"] = max(p["created_at"] for p in photos.values())
             if anchor["role"] == "guard":
-                _save_guard_reports(conn, frags)
+                _save_guard_reports(conn, frags, product)
             elif frags:
                 # an issuer's text is no report of the fill: only the photos go in
                 fill = dict(fill, evidence=photo_ids)
@@ -825,8 +936,8 @@ def save_photo_fill(fill: dict, account_uid: str, thread_id: str, sender_name: s
             if not row["group_id"] and _fits(conn, row, fill):
                 _join(conn, row, evidence, raw_text, actual_liters=fill["actual_liters"], **_fill_fields(fill))
                 return _link_photo_batch(conn, row["id"], evidence)
-        same = (_ticket_row(conn, fill["ticket_no"], fill["plate"], fill["fuel_at"], account_uid) if fill["ticket_no"]
-                else _waiting_for_plate(conn, fill["plate"], fill["fuel_at"], account_uid))
+        same = (_ticket_row(conn, fill["ticket_no"], fill["plate"], fill["fuel_at"], account_uid, product=product) if fill["ticket_no"]
+                else _waiting_for_plate(conn, fill["plate"], fill["fuel_at"], account_uid, product))
         if same:
             # the dispatcher sent the ticket first (or the guard did): the other half of the same fill joins it
             _join(conn, same, evidence, raw_text, actual_liters=fill["actual_liters"], **_fill_fields(fill))
@@ -834,8 +945,8 @@ def save_photo_fill(fill: dict, account_uid: str, thread_id: str, sender_name: s
             return _link_photo_batch(conn, same["id"], evidence)
         key = _plate_key(fill["plate"])
         near = [r for r in _rows(conn, """
-            SELECT * FROM fuel_entries WHERE source = 'zalo_photo' AND status = 'new' AND thread_id = ? AND account_uid = ? AND group_id = ''
-        """, (thread_id, account_uid)) if key and _plate_key(r["plate"]) == key and abs(_gap_minutes(r["fuel_at"], fill["fuel_at"])) <= 60]
+            SELECT * FROM fuel_entries WHERE source = 'zalo_photo' AND status = 'new' AND thread_id = ? AND account_uid = ? AND group_id = '' AND product = ?
+        """, (thread_id, account_uid, product)) if key and _plate_key(r["plate"]) == key and abs(_gap_minutes(r["fuel_at"], fill["fuel_at"])) <= 60]
         near = [r for r in near if not (r["ticket_no"] and fill["ticket_no"])]
         if len(near) == 1:
             r = near[0]
@@ -844,13 +955,26 @@ def save_photo_fill(fill: dict, account_uid: str, thread_id: str, sender_name: s
         cur = conn.execute(
             """
             INSERT INTO fuel_entries (message_id, account_uid, thread_id, sender_name, fuel_at, liters, ticket_no,
-                plate, odo, raw_text, source, status, evidence, ticket_liters, full_tank, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'zalo_photo', 'new', ?, ?, ?, ?, ?);
+                plate, odo, raw_text, source, status, evidence, ticket_liters, full_tank, created_at, updated_at, product)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'zalo_photo', 'new', ?, ?, ?, ?, ?, ?);
             """,
             (fill["anchor"], account_uid, thread_id, sender_name, fill["fuel_at"], fill["liters"], fill["ticket_no"] or "",
              fill["plate"] or "", fill["odo"], raw_text[:2000], json.dumps(evidence), fill.get("ticket_liters"),
-             int(bool(fill.get("full_tank"))), now, now))
+             int(bool(fill.get("full_tank"))), now, now, product))
         return _link_photo_batch(conn, cur.lastrowid, evidence)
+
+
+def _photo_product(conn, photos: dict[int, dict], usual: str) -> str:
+    """What a run's photos were filled with: the log the user sent them to, else what is written on them or in their
+    caption, else the chat's usual product; '' when they show no litres either (they complete the report they follow)."""
+    picked = {p["product"] for p in photos.values() if p["product"]}
+    if len(picked) == 1:
+        return picked.pop()
+    captions = conn.execute(f"SELECT content FROM zalo_messages WHERE id IN ({','.join('?' * len(photos))})", tuple(photos))
+    if any(p["read"].get("product") == "urea" for p in photos.values()) \
+            or any(set(split_products(c)) == {"urea"} for c, in captions):
+        return "urea"
+    return usual if any(p["read"].get("liters") is not None for p in photos.values()) else ""
 
 
 def _gap_minutes(a: str, b: str) -> float:
@@ -882,7 +1006,8 @@ def finish_reread(conn, entry_id: int) -> None:
     photos = list(_photo_reads(conn, ids).values())
     if any(p["status"] in ("queued", "reading") for p in photos):
         return
-    rec = reconcile(photos, _plate_key, _reports(conn, ids).values())
+    rec = reconcile(photos, _plate_key, _reports(conn, ids, row["product"]).values(),
+                    ticket=row["product"] != "urea")
     fills = assemble(photos)
     # Conflicting tickets need manual review. Never split a user's linked evidence here.
     fill = fills[0] if len(fills) == 1 else {}
@@ -1009,7 +1134,7 @@ def label_photo(entry_id: int, message_id: int, body: dict) -> list[dict]:
         reminder_entry = entry_id
         target_code = body.get("attach_ticket", "").strip()
         if target_code and ticket_key(target_code) != ticket_key(row["ticket_no"]):
-            target = _ticket_row(conn, target_code, "", row["fuel_at"], photo["account_uid"], group_id=row["group_id"])
+            target = _ticket_row(conn, target_code, "", row["fuel_at"], photo["account_uid"], group_id=row["group_id"], product=row["product"])
             if not target:
                 raise FuelError("Không tìm thấy mã phiếu đích trong tài khoản Zalo này", 404)
             reminder_entry = target["id"]
@@ -1031,7 +1156,7 @@ def label_photo(entry_id: int, message_id: int, body: dict) -> list[dict]:
         else:
             if not row["ticket_no"] and slot == "ticket" and fields.get("ticket_no"):
                 code = fields["ticket_no"]
-                target = _ticket_row(conn, code, "", row["fuel_at"], photo["account_uid"], group_id=row["group_id"])
+                target = _ticket_row(conn, code, "", row["fuel_at"], photo["account_uid"], group_id=row["group_id"], product=row["product"])
                 if target:
                     raise FuelError("Mã phiếu đã tồn tại. Nhập mã vào ô Chuyển sang phiếu để gắn ảnh.")
                 conn.execute("UPDATE fuel_entries SET ticket_no = ? WHERE id = ?", (code, entry_id))
@@ -1084,11 +1209,11 @@ def attach_message(entry_id: int, message_id: int) -> dict:
                             WHERE message_id=?""", (entry_id, now_vn_str(), message_id))
         else:
             text = str(msg["content"]).strip()
-            parsed = parse_fuel_message(text)
+            parsed = parse_fuel_message(product_text(text, row["product"]) or text)
             _join(conn, row, [message_id], text[:2000], actual_liters=parsed["liters"], **_fill_fields(parsed))
             group, role = assignment(conn, msg)
             if group and role == "guard" and looks_like_fuel_report(parsed):
-                _save_guard_reports(conn, [msg])
+                _save_guard_reports(conn, [msg], row["product"])
     if photo:
         fuel_photos.kick()
     return {"status": "attached", "entry_id": entry_id, "reading": photo}
@@ -1252,6 +1377,10 @@ def _clean(body: dict, partial: bool) -> dict:
         out["ticket_no"] = str(body.get("ticket_no") or "").strip().upper()[:40]
     if "note" in body or not partial:
         out["note"] = str(body.get("note") or "").strip()[:500]
+    if body.get("product"):
+        if body["product"] not in PRODUCTS:
+            raise FuelError("Loại phiếu không hợp lệ")
+        out["product"] = body["product"]
     return out
 
 
@@ -1261,9 +1390,9 @@ def create_entry(body: dict) -> dict:
     with _conn() as conn:
         cur = conn.execute(
             "INSERT INTO fuel_entries (fuel_at, liters, ticket_no, plate, odo, note, ticket_liters, full_tank, source, "
-            "status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'manual', 'confirmed', ?, ?);",
+            "status, created_at, updated_at, product) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'manual', 'confirmed', ?, ?, ?);",
             (data["fuel_at"], data["liters"], data["ticket_no"], data["plate"], data["odo"], data["note"],
-             data["ticket_liters"], data["full_tank"], now, now))
+             data["ticket_liters"], data["full_tank"], now, now, data.get("product", "diesel")))
         new_id = cur.lastrowid
     return get_entry(new_id)
 
@@ -1284,6 +1413,12 @@ def update_entry(entry_id: int, body: dict, approve: bool = False) -> dict:
                            (*data.values(), entry_id))
         if cur.rowcount == 0:
             raise FuelError("Không tìm thấy dòng đổ dầu", 404)
+        if data.get("product"):
+            # moved to the other log: its photos and alerts go with it
+            conn.execute("UPDATE fuel_photos SET product=? WHERE entry_id=?", (data["product"], entry_id))
+            conn.execute("UPDATE notifications SET nav_tab=? WHERE kind='fuel_manual' AND nav_query=?",
+                         (NAV_TAB[data["product"]], str(entry_id)))
+            _resolve_review(conn, entry_id)
     return get_entry(entry_id)
 
 
@@ -1329,15 +1464,16 @@ def _confirm_figures(conn, entry_id: int, data: dict) -> None:
     if row["source"] != "zalo_photo":
         return
     photos = _photo_reads(conn, _evidence(row))
-    result = reconcile(photos.values(), _plate_key, _reports(conn, _evidence(row)).values(),
-                       full_tank=bool(data.get("full_tank", row["full_tank"])))
+    has_ticket = data.get("product", row["product"]) != "urea"      # urea is filled without a ticket
+    result = reconcile(photos.values(), _plate_key, _reports(conn, _evidence(row), row["product"]).values(),
+                       full_tank=bool(data.get("full_tank", row["full_tank"])), ticket=has_ticket)
     if result["state"] != "matched" or not result["guard_sent_at"]:
-        raise FuelError("Cần đủ 4 ảnh Bảo vệ trong nhóm và số liệu hợp lệ trước khi duyệt")
-    if not result["actual_plate"] or not ticket_key(result["actual_ticket"]):
-        raise FuelError("Thiếu biển số hoặc số phiếu Bảo vệ")
+        raise FuelError(f"Cần đủ {4 if has_ticket else 3} ảnh Bảo vệ trong nhóm và số liệu hợp lệ trước khi duyệt")
+    if not result["actual_plate"] or (has_ticket and not ticket_key(result["actual_ticket"])):
+        raise FuelError("Thiếu biển số hoặc số phiếu Bảo vệ" if has_ticket else "Thiếu biển số")
     if not (0 < result["actual_liters"] <= MAX_LITERS and 0 <= result["actual_odo"] <= MAX_ODO):
         raise FuelError("Kiểm tra số lít và ODO")
-    data.update(ticket_no=result["actual_ticket"], plate=result["actual_plate"], liters=result["actual_liters"],
+    data.update(ticket_no=result["actual_ticket"] or row["ticket_no"], plate=result["actual_plate"], liters=result["actual_liters"],
                 odo=result["actual_odo"], fuel_at=result["guard_sent_at"])
 
 
@@ -1346,7 +1482,9 @@ def _counts_as_fill(row: dict) -> bool:
 
 
 def get_entry(entry_id: int) -> dict:
-    for row in _derived():
+    with _conn() as conn:
+        found = conn.execute("SELECT product FROM fuel_entries WHERE id=?", (entry_id,)).fetchone()
+    for row in _derived(found[0]) if found else ():
         if row["id"] == entry_id:
             return row
     raise FuelError("Không tìm thấy dòng đổ dầu", 404)
@@ -1381,20 +1519,22 @@ def _vehicle_matcher(conn) -> Any:
     return match
 
 
-def _derived() -> list[dict]:
-    """Every row, dismissed included, with the truck it belongs to, its interval and its warnings."""
+def _derived(product: str = "diesel") -> list[dict]:
+    """Every row of one log, dismissed included, with the truck it belongs to, its interval and its warnings."""
     with _conn() as conn:
         rows = _rows(conn, """
             SELECT e.*, datetime(e.deleted_at, '+30 days') AS expires_at, COALESCE(m.recalled_at, '') AS recalled_at,
                    COALESCE(c.display_name, '') AS thread_name
             FROM fuel_entries e
-            LEFT JOIN zalo_messages m ON m.id = e.message_id
+            LEFT JOIN zalo_messages m ON m.id = COALESCE(e.message_id,
+                CASE WHEN json_valid(e.evidence) THEN json_extract(e.evidence, '$[0]') END)
             LEFT JOIN zalo_conversations c ON c.account_uid = e.account_uid AND c.thread_id = e.thread_id
+            WHERE e.product = ?
             ORDER BY e.fuel_at, e.id;
-        """)
+        """, (product,))
         match = _vehicle_matcher(conn)
         reads = _photo_reads(conn)
-        reports = _reports(conn)
+        reports = _reports(conn, product=product)
         senders = dict(conn.execute(
             "SELECT id, sender_name FROM zalo_messages WHERE id IN "
             "(SELECT CAST(j.value AS INTEGER) FROM fuel_entries e, json_each("
@@ -1414,7 +1554,7 @@ def _derived() -> list[dict]:
             linked = [reads[mid] for mid in r["evidence"] if mid in reads]
             r["has_photos"] = bool(linked)
             rec = reconcile(linked, _plate_key, [reports[m] for m in r["evidence"] if m in reports],
-                            full_tank=bool(r["full_tank"]))
+                            full_tank=bool(r["full_tank"]), ticket=product != "urea")
             r["reconciliation"] = rec
             if r["status"] == "confirmed":
                 r["stage"] = "filled"
@@ -1467,7 +1607,7 @@ def _derived() -> list[dict]:
         w = []
         if r["liters"] is None:
             w.append("missing_liters")
-        if not r["ticket_no"]:
+        if not r["ticket_no"] and product != "urea":
             w.append("missing_ticket")
         if not r["plate"]:
             w.append("missing_plate")
@@ -1565,11 +1705,11 @@ ENTRY_VIEWS = {
 
 def list_entries(date_from: str = "", date_to: str = "", view: str = "all",
                  truck: str = "", sender: str = "", q: str = "", manual: str = "", role: str = "",
-                 include_confirmed: bool = False) -> dict:
+                 include_confirmed: bool = False, product: str = "diesel") -> dict:
     """view: all (not dismissed) / waiting (ticket sent, guard not reported) / review / confirmed / dismissed."""
     if view == "dismissed":
         purge_expired_trash()
-    period = [r for r in _derived() if _in_range(r, date_from, date_to)]
+    period = [r for r in _derived(product) if _in_range(r, date_from, date_to)]
     options = {
         "trucks": sorted({r["truck"] for r in period if r["truck"] and r["status"] != "dismissed"}, key=fold),
         "senders": sorted({name for r in period if r["status"] != "dismissed" for name in r["sender_names"]}, key=fold),
@@ -1600,7 +1740,7 @@ def notify_reviews() -> list[int]:
     with _conn() as conn:
         if not conn.execute("SELECT 1 FROM fuel_entries WHERE status='new' OR review_notified=1 LIMIT 1").fetchone():
             return []
-    changes = [r for r in _derived() if bool(r["review_notified"]) != r["needs_review"]
+    changes = [r for p in PRODUCTS for r in _derived(p) if bool(r["review_notified"]) != r["needs_review"]
                and "reading" not in r.get("reconciliation", {}).get("issues", [])]
     if not changes:
         return []
@@ -1628,8 +1768,8 @@ def notify_reviews() -> list[int]:
             ) if code in r["warnings"]), "Cần đối chiếu chứng từ")
             db._insert_notification(conn, None, {
                 "kind": "fuel_review", "entity_key": str(entry_id),
-                "title": f"Phiếu đổ dầu cần kiểm tra · {subject}", "new": reason,
-                "nav_tab": "fuel", "nav_query": str(entry_id),
+                "title": f"Phiếu {PRODUCT_NAME[r['product']]} cần kiểm tra · {subject}", "new": reason,
+                "nav_tab": NAV_TAB[r["product"]], "nav_query": str(entry_id),
                 "detail": {"subject": subject, "warnings": r["warnings"]},
             }, db.NOTIFY_SOURCE_AUTO, stamp)
             added.append(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
@@ -1638,14 +1778,15 @@ def notify_reviews() -> list[int]:
     return added
 
 
-def review_count() -> int:
-    return sum(1 for r in _derived() if r["needs_review"] or (r["status"] == "new" and r["stage"] == "filled"))
+def review_count(product: str = "diesel") -> int:
+    return sum(1 for r in _derived(product) if r["needs_review"] or (r["status"] == "new" and r["stage"] == "filled"))
 
 
-def stats(date_from: str = "", date_to: str = "", truck: str = "", sender: str = "", q: str = "", manual: str = "", role: str = "") -> dict:
+def stats(date_from: str = "", date_to: str = "", truck: str = "", sender: str = "", q: str = "", manual: str = "", role: str = "",
+          product: str = "diesel") -> dict:
     """Per truck and month: fills, litres, km run and L/100km (litres of the fills that have an interval / their km),
     plus one total line per truck for the whole range."""
-    all_rows = _derived()
+    all_rows = _derived(product)
     rows = _filter_entries([r for r in all_rows if _counts_as_fill(r) and _in_range(r, date_from, date_to)], truck, sender, q, manual, role)
 
     return _summarize_fills(all_rows, rows)

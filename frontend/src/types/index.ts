@@ -531,7 +531,7 @@ export interface ElectronAPI {
   /** Desktop only: fires once per batch of new notifications (plays the "Có thông báo mới" voice). Returns unsubscribe. */
   onNotificationVoice?: (callback: (ids: number[]) => void) => () => void;
   /** Desktop only: a system popup was clicked — open that notification's detail (or the matching tab). Returns unsubscribe. */
-  onNotificationNavigate?: (callback: (target: { tab: 'fuel' | 'vessel' | 'container' | null; query: string | null; notificationId?: number | null }) => void) => () => void;
+  onNotificationNavigate?: (callback: (target: { tab: 'fuel' | 'urea' | 'vessel' | 'container' | null; query: string | null; notificationId?: number | null }) => void) => () => void;
   /** Quit and install a downloaded update; false when nothing is ready. */
   installUpdate?: () => Promise<boolean>;
   /** CPU/RAM of all Electron processes (dashboard resource monitor). */
@@ -577,7 +577,7 @@ export interface ElectronAPI {
   zaloRemoveGroupMembers?: (payload: { groupId: string; memberIds: string[] }) => Promise<{ errorMembers: string[] }>;
   zaloSetGroupDeputy?: (payload: { groupId: string; memberId: string; on: boolean }) => Promise<{ ok: boolean }>;
   zaloLeaveGroup?: (payload: { groupId: string }) => Promise<{ ok: boolean }>;
-  zaloOpenFuelEntry?: (id: number) => Promise<void>;
+  zaloOpenFuelEntry?: (id: number, tab?: 'fuel' | 'urea') => Promise<void>;
   zaloOpenChatWindow?: (payload: { threadId: string; title?: string }) => Promise<void>;
   zaloChatWindows?: () => Promise<string[]>;
   onZaloChatWindows?: (cb: (threadIds: string[]) => void) => () => void;
@@ -679,6 +679,8 @@ export interface ZaloConversation {
   watch_booking?: number;
   /** 1 = fuel reports typed here go to the Đổ dầu tab */
   watch_fuel?: number;
+  /** 1 = the same for the Đổ urê tab */
+  watch_urea?: number;
   /** When we left / were removed from this group ('' = still in it). */
   left_at?: string;
   /** The user's labels on this chat (ids from GET /zalo/labels), in the labels' order. */
@@ -823,6 +825,7 @@ export interface ZaloMessage {
   /** The booking read from this message's file, when it was scanned. */
   booking_scan?: ZaloBookingScan | null;
   fuel_status?: 'reading' | 'added' | null;
+  fuel_product?: FuelProduct | null;
   /** Where this message's photo/file stands in the permanent archive (null: no file) */
   archive_status?: ZaloArchiveStatus | null;
   /** Zalo's client id; without it the message cannot be replied to, reacted on or recalled in Zalo. */
@@ -1138,7 +1141,7 @@ export interface AppNotification {
     // fleet_expiry (count = documents; expired = how many of them already expired)
     expired?: number; documents?: FleetDocument[];
   };
-  nav_tab: 'fuel' | 'vessel' | 'container' | 'booking' | 'fleet' | 'trucks' | 'drivers' | 'trailers' | null;
+  nav_tab: 'fuel' | 'urea' | 'vessel' | 'container' | 'booking' | 'fleet' | 'trucks' | 'drivers' | 'trailers' | null;
   nav_query: string | null;
   source: 'auto_sync' | 'manual';
   created_at: string;
@@ -1198,7 +1201,7 @@ export interface AutoImportRunResult {
 // ---------------------------------------------------------------------------
 /** Whose saved export templates: a tab, or one of the fleet tab's three tables */
 export type ExportTab = 'booking' | 'vessel' | 'container' | 'fleet_vehicle' | 'fleet_truck' | 'fleet_driver' | 'fleet_history' | 'fleet_trailer'
-  | 'fleet_hitch' | 'fuel_log' | 'fuel_stats';
+  | 'fleet_hitch' | 'fuel_log' | 'fuel_stats' | 'urea_log' | 'urea_stats';
 export type ExportFill = 'header' | 'column';
 
 // ---- Excel import (backend/app/services/excel_import.py) ----
@@ -1471,6 +1474,8 @@ export interface HitchResult extends FleetTrailer {
 export type FuelWarning = 'missing_liters' | 'missing_ticket' | 'missing_plate' | 'missing_odo' | 'unknown_plate'
   | 'odo_backwards' | 'duplicate_ticket' | 'recalled' | 'unusual_consumption' | 'liters_mismatch' | 'odo_mismatch'
   | 'guard_late';
+/** which log a row is in: the "Đổ dầu" tab or the "Đổ urê" tab */
+export type FuelProduct = 'diesel' | 'urea';
 export type FuelStatus = 'new' | 'confirmed' | 'dismissed';
 /** waiting = the dispatcher's ticket is in, the guard has not reported the fill yet */
 export type FuelStage = 'waiting' | 'filled';
@@ -1518,6 +1523,7 @@ export interface FuelPhotoLabel {
   fields: Partial<Pick<FuelPhotoRead, 'app_kind' | 'plate' | 'liters' | 'odo' | 'ticket_no' | 'at'>>;
 }
 export interface FuelEntry {
+  product?: FuelProduct;
   manual_created_at?: string;
   id: number;
   message_id: number | null;
@@ -1566,6 +1572,7 @@ export interface FuelEntry {
 }
 export type FuelView = 'all' | 'waiting' | 'pending' | 'review' | 'confirmed' | 'dismissed';
 export interface FuelFilters {
+  product?: FuelProduct;
   manual?: string;
   role?: string;
   date_from?: string;
@@ -1654,6 +1661,8 @@ export interface FuelWatchedThread {
   avatar: string;
 }
 export interface FuelEntryInput {
+  /** changing it moves the row to the other log */
+  product?: FuelProduct;
   fuel_at?: string;
   liters?: number | string | null;
   ticket_no?: string;

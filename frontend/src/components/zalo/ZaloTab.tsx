@@ -27,6 +27,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ClipboardList,
+  Droplets,
   Fuel,
   Smile as SmileIcon,
   ChevronRight,
@@ -66,7 +67,7 @@ import { useToast } from '../../context/ToastContext';
 import { useApp } from '../../context/AppContext';
 import { useImageQueue } from '../../context/ImageQueueContext';
 import { ImageBookingModal } from '../booking/ImageBookingModal';
-import { getBookingTasksApi, getFuelEntryIdForMessage, getZaloArchiveApi, readFuelMessageApi, setFuelWatchApi } from '../../services/api';
+import { getBookingTasksApi, getFuelEntryForMessage, getZaloArchiveApi, readFuelMessageApi, setFuelWatchApi } from '../../services/api';
 import { ZaloTemplateManager, type TemplateSelection } from './ZaloTemplateManager';
 import { QuickBookingList } from './QuickBookingList';
 import { BookingFillSearch } from './BookingFillSearch';
@@ -94,6 +95,7 @@ import {
   type MessageAction,
 } from './ZaloChatParts';
 import { FuelEntryPicker } from '../fleet/FuelAttach';
+import { productText } from '../fleet/fuelProduct';
 import {
   activeMentionQuery,
   insertMention,
@@ -154,6 +156,7 @@ import type {
   ZaloLabel,
   ZaloLabelColor,
   ImageExtractEngine,
+  FuelProduct,
   ZaloBookingScan,
   ZaloBridgeState,
   ZaloConversation,
@@ -1424,6 +1427,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
       await handleScanMessage(m);
     } else if (action === 'fuel') {
       await handleReadFuel(m);
+    } else if (action === 'urea') {
+      await handleReadFuel(m, 'urea');
     } else if (action === 'attachFuel') {
       setAttachFuelFor(m);
     } else if (action === 'pin' || action === 'unpin') {
@@ -1754,20 +1759,21 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
 
   /** Fuel reports (số lít, số phiếu, số xe, ODO) typed in this chat go to the Đổ dầu tab; its older messages are
    *  read at once when it is turned on. */
-  const handleToggleFuelWatch = async (target: ZaloConversation) => {
-    const on = !target.watch_fuel;
+  const handleToggleFuelWatch = async (target: ZaloConversation, product: FuelProduct = 'diesel') => {
+    const on = !(product === 'urea' ? target.watch_urea : target.watch_fuel);
+    const say = (text: string) => productText(text, product);
     try {
-      const res = await setFuelWatchApi(target.thread_id, on);
+      const res = await setFuelWatchApi(target.thread_id, on, product === 'urea' ? { product } : undefined);
       if (res.conversation) afterConvPatch(res.conversation);
       await loadConversations();
       addToast(
         on
-          ? `Đang theo dõi đổ dầu trong "${target.display_name}"${res.added ? `: đã đọc ${res.added} lần đổ dầu từ tin cũ` : ''}`
-          : `Đã tắt theo dõi đổ dầu "${target.display_name}"`,
+          ? `${say('Đang theo dõi đổ dầu')} trong "${target.display_name}"${res.added ? say(`: đã đọc ${res.added} lần đổ dầu từ tin cũ`) : ''}`
+          : `${say('Đã tắt theo dõi đổ dầu')} "${target.display_name}"`,
         on ? 'success' : 'info',
       );
     } catch {
-      addToast('Không cập nhật được theo dõi đổ dầu', 'error');
+      addToast(say('Không cập nhật được theo dõi đổ dầu'), 'error');
     }
   };
 
@@ -1791,9 +1797,12 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     if (!uid) return;
     const rows = await getZaloMessages(message.thread_id, MESSAGE_PAGE, undefined, { id: message.id, accountUid: uid });
     if (selectedThreadIdRef.current !== message.thread_id) return;
-    const statuses = new Map(rows.map((row) => [row.id, row.fuel_status]));
-    setMessages((prev) => prev.map((row) => statuses.has(row.id) && statuses.get(row.id) !== row.fuel_status
-      ? { ...row, fuel_status: statuses.get(row.id) } : row));
+    const fresh = new Map(rows.map((row) => [row.id, row]));
+    setMessages((prev) => prev.map((row) => {
+      const now = fresh.get(row.id);
+      return now && (now.fuel_status !== row.fuel_status || now.fuel_product !== row.fuel_product)
+        ? { ...row, fuel_status: now.fuel_status, fuel_product: now.fuel_product } : row;
+    }));
   }, [bridgeState.uid]);
 
   useEffect(() => {
@@ -1810,9 +1819,10 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
 
   const openFuelEntry = async (messageId: number) => {
     try {
-      const entryId = await getFuelEntryIdForMessage(messageId);
-      if (onNavigateTab) onNavigateTab('fuel', String(entryId));
-      else if (electronAPI?.zaloOpenFuelEntry) await electronAPI.zaloOpenFuelEntry(entryId);
+      const { entry_id: entryId, product } = await getFuelEntryForMessage(messageId);
+      const tab = product === 'urea' ? 'urea' : 'fuel';
+      if (onNavigateTab) onNavigateTab(tab, String(entryId));
+      else if (electronAPI?.zaloOpenFuelEntry) await electronAPI.zaloOpenFuelEntry(entryId, tab);
       else addToast('Không mở được cửa sổ chính', 'error');
     } catch (error: any) {
       addToast(error?.response?.data?.detail || 'Không mở được chi tiết phiếu đổ dầu', 'error');
@@ -1822,22 +1832,23 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     }
   };
 
-  const handleReadFuel = async (m: ZaloMessage) => {
+  const handleReadFuel = async (m: ZaloMessage, product?: FuelProduct) => {
     try {
-      const r = await readFuelMessageApi(m.id);
+      const r = await readFuelMessageApi(m.id, product && { product });
+      const say = (text: string) => productText(text, r.product ?? product ?? 'diesel');
       if (r.status !== 'nothing') void refreshFuelStatus(m).catch(() => {});
-      if (r.status === 'exists') addToast('Tin này đã có trong sổ đổ dầu (tab Đổ dầu)', 'info');
+      if (r.status === 'exists') addToast(say('Tin này đã có trong sổ đổ dầu (tab Đổ dầu)'), 'info');
       else if (r.status === 'nothing') addToast('Không thấy số lít, số phiếu, số xe hay ODO trong tin này', 'info');
       else if (r.status === 'added') {
         const p = r.parsed;
         const bits = [p?.plate, p?.liters != null ? `${p.liters} lít` : '', p?.ticket_no ? `phiếu ${p.ticket_no}` : '',
           p?.odo != null ? `ODO ${p.odo}` : ''].filter(Boolean).join(', ');
-        addToast(`Đã thêm vào sổ đổ dầu${bits ? `: ${bits}` : ''}`, 'success');
+        addToast(`${say('Đã thêm vào sổ đổ dầu')}${bits ? `: ${bits}` : ''}`, 'success');
       } else {
-        addToast(`Đang đọc ${r.photos} ảnh gửi liền nhau, vài phút nữa xem ở tab Đổ dầu`, 'success');
+        addToast(say(`Đang đọc ${r.photos} ảnh gửi liền nhau, vài phút nữa xem ở tab Đổ dầu`), 'success');
       }
     } catch (e: any) {
-      addToast(e?.response?.data?.detail || 'Không đọc được tin này vào sổ đổ dầu', 'error');
+      addToast(e?.response?.data?.detail || productText('Không đọc được tin này vào sổ đổ dầu', product ?? 'diesel'), 'error');
     }
   };
 
@@ -2694,6 +2705,14 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                             <Fuel className="w-3 h-3" />
                           </IconTip>
                         ) : null}
+                        {conv.watch_urea ? (
+                          <IconTip
+                            tip="Đang theo dõi đổ urê: tin báo số lít, số phiếu, số xe, ODO trong hội thoại này tự vào tab Đổ urê"
+                            className="inline-flex items-center justify-center w-5 h-5 rounded bg-cyan-100 text-cyan-700 dark:bg-cyan-950 dark:text-cyan-300"
+                          >
+                            <Droplets className="w-3 h-3" />
+                          </IconTip>
+                        ) : null}
                         {conv.needs_attention ? (
                           <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-600 dark:text-amber-400 font-medium">
                             <Clock className="w-2.5 h-2.5" />
@@ -2844,6 +2863,13 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                     onClick={() => handleToggleFuelWatch(selectedConv)}
                   >
                     <Fuel />
+                  </ChatAction>
+                  <ChatAction
+                    label={selectedConv.watch_urea ? 'Tắt theo dõi đổ urê' : 'Theo dõi đổ urê'}
+                    pressed={!!selectedConv.watch_urea}
+                    onClick={() => handleToggleFuelWatch(selectedConv, 'urea')}
+                  >
+                    <Droplets />
                   </ChatAction>
                   <ChatAction
                     label={selectedConv.hidden ? 'Đưa hội thoại trở lại danh sách' : 'Ẩn hội thoại'}
@@ -3821,6 +3847,9 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
                 </button>
                 <button className={item} onClick={run(() => handleToggleFuelWatch(c))}>
                   <Fuel className="w-3.5 h-3.5" /> {c.watch_fuel ? 'Tắt theo dõi đổ dầu' : 'Theo dõi đổ dầu'}
+                </button>
+                <button className={item} onClick={run(() => handleToggleFuelWatch(c, 'urea'))}>
+                  <Droplets className="w-3.5 h-3.5" /> {c.watch_urea ? 'Tắt theo dõi đổ urê' : 'Theo dõi đổ urê'}
                 </button>
                 <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                 <div

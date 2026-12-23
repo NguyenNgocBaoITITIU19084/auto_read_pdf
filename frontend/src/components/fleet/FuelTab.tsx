@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Camera, Check, Clock, FileCheck, FileSearch, RotateCcw, Trash2, FileSpreadsheet, Fuel, Loader2, MessageCircle, Plus, RefreshCw, Search, SlidersHorizontal, X,
+  AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Camera, Check, Clock, FileCheck, FileSearch, RotateCcw, Trash2, FileSpreadsheet, Loader2, MessageCircle, Plus, RefreshCw, Search, SlidersHorizontal, X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useToastActions } from '../../context/ToastContext';
 import { tf } from '../../services/i18nFormat';
 import * as api from '../../services/api';
 import { FuelUnread } from './FuelUnread';
+import { useFuelProduct } from './fuelProduct';
 import { getZaloConversations } from '../../services/zaloApi';
 import { useRowSelection } from '../../hooks/useRowSelection';
 import { SelectCell, SelectHeader, runEach } from './FleetBulk';
@@ -20,11 +21,11 @@ import { FuelGroupRoles, roleLabels } from './FuelGroupRoles';
 import { FuelStatistics } from './FuelStatistics';
 import { FuelReviewPanel } from './FuelReviewPanel';
 import {
-  ProofStrip, StatePill, byImportance, canConfirmFuel, clock, isChecked, litersDiffText, litersGap, nf, num, rowState, sortFuelRows, stamp,
+  ProofStrip, StatePill, byImportance, canConfirmFuel, clock, isChecked, litersDiffText, litersGap, nf, num, proofSlots, rowState, sortFuelRows, stamp,
 } from './FuelParts';
 import type { FuelSort, FuelSortKey } from './FuelParts';
 import type {
-  ExportTab, FuelFocus, FuelRole, FuelEntriesResponse, FuelEntry, FuelEntryInput, FuelStatRow, FuelStats, FuelView, FuelWatchedThread,
+  ExportTab, FuelFocus, FuelProduct, FuelRole, FuelEntriesResponse, FuelEntry, FuelEntryInput, FuelStatRow, FuelStats, FuelView, FuelWatchedThread,
   ZaloConversation,
 } from '../../types';
 import { apiError, daysBefore, todayVnIso } from './fleetUtils';
@@ -33,10 +34,10 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 
 type View = 'log' | 'stats';
 
-const VIEW_KEY = 'fuel.view';
-const readView = (): View => {
+const VIEW_KEY = { diesel: 'fuel.view', urea: 'urea.view' };
+const readView = (product: FuelProduct): View => {
   try {
-    return localStorage.getItem(VIEW_KEY) === 'stats' ? 'stats' : 'log';
+    return localStorage.getItem(VIEW_KEY[product]) === 'stats' ? 'stats' : 'log';
   } catch {
     return 'log';
   }
@@ -73,9 +74,9 @@ interface FuelTabProps {
 export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused }) => {
   const [unreadOpen, setUnreadOpen] = useState(false);
   const { t } = useApp();
-  const F = t.fuel;
+  const { F, say, product, scope, Icon: ProductIcon } = useFuelProduct();
   const { addToast } = useToastActions();
-  const [view, setView] = useState<View>(readView);
+  const [view, setView] = useState<View>(() => readView(product));
   const [moreFilters, setMoreFilters] = useState(false);
   const [filter, setFilter] = useState<FuelView>('all');
   const today = todayVnIso();
@@ -111,7 +112,8 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
   const [changing, setChanging] = useState(false);
   const [sort, setSort] = useState<FuelSort>(null);
   // Narrow windows fold the ticket and reporter columns under the plate instead of scrolling sideways.
-  const ticketCol = useMediaQuery('(min-width: 1024px)');
+  const wide = useMediaQuery('(min-width: 1024px)');
+  const ticketCol = wide && product !== 'urea';      // urea is filled without a ticket
   const senderCol = useMediaQuery('(min-width: 1280px)');
   /** a header click: ascending, then descending, then back to the default order */
   const toggleSort = (key: FuelSortKey) =>
@@ -121,6 +123,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
   const validTo = /^\d{4}-\d{2}-\d{2}$/.test(dateTo) && dateTo >= '1000-01-01' ? dateTo : '';
   const invalidRange = !!(validFrom && validTo && validFrom > validTo);
   const params = useMemo(() => ({
+    ...scope,
     ...(month ? { date_from: `${month}-01`, date_to: lastDay(month) } : {
       ...(validFrom && { date_from: validFrom }),
       ...(!invalidRange && validTo && { date_to: validTo }),
@@ -130,7 +133,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
     ...(truck && { truck }),
     ...(sender && { sender }),
     ...(search && { q: search }),
-  }), [month, validFrom, validTo, invalidRange, truck, sender, search, manual, role]);
+  }), [month, validFrom, validTo, invalidRange, truck, sender, search, manual, role, scope]);
 
   const extraFilters = [sender, role, manual].filter(Boolean).length;
   const loadVersion = useRef(0);
@@ -145,7 +148,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
       const [entries, st, w] = await Promise.all([
         api.getFuelEntriesApi({ ...params, view: filter, ...(needConfirmed && { include_confirmed: true }) }),
         api.getFuelStatsApi(params),
-        api.getFuelWatchedApi(),
+        api.getFuelWatchedApi(scope),
       ]);
       if (version !== loadVersion.current) return null;
       setFailed(false);
@@ -159,7 +162,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
     } finally {
       if (version === loadVersion.current) setLoading(false);
     }
-  }, [params, filter]);
+  }, [params, filter, scope]);
 
   useEffect(() => {
     void load();
@@ -177,7 +180,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
     setView(v);
     setSelectedId(null);
     try {
-      localStorage.setItem(VIEW_KEY, v);
+      localStorage.setItem(VIEW_KEY[product], v);
     } catch { /* private mode */ }
   };
 
@@ -334,7 +337,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
   };
 
   // Exports contain only approved fills.
-  const exportTab: ExportTab = view === 'log' ? 'fuel_log' : 'fuel_stats';
+  const exportTab: ExportTab = product === 'urea' ? (view === 'log' ? 'urea_log' : 'urea_stats') : view === 'log' ? 'fuel_log' : 'fuel_stats';
   const exportColumns = useMemo(() => (view === 'log'
     ? [
       { key: 'STT', label: t.common.stt }, { key: 'issued', label: 'Giờ tạo phiếu' }, { key: 'at', label: 'Giờ đổ thực tế' }, { key: 'truck', label: F.cols.truck },
@@ -367,6 +370,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
     return fillBlanks(out, t.fleet.none);
   }, [exportOpen, view, rows, stats, F, month, t.fleet.none]);
 
+  const fileWord = product === 'urea' ? 'ure' : 'dau';
   const canExport = view === 'log'
     ? rows.some(r => r.status === 'confirmed' && r.stage === 'filled')
     : !!stats?.by_truck.length;
@@ -526,7 +530,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
             className={`col-span-2 sm:col-span-1 flex items-center gap-2 text-left rounded-xl px-3 py-1.5 bg-white dark:bg-slate-900 ring-1 transition ${filter === 'all'
               ? 'ring-primary-400' : 'ring-slate-200 dark:ring-slate-800 hover:ring-slate-300'}`}>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500"><Fuel className="w-3.5 h-3.5 shrink-0 text-primary-600" />{F.summary.fills}</div>
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500"><ProductIcon className="w-3.5 h-3.5 shrink-0 text-primary-600" />{F.summary.fills}</div>
               <div className="truncate text-[11px] text-slate-500">{totals?.fills ?? 0} {F.summary.fillsUnit} · {totals?.trucks ?? 0} {F.summary.trucks}</div>
             </div>
             <div className="flex shrink-0 items-baseline gap-1 text-slate-900 dark:text-slate-50">
@@ -554,7 +558,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
       {view === 'log' && data?.photos && (data.photos.reading + data.photos.waiting + data.photos.unread > 0) && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-sky-800 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-900 rounded-lg shrink-0">
           {!data.photos.unread && <Camera className="my-2 ml-3 h-4 w-4 shrink-0" />}
-          {data.photos.reading > 0 && <span>Đang đọc {data.photos.reading} ảnh báo dầu…</span>}
+          {data.photos.reading > 0 && <span>{say(`Đang đọc ${data.photos.reading} ảnh báo dầu…`)}</span>}
           {data.photos.waiting > 0 && <span>{data.photos.waiting} ảnh đã đọc, chờ người gửi gửi xong (2 phút) để ghép thành lần đổ.</span>}
           {data.photos.unread > 0 && <button type="button" onClick={() => setUnreadOpen(true)}
             className="flex min-w-fit flex-1 items-center gap-3 rounded-lg px-3 py-2.5 text-left font-semibold text-amber-800 hover:bg-sky-100 dark:text-amber-300 dark:hover:bg-sky-900">
@@ -654,7 +658,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
         <FuelWatchModal watched={watched} onClose={() => setWatchOpen(false)} onChanged={() => void load()} />
       )}
       {exportOpen && <ExportModal isOpen onClose={() => setExportOpen(false)} data={exportRows} allColumns={exportColumns}
-        tab={exportTab} filenamePrefix={view === 'log' ? `so_do_dau_${exportPeriod}` : `thong_ke_dau_${exportPeriod}`} />}
+        tab={exportTab} filenamePrefix={view === 'log' ? `so_do_${fileWord}_${exportPeriod}` : `thong_ke_${fileWord}_${exportPeriod}`} />}
     </div>
   );
 };
@@ -685,7 +689,7 @@ const FuelRow: React.FC<{
   r, selected, checked, disabled, ticketCol, senderCol, onOpen, onMenu, onToggle,
 }) => {
   const { t } = useApp();
-  const F = t.fuel;
+  const { F } = useFuelProduct();
   const state = rowState(r);
   const plateTitle = r.vehicle_plate && r.vehicle_plate !== r.plate ? `${F.form.raw}: ${r.plate}` : undefined;
   const gap = litersGap(r);
@@ -749,7 +753,7 @@ const FuelRow: React.FC<{
         {r.reconciliation && <div className="mt-1.5 flex gap-2 whitespace-nowrap text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
           {!!r.reconciliation.counts.manager && <span title={r.reconciliation.issuer}>QL 1/1</span>}
           {!!r.reconciliation.counts.dispatcher && <span title={r.reconciliation.issuer}>ĐĐ 1/1</span>}
-          <span title="Bảo vệ">BV {r.reconciliation.counts.guard}/4</span>
+          <span title="Bảo vệ">BV {r.reconciliation.counts.guard}/{proofSlots(r).length}</span>
         </div>}
       </td>
       <td className="px-2 py-2 lg:px-3">
@@ -780,8 +784,7 @@ const actualTime = (row: FuelEntry) => row.reconciliation?.guard_sent_at ?? row.
 const INPUT = 'w-full h-9 px-3 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500/40';
 
 const FuelFormModal: React.FC<{ entry: FuelEntry | null; onClose: () => void; onSaved: () => void }> = ({ entry, onClose, onSaved }) => {
-  const { t } = useApp();
-  const F = t.fuel;
+  const { F, scope, product } = useFuelProduct();
   const { addToast } = useToastActions();
   const nowLocal = () => {
     const d = new Date();
@@ -807,7 +810,7 @@ const FuelFormModal: React.FC<{ entry: FuelEntry | null; onClose: () => void; on
     };
     try {
       if (entry) await api.updateFuelEntryApi(entry.id, body);
-      else await api.createFuelEntryApi(body);
+      else await api.createFuelEntryApi({ ...body, ...scope });
       addToast(F.toast.saved, 'success');
       onSaved();
     } catch (err) {
@@ -835,7 +838,7 @@ const FuelFormModal: React.FC<{ entry: FuelEntry | null; onClose: () => void; on
           {field(F.form.at, <input type="datetime-local" required value={v.fuel_at} onChange={set('fuel_at')} className={INPUT} />)}
           {field(F.cols.truck, <input value={v.plate} onChange={set('plate')} placeholder={F.form.plateHint} className={INPUT} />)}
           {field(F.cols.liters, <input value={v.liters} onChange={set('liters')} placeholder={F.form.litersHint} inputMode="decimal" className={INPUT} />)}
-          {field(F.cols.ticket, <input value={v.ticket_no} onChange={set('ticket_no')} className={INPUT} />)}
+          {(product !== 'urea' || !!entry?.ticket_no) && field(F.cols.ticket, <input value={v.ticket_no} onChange={set('ticket_no')} className={INPUT} />)}
           {field(F.cols.odo, <input value={v.odo} onChange={set('odo')} inputMode="numeric" className={INPUT} />)}
           {field(F.panel.ticketLiters, <input value={v.ticket_liters} onChange={set('ticket_liters')} inputMode="decimal" className={INPUT} />)}
           <label className="flex items-end gap-2 pb-2 text-sm" title={F.panel.fullTankHint}>
@@ -859,7 +862,7 @@ const FuelFormModal: React.FC<{ entry: FuelEntry | null; onClose: () => void; on
 
 const FuelWatchModal: React.FC<{ watched: FuelWatchedThread[]; onClose: () => void; onChanged: () => void }> = ({ watched, onClose, onChanged }) => {
   const { t } = useApp();
-  const F = t.fuel;
+  const { F, scope, product } = useFuelProduct();
   const { addToast } = useToastActions();
   const [q, setQ] = useState('');
   const [group, setGroup] = useState<ZaloConversation | null>(null);
@@ -892,7 +895,7 @@ const FuelWatchModal: React.FC<{ watched: FuelWatchedThread[]; onClose: () => vo
     const next = !on.has(c.thread_id);
     setBusy(c.thread_id);
     try {
-      const r = await api.setFuelWatchApi(c.thread_id, next);
+      const r = await api.setFuelWatchApi(c.thread_id, next, scope);
       const s = new Set(on);
       if (next) s.add(c.thread_id); else s.delete(c.thread_id);
       setOn(s);
@@ -920,7 +923,7 @@ const FuelWatchModal: React.FC<{ watched: FuelWatchedThread[]; onClose: () => vo
 
   return (
     <Modal isOpen onClose={onClose} title={F.watch.title} maxWidth="max-w-5xl">
-      <p className="mb-4 text-xs text-slate-600 dark:text-slate-400">{F.watch.hint}</p>
+      <p className="mb-4 text-xs text-slate-600 dark:text-slate-400">{product === 'urea' && `${t.fuel.watch.ureaHint} `}{F.watch.hint}</p>
       <div className="grid gap-5 md:h-[min(62vh,620px)] md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
       <section aria-label="Hội thoại Zalo" className="flex min-h-0 min-w-0 flex-col gap-3">
         <h4 className="text-sm font-semibold">Hội thoại Zalo</h4>
@@ -999,14 +1002,15 @@ function FuelTrash({ close, changed }: { close: () => void; changed: () => void 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const { addToast } = useToastActions();
+  const { say, scope } = useFuelProduct();
 
   useEffect(() => {
     let active = true;
-    api.getFuelEntriesApi({ view: 'dismissed' }).then(result => {
+    api.getFuelEntriesApi({ ...scope, view: 'dismissed' }).then(result => {
       if (active) setItems([...result.items].sort((a, b) => (b.deleted_at || '').localeCompare(a.deleted_at || '')));
     }).catch(e => { if (active) setError(apiError(e, 'Không tải được thùng rác')); });
     return () => { active = false; };
-  }, []);
+  }, [scope]);
 
   const restore = async (row: FuelEntry, reread = false) => {
     setBusy(true);
@@ -1025,9 +1029,9 @@ function FuelTrash({ close, changed }: { close: () => void; changed: () => void 
   };
 
   return (
-    <Modal isOpen title="Thùng rác đổ dầu" onClose={close} maxWidth="max-w-4xl">
+    <Modal isOpen title={say('Thùng rác đổ dầu')} onClose={close} maxWidth="max-w-4xl">
       <p className="mb-4 text-sm text-slate-600 dark:text-slate-300">
-        Phiếu và ảnh lưu trong module đổ dầu sẽ tự động bị xóa vĩnh viễn sau 30 ngày. Tin nhắn và ảnh gốc trên Zalo vẫn được giữ.
+        {say('Phiếu và ảnh lưu trong module đổ dầu sẽ tự động bị xóa vĩnh viễn sau 30 ngày. Tin nhắn và ảnh gốc trên Zalo vẫn được giữ.')}
       </p>
       {error && <p role="alert" className="text-sm text-rose-600">{error}</p>}
       {!items && !error && <p>Đang tải…</p>}

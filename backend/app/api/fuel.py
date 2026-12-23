@@ -13,6 +13,7 @@ from backend.app.services import fuel_photos
 
 router = APIRouter(prefix="/fuel", tags=["Fuel"])
 
+Product = Literal["diesel", "urea"]
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -26,6 +27,8 @@ class EntryIn(BaseModel):
     # litres the ticket allowed; `liters` is what was pumped
     ticket_liters: Optional[float | str] = None
     full_tank: Optional[bool] = None
+    # the log the row is in; changing it moves the row to the other log
+    product: Optional[Product] = None
 
 
 class StatusIn(BaseModel):
@@ -85,11 +88,12 @@ def _run(fn, *args):
 def list_entries(date_from: str = Query(""), date_to: str = Query(""), view: str = Query("all"),
                  truck: str = Query("", max_length=64), sender: str = Query("", max_length=160),
                  q: str = Query("", max_length=250), manual: str = Query("", pattern="^(pending|done)?$"),
-                 role: str = Query("", pattern="^(guard|dispatcher|manager)?$"), include_confirmed: bool = False):
+                 role: str = Query("", pattern="^(guard|dispatcher|manager)?$"), include_confirmed: bool = False,
+                 product: Product = "diesel"):
     if view not in ("all", "waiting", "pending", "review", "confirmed", "dismissed"):
         raise HTTPException(status_code=400, detail="view không hợp lệ")
-    res = fuel.list_entries(*_range(date_from, date_to), view, truck, sender, q, manual, role, include_confirmed)
-    res["photos"] = fuel_photos.summary()
+    res = fuel.list_entries(*_range(date_from, date_to), view, truck, sender, q, manual, role, include_confirmed, product)
+    res["photos"] = fuel_photos.summary(product)
     return res
 
 
@@ -127,13 +131,13 @@ def get_message_entry(message_id: int):
             "SELECT 1 FROM fuel_entries WHERE id=? AND status!='dismissed'", (entry_id,)
         ).fetchone():
             raise HTTPException(status_code=404, detail="Phiếu không còn trong sổ đổ dầu")
-        return {"entry_id": entry_id}
+        return {"entry_id": entry_id, "product": fuel._product_of(conn, entry_id)}
 
 
 @router.post("/messages/{message_id}/read")
-def read_message(message_id: int):
-    """Right-click "read into the fuel log" on a Zalo message."""
-    return _run(fuel.read_message, message_id)
+def read_message(message_id: int, product: Literal["", "diesel", "urea"] = ""):
+    """Right-click "read into the fuel log" / "read into the urea log" on a Zalo message."""
+    return _run(fuel.read_message, message_id, product)
 
 
 @router.get("/entries/{entry_id}/evidence")
@@ -173,8 +177,8 @@ def evidence_image(message_id: int):
 
 
 @router.get("/unread")
-def list_unread():
-    return fuel_photos.unread_photos()
+def list_unread(product: Product = "diesel"):
+    return fuel_photos.unread_photos(product)
 
 
 @router.post("/unread/{message_id}/{action}")
@@ -188,25 +192,26 @@ def resolve_unread(message_id: int, action: Literal["retry", "skip"]):
 def get_stats(date_from: str = Query(""), date_to: str = Query(""),
               truck: str = Query("", max_length=64), sender: str = Query("", max_length=160),
               q: str = Query("", max_length=250), manual: str = Query("", pattern="^(pending|done)?$"),
-              role: str = Query("", pattern="^(guard|dispatcher|manager)?$")):
-    return fuel.stats(*_range(date_from, date_to), truck, sender, q, manual, role)
+              role: str = Query("", pattern="^(guard|dispatcher|manager)?$"), product: Product = "diesel"):
+    return fuel.stats(*_range(date_from, date_to), truck, sender, q, manual, role, product)
 
 
 @router.get("/summary")
-def summary():
-    return {"review": fuel.review_count(), "watched": len(fuel.watched_threads()), "photos": fuel_photos.summary()}
+def summary(product: Product = "diesel"):
+    return {"review": fuel.review_count(product), "watched": len(fuel.watched_threads(product)),
+            "photos": fuel_photos.summary(product)}
 
 
 @router.get("/watch")
-def list_watched():
-    return fuel.watched_threads()
+def list_watched(product: Product = "diesel"):
+    return fuel.watched_threads(product)
 
 
 @router.post("/watch/{thread_id}")
-def watch_thread(thread_id: str, body: WatchIn):
+def watch_thread(thread_id: str, body: WatchIn, product: Product = "diesel"):
     if body.watch and not zalo_core.get_conversation(thread_id):
         raise HTTPException(status_code=404, detail="Không tìm thấy hội thoại")
-    res = fuel.set_watch(thread_id, body.watch)
+    res = fuel.set_watch(thread_id, body.watch, product)
     # the Zalo tab redraws the chat (its header button, list badge) from this
     res["conversation"] = zalo_core.get_conversation(thread_id)
     return res

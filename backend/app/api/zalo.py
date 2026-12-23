@@ -241,11 +241,12 @@ def get_messages(
         rows = zalo_core.list_messages(thread_id, limit=limit, before_id=before_id)
     ids = [r["id"] for r in rows]
     scans = zalo_booking.scans_for_messages(ids)
-    fuel_statuses = fuel.message_statuses(ids)
+    fuel_statuses, fuel_products = fuel.message_statuses(ids), fuel.message_products(ids)
     archived = zalo_archive.statuses_for(ids)
     for r in rows:
         r["booking_scan"] = scans.get(r["id"])
         r["fuel_status"] = fuel_statuses.get(r["id"])
+        r["fuel_product"] = fuel_products.get(r["id"])
         r["archive_status"] = archived.get(r["id"])
     return rows
 

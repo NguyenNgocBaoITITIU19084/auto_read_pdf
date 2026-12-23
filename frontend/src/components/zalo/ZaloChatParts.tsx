@@ -1,7 +1,7 @@
 // Pieces of the Zalo chat: call bubble, quote, mentions, recalled tag, read receipt, the message menu,
 // the reply bar, the forward dialog and the @mention picker.
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Copy, CornerUpLeft, Forward, Fuel, Image as ImageIcon, Paperclip, Phone, PhoneMissed, Pin, PinOff, RotateCcw, ScanLine, Search, Users, Video, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Copy, CornerUpLeft, Forward, Droplets, Fuel, Image as ImageIcon, Paperclip, Phone, PhoneMissed, Pin, PinOff, RotateCcw, ScanLine, Search, Users, Video, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { ZaloConversation, ZaloGroupMember, ZaloMessage, ZaloPinnedMessage, ZaloReceiptSummary } from '../../types';
 import { zaloMessageMediaUrl } from '../../services/zaloApi';
@@ -232,7 +232,7 @@ export const ReceiptLine: React.FC<{
 
 const SEEN_FACES = 5;
 
-export type MessageAction = 'reply' | 'copy' | 'copyImage' | 'forward' | 'recall' | 'scan' | 'fuel' | 'attachFuel' | 'pin' | 'unpin' | { react: string };
+export type MessageAction = 'reply' | 'copy' | 'copyImage' | 'forward' | 'recall' | 'scan' | 'fuel' | 'urea' | 'attachFuel' | 'pin' | 'unpin' | { react: string };
 
 /** Right-click menu of one message. */
 export const MessageMenu: React.FC<{
@@ -366,6 +366,21 @@ export const MessageMenu: React.FC<{
         >
           <Fuel className="w-3.5 h-3.5 text-amber-500" />
           {t.zaloChat.menu.fuel}
+        </button>
+      )}
+      {canFuel && (
+        <button
+          type="button"
+          role="menuitem"
+          title={t.zaloChat.menu.ureaHint}
+          onClick={() => {
+            onAction('urea');
+            onClose();
+          }}
+          className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          <Droplets className="w-3.5 h-3.5 text-cyan-500" />
+          {t.zaloChat.menu.urea}
         </button>
       )}
       {canAttachFuel && (

@@ -23,6 +23,9 @@ const WARN_ORDER: FuelWarning[] = [
 export const byImportance = (ws: FuelWarning[]) => [...ws].sort((a, b) => WARN_ORDER.indexOf(a) - WARN_ORDER.indexOf(b));
 
 export const SLOTS: FuelProofSlot[] = ['ticket', 'plate', 'pump', 'odo'];
+/** The photos a row is asked for. Urea is filled without a ticket: that slot shows only when someone sent one. */
+export const proofSlots = (r: Pick<FuelEntry, 'product' | 'proof'>): FuelProofSlot[] =>
+  r.product === 'urea' && !r.proof.ticket ? SLOTS.filter((s) => s !== 'ticket') : SLOTS;
 export const SLOT_ICON: Record<FuelProofSlot, React.ComponentType<{ className?: string }>> = {
   ticket: ReceiptText, plate: Truck, pump: Camera, odo: Gauge,
 };
@@ -134,7 +137,7 @@ export const ProofStrip: React.FC<{ r: FuelEntry }> = ({ r }) => {
   }
   return (
     <div className="flex items-center gap-1" aria-label={F.panel.messages}>
-      {SLOTS.map((slot) => {
+      {proofSlots(r).map((slot) => {
         const p = r.proof[slot];
         const Icon = SLOT_ICON[slot];
         const label = p ? `${F.slots[slot]}${proofValue(slot, p) ? `: ${proofValue(slot, p)}` : ''}` : F.slotMissing[slot];

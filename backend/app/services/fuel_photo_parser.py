@@ -17,7 +17,7 @@ with the same litres (pump display), else to the fill of the photo next to it (d
 import re
 from typing import Any, Optional
 
-from backend.app.services.fuel_parser import _PLATE_RE, clean_plate, fold, parse_liters, parse_odo
+from backend.app.services.fuel_parser import _PLATE_RE, clean_plate, fold, mentions_urea, parse_liters, parse_odo
 
 KINDS = ("ticket", "form", "odometer", "pump", "plate", "other")
 KIND_LABELS = {
@@ -75,7 +75,10 @@ def read_photo_text(text: str) -> dict:
         # the ticket code's digits are no litres, km or ODO
         bare = bare.replace(code.group(0), " ")
     is_form = "km hien tai" in f or "so km" in f or ("nhap so" in f and "km" in f)
-    new_app = ("do dau" in f or "dau diesel" in f) and (
+    urea = "diesel" not in f and mentions_urea(f)
+    if urea:
+        out["product"] = "urea"
+    new_app = ("do dau" in f or "dau diesel" in f or urea) and (
         "driver app" in f or ("tieu thu" in f and "chuan" in f and "100km" in f.replace(" ", "")))
     if new_app:
         # On the Driver App card OCR can read the numeric province as SO (50).

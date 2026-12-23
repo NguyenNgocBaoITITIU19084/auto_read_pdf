@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, ChevronRight, Fuel, Gauge, Route, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, ChevronRight, Gauge, Route, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { FuelEntry, FuelStatRow, FuelStats } from '../../types';
 import { num, stamp } from './FuelParts';
+import { useFuelProduct } from './fuelProduct';
 import { getFuelEntriesApi, getFuelStatsApi } from '../../services/api';
 import { daysBefore, formatIsoDate, todayVnIso } from './fleetUtils';
 import { FuelReviewPanel } from './FuelReviewPanel';
@@ -30,7 +31,7 @@ const odoRange = (row: FuelStatRow) => {
 export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range }: Props) {
   const [selection, select] = useState<Pick<FuelStatRow, 'truck' | 'month'> | null>(null);
   const { t } = useApp();
-  const F = t.fuel;
+  const { F, scope, Icon: ProductIcon } = useFuelProduct();
   const labels = F.stats;
   const [monthly, setMonthly] = useState(false);
   const [sort, setSort] = useState<{ key: Column; desc: boolean }>({ key: 'liters', desc: true });
@@ -38,7 +39,7 @@ export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range 
 
   const { total, by_truck, by_month } = stats;
   const metrics = [
-    { label: labels.volume, value: total.liters, unit: F.summary.liters, icon: Fuel, color: 'text-sky-600 dark:text-sky-400' },
+    { label: labels.volume, value: total.liters, unit: F.summary.liters, icon: ProductIcon, color: 'text-sky-600 dark:text-sky-400' },
     { label: labels.approved, value: total.fills, unit: '', icon: CheckCircle2, color: 'text-emerald-600 dark:text-emerald-400' },
     { label: labels.distance, value: total.km, unit: 'km', icon: Route, color: 'text-indigo-600 dark:text-indigo-400' },
     { label: labels.average, value: total.l_per_100km, unit: 'L/100 km', icon: Gauge, color: 'text-amber-600 dark:text-amber-400' },
@@ -155,7 +156,7 @@ function TruckHistory({ row: selected, entries, range, onRefresh, onOpenInZalo, 
   onClose: () => void;
 }) {
   const { t } = useApp();
-  const F = t.fuel;
+  const { F, scope } = useFuelProduct();
   const labels = F.stats;
   const [rate, setRate] = useState(false);
   const [ticket, setTicket] = useState<number | null>(null);
@@ -175,7 +176,7 @@ function TruckHistory({ row: selected, entries, range, onRefresh, onOpenInZalo, 
   useEffect(() => {
     if (!days) return;
     let active = true;
-    const params = { date_from: from, date_to: to, truck: truck === '(không rõ xe)' ? '' : truck };
+    const params = { ...scope, date_from: from, date_to: to, truck: truck === '(không rõ xe)' ? '' : truck };
     Promise.all([getFuelEntriesApi({ ...params, view: 'confirmed' }), getFuelStatsApi(params)])
       .then(([result, stats]) => {
         if (active) setSnapshot({ key, row: stats.by_truck.find(r => r.truck === truck), items: result.items });
@@ -273,7 +274,7 @@ function HistoryList({ history, rate, open }: {
   open: (id: number) => void;
 }) {
   const { t } = useApp();
-  const F = t.fuel;
+  const { F, scope } = useFuelProduct();
   const labels = F.stats;
   const [limit, setLimit] = useState(HISTORY_PAGE_SIZE);
   const value = (e: FuelEntry) => rate ? e.l_per_100km : e.liters;
@@ -325,7 +326,7 @@ const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 /** Approved litres per day of the period (per month when it spans more than two months). */
 export function LitresChart({ entries, range, expand }: { expand?: boolean; entries: FuelEntry[]; range?: { from: string; to: string } }) {
   const { t } = useApp();
-  const F = t.fuel;
+  const { F, scope } = useFuelProduct();
   const fills = entries.filter(e => e.status === 'confirmed' && e.stage === 'filled' && e.fuel_at);
   if (!fills.length) return null;
   const days = fills.map(e => e.fuel_at.slice(0, 10)).sort();

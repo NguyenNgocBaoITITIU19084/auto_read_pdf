@@ -1,6 +1,7 @@
 import type { AppNotification, VesselTimeChange } from '../types';
 import type { AppContextType } from '../context/AppContext';
 import { tf } from '../services/i18nFormat';
+import { productText } from '../components/fleet/fuelProduct';
 import { liveDaysLeft } from '../components/fleet/fleetUtils';
 
 type Translations = AppContextType['t'];
@@ -16,7 +17,7 @@ export function notificationSubject(n: AppNotification): string {
 export function notificationTitle(n: AppNotification, t: Translations): string {
   if (n.kind === 'test') return t.notifications.testTitle;
   const d = n.detail || {};
-  if (n.kind === 'fuel_review' && d.subject) return tf(t.notifications.fuelReview, { name: d.subject });
+  if (n.kind === 'fuel_review' && d.subject) return tf(productText(t.notifications.fuelReview, n.nav_tab === 'urea' ? 'urea' : 'diesel'), { name: d.subject });
   if (n.kind === 'booking_cutoff' && d.hours) {
     const name = (d.count || 0) > 1 ? tf(t.notifications.reminder.bookingCount, { count: d.count || 0 }) : d.booking_no || '';
     return tf(t.notifications.titles.booking_cutoff, { hours: d.hours, name });

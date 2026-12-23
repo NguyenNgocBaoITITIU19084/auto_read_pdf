@@ -5,6 +5,7 @@ import { zaloMessageMediaUrl } from '../../services/zaloApi';
 import { Modal } from '../common/Modal';
 import { useToastActions } from '../../context/ToastContext';
 import { stamp } from './FuelParts';
+import { useFuelProduct } from './fuelProduct';
 import { apiError } from './fleetUtils';
 
 export function FuelUnread({ close, changed, openSource }: {
@@ -13,6 +14,7 @@ export function FuelUnread({ close, changed, openSource }: {
   openSource?: (thread: string, id: number, at: string, uid?: string) => void;
 }) {
   const { addToast } = useToastActions();
+  const { say, scope } = useFuelProduct();
   const [items, setItems] = useState<api.UnreadFuelPhoto[]>([]);
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(true);
@@ -23,12 +25,12 @@ export function FuelUnread({ close, changed, openSource }: {
     let active = true;
     setBusy(true);
     setError('');
-    api.getUnreadFuelPhotos().then(rows => {
+    api.getUnreadFuelPhotos(scope).then(rows => {
       if (active) { setItems(rows); setIndex(0); setBroken(false); }
     }).catch(e => { if (active) setError(apiError(e, 'Không tải được danh sách ảnh')); })
       .finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
-  }, [reload]);
+  }, [reload, scope]);
   const current = items[index];
   const src = !current ? '' : current.saved ? api.fuelEvidenceImageUrl(current.id)
     : zaloMessageMediaUrl({ ...current, media_url: current.media_url ?? '', archive_status: current.archive_status || null });
@@ -74,7 +76,7 @@ export function FuelUnread({ close, changed, openSource }: {
           <div className="break-words"><p className="font-semibold">{current.sender_name || 'Chưa rõ người gửi'}</p>
             <p>{current.thread_name}</p><p className="text-xs text-slate-500">{stamp(current.created_at)}</p></div>
           <p className="max-h-36 overflow-auto break-words rounded-lg bg-amber-50 p-3 text-amber-900 dark:bg-amber-950 dark:text-amber-200">
-            {current.error || 'Không nhận diện được thông tin đổ dầu.'}</p>
+            {current.error || say('Không nhận diện được thông tin đổ dầu.')}</p>
           {openSource && current.source_available && <button type="button" className="text-left text-sky-700 dark:text-sky-300"
             onClick={() => { close(); openSource(current.thread_id, current.id, current.created_at, current.account_uid); }}>Mở tin Zalo</button>}
           <div className="mt-auto flex gap-2">

@@ -1,4 +1,4 @@
-"""Four guard photos prove a fill. The issuer's screenshot is optional."""
+"""Four guard photos prove a fill (three for urea: it has no ticket). The issuer's screenshot is optional."""
 from backend.app.services.fuel_photo_parser import ticket_key
 
 ISSUERS = ("manager", "dispatcher")
@@ -7,9 +7,10 @@ SLOTS = {"manager": ("ticket",), "dispatcher": ("ticket",), "guard": ("ticket", 
 SLOT_OF = {"ticket": "ticket", "form": "ticket", "plate": "plate", "pump": "pump", "odometer": "odo"}
 
 
-def reconcile(photos, plate_key, reports=(), full_tank=False):
+def reconcile(photos, plate_key, reports=(), full_tank=False, ticket=True):
     """`full_tank`: the guard (or the reviewer) said the tank was full before the ticket's litres ran out, so the pump
-    may read less than the ticket; it still may not read more."""
+    may read less than the ticket; it still may not read more.
+    `ticket`: a ticket photo and its code are required (False: compared when sent, never asked for)."""
     photos = list(photos)
     reports = list(reports)
     full_tank = bool(full_tank or any(r.get("full_tank") for r in reports))
@@ -35,7 +36,8 @@ def reconcile(photos, plate_key, reports=(), full_tank=False):
             issued.append(photo)
 
     guard = parties["guard"]
-    missing = [f"guard.{slot}" for slot in SLOTS["guard"] if slot not in guard]
+    missing = [f"guard.{slot}" for slot in SLOTS["guard"]
+               if slot not in guard and (ticket or slot != "ticket")]
     if len({p["sender"] for p in guards}) > 1:
         issues.add("senders")
     values = {"ticket_no": [], "plate": [], "liters": [], "odo": []}
@@ -64,7 +66,7 @@ def reconcile(photos, plate_key, reports=(), full_tank=False):
     slots = {"ticket_no": "ticket", "plate": "plate", "liters": "pump", "odo": "odo"}
     figures = {key: actual(slot, key) for key, slot in slots.items()}
     for key, value in figures.items():
-        if value is None:
+        if value is None and (ticket or key != "ticket_no"):
             missing.append(f"guard.{slots[key]}.{key}")
     for key, normalize in (("ticket_no", ticket_key), ("plate", plate_key),
                            ("liters", lambda v: round(float(v), 2)), ("odo", int)):

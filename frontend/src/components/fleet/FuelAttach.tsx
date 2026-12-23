@@ -2,13 +2,14 @@
  * - FuelEntryPicker: from a message's right-click menu, pick the ticket (search by truck / ticket code, nearest in time first).
  * - FuelChatPicker: from a ticket's review panel ("Thêm ảnh từ chat"), pick photos / texts sent around the fill. */
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Fuel, Image as ImageIcon, Loader2, MessageSquare, Search, X } from 'lucide-react';
+import { Check, Image as ImageIcon, Loader2, MessageSquare, Search, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useToastActions } from '../../context/ToastContext';
 import * as api from '../../services/api';
 import { zaloMessageMediaUrl } from '../../services/zaloApi';
-import type { FuelAttachCandidate, FuelEntry } from '../../types';
+import type { FuelAttachCandidate, FuelEntry, FuelProduct } from '../../types';
 import { apiError, fold } from './fleetUtils';
+import { FuelProductContext, PRODUCT_ICON, useFuelProduct } from './fuelProduct';
 
 /** 'YYYY-MM-DD HH:MM:SS' (Vietnam wall clock) -> ms; only differences are used, so the zone does not matter. */
 const ms = (at: string) => {
@@ -46,7 +47,7 @@ const nf = (n: number | null | undefined) => (n == null ? '—' : n.toLocaleStri
 const hm = (at: string) => `${at.slice(8, 10)}/${at.slice(5, 7)} ${at.slice(11, 16)}`;
 
 const Shell: React.FC<{ title: string; onClose: () => void; children: React.ReactNode; hint?: string }> = ({ title, onClose, children, hint }) => {
-  const { t } = useApp();
+  const { F, Icon } = useFuelProduct();
   // Keys stay here: inside the fuel review panel (a modal <dialog>) Escape would close the panel, ↑ ↓ change ticket.
   const onKeyDown = (e: React.KeyboardEvent) => {
     e.stopPropagation();
@@ -63,11 +64,11 @@ const Shell: React.FC<{ title: string; onClose: () => void; children: React.Reac
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 dark:border-slate-800">
           <div>
             <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-              <Fuel className="w-4 h-4 text-amber-500" />{title}
+              <Icon className="w-4 h-4 text-amber-500" />{title}
             </h3>
             {hint && <p className="text-xs text-slate-500 mt-0.5">{hint}</p>}
           </div>
-          <button type="button" autoFocus onClick={onClose} aria-label={t.fuel.attach.close} className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
+          <button type="button" autoFocus onClick={onClose} aria-label={F.attach.close} className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -77,14 +78,39 @@ const Shell: React.FC<{ title: string; onClose: () => void; children: React.Reac
   );
 };
 
-/** Pick the fuel ticket a chat message goes into. */
-export const FuelEntryPicker: React.FC<{
-  message: { id: number; created_at: string };
+interface PickerProps {
+  message: { id: number; created_at: string; content?: string };
   onClose: () => void;
   onAttached?: (entryId: number) => void;
-}> = ({ message, onClose, onAttached }) => {
+}
+
+/** Pick the fuel or urea ticket a chat message goes into. */
+export const FuelEntryPicker: React.FC<PickerProps> = (props) => {
   const { t } = useApp();
-  const A = t.fuel.attach;
+  const [product, setProduct] = useState<FuelProduct>(/(^|[^a-z])(ure|urea|adblue)(?![a-z])/.test(fold(props.message.content)) ? 'urea' : 'diesel');
+  return (
+    <FuelProductContext.Provider value={product}>
+      <EntryPicker key={product} {...props} tabs={(
+        <div role="group" className="mb-2 inline-flex rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+          {(['diesel', 'urea'] as const).map((p) => {
+            const Icon = PRODUCT_ICON[p];
+            return (
+              <button key={p} type="button" aria-pressed={product === p} onClick={() => setProduct(p)}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold ${product === p
+                  ? 'bg-white text-sky-700 shadow-sm dark:bg-slate-700 dark:text-sky-300' : 'text-slate-600 dark:text-slate-300'}`}>
+                <Icon className="h-3.5 w-3.5" />{p === 'urea' ? t.tabs.urea : t.tabs.fuel}
+              </button>
+            );
+          })}
+        </div>
+      )} />
+    </FuelProductContext.Provider>
+  );
+};
+
+const EntryPicker: React.FC<PickerProps & { tabs: React.ReactNode }> = ({ message, onClose, onAttached, tabs }) => {
+  const { F, scope } = useFuelProduct();
+  const A = F.attach;
   const { addToast } = useToastActions();
   const [entries, setEntries] = useState<FuelEntry[] | null>(null);
   const [query, setQuery] = useState('');
@@ -93,7 +119,7 @@ export const FuelEntryPicker: React.FC<{
 
   useEffect(() => {
     let alive = true;
-    api.getFuelEntriesApi({ date_from: shiftDay(message.created_at, -2), date_to: shiftDay(message.created_at, 2), view: 'all' })
+    api.getFuelEntriesApi({ ...scope, date_from: shiftDay(message.created_at, -2), date_to: shiftDay(message.created_at, 2), view: 'all' })
       .then((r) => alive && setEntries(r.items))
       .catch((e) => {
         if (!alive) return;
@@ -101,7 +127,7 @@ export const FuelEntryPicker: React.FC<{
         setError(apiError(e, A.failed));
       });
     return () => { alive = false; };
-  }, [message.created_at, A.failed]);
+  }, [message.created_at, A.failed, scope]);
 
   const near = useMemo(() => rankFuelEntries(entries || [], message.created_at, query), [entries, message.created_at, query]);
   // a search with nothing near the message looks through the whole log (an older ticket), still nearest first
@@ -112,13 +138,13 @@ export const FuelEntryPicker: React.FC<{
     let alive = true;
     const q = query.trim();
     const timer = window.setTimeout(() => {
-      api.getFuelEntriesApi({ q, view: 'all' }).then((r) => alive && setFar({ q, items: r.items })).catch(() => {});
+      api.getFuelEntriesApi({ ...scope, q, view: 'all' }).then((r) => alive && setFar({ q, items: r.items })).catch(() => {});
     }, 300);
     return () => {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [wide, query]);
+  }, [wide, query, scope]);
   const shown = (wide && far?.q === query.trim() ? rankFuelEntries(far.items, message.created_at, query) : near).slice(0, 50);
 
   const attach = async (entry: FuelEntry) => {
@@ -139,6 +165,7 @@ export const FuelEntryPicker: React.FC<{
   return (
     <Shell title={A.title} onClose={onClose}>
       <div className="px-4 pt-3">
+        {tabs}
         <label className="relative block">
           <Search className="w-4 h-4 absolute left-2.5 top-2.5 text-slate-400" />
           <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder={A.search} aria-label={A.search}
@@ -178,8 +205,8 @@ export const FuelChatPicker: React.FC<{
   onClose: () => void;
   onAttached?: () => void;
 }> = ({ entry, onClose, onAttached }) => {
-  const { t } = useApp();
-  const A = t.fuel.attach;
+  const { F } = useFuelProduct();
+  const A = F.attach;
   const { addToast } = useToastActions();
   const [items, setItems] = useState<FuelAttachCandidate[] | null>(null);
   const [busy, setBusy] = useState<number | null>(null);

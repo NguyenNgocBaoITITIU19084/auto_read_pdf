@@ -9,8 +9,9 @@ import type { FuelEntry, FuelEntryInput, FuelEvidence, FuelProofSlot } from '../
 import { apiError } from './fleetUtils';
 import { FuelReconciliation } from './FuelReconciliation';
 import { FuelChatPicker } from './FuelAttach';
+import { PRODUCT_ICON, useFuelProduct } from './fuelProduct';
 import {
-  FuelReviewColumns, SLOTS, SLOT_ICON, StatePill, byImportance, canConfirmFuel, litersDiffText, litersGap, nf, plateKey, proofSrc, proofValue,
+  FuelReviewColumns, SLOTS, SLOT_ICON, StatePill, byImportance, canConfirmFuel, litersDiffText, litersGap, nf, plateKey, proofSlots, proofSrc, proofValue,
   rowState, stamp,
 } from './FuelParts';
 
@@ -41,7 +42,8 @@ const formOf = (e: FuelEntry) => ({
 
 export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPrev, onNext, onClose, onChanged, onOpenInZalo }) => {
   const { t } = useApp();
-  const F = t.fuel;
+  const { F, product } = useFuelProduct();
+  const M = t.fuel.panel;      // names both logs: not reworded
   const P = F.panel;
   const { addToast } = useToastActions();
   const [v, setV] = useState(() => formOf(entry));
@@ -117,6 +119,13 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
     }
     return run(() => api.setFuelEntryStatusApi(entry.id, 'confirmed'), F.toast.confirmed, true);
   };
+  // a pump or plate photo does not say what was filled: the user moves the row when it is in the wrong log
+  const other = product === 'urea' ? 'diesel' : 'urea';
+  const OtherIcon = PRODUCT_ICON[other];
+  const move = () => run(async () => {
+    await api.updateFuelEntryApi(entry.id, { product: other });
+    onClose();
+  }, M.moved[other], false);
   const restore = () => run(() => api.setFuelEntryStatusApi(entry.id, 'new'), F.toast.restored, false);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDialogElement>) => {
@@ -223,7 +232,7 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
           {!entry.reconciliation && <>
           <Field label={F.cols.truck}><input value={v.plate} onChange={set('plate')} placeholder={F.form.plateHint} className={INPUT} /></Field>
           <Field label={F.cols.liters}><input value={v.liters} onChange={set('liters')} inputMode="decimal" placeholder={F.form.litersHint} className={INPUT} /></Field>
-          <Field label={F.cols.ticket}><input value={v.ticket_no} onChange={set('ticket_no')} className={INPUT} /></Field>
+          {(entry.product !== 'urea' || entry.ticket_no) && <Field label={F.cols.ticket}><input value={v.ticket_no} onChange={set('ticket_no')} className={INPUT} /></Field>}
           <Field label={F.cols.odo}><input value={v.odo} onChange={set('odo')} inputMode="numeric" className={INPUT} /></Field>
           <Field label={F.form.at}><input type="datetime-local" value={v.fuel_at} onChange={set('fuel_at')} className={INPUT} /></Field>
           <Field label={P.ticketLiters}><input value={v.ticket_liters} onChange={set('ticket_liters')} inputMode="decimal" className={INPUT} /></Field>
@@ -282,7 +291,7 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
     <section className="space-y-2">
       <h4 className="text-sm font-semibold">{F.proofCol}</h4>
       <div className="grid grid-cols-2 gap-3">
-        {SLOTS.map(slot => <ProofTile key={slot} slot={slot} entry={entry} onOpen={setBig} />)}
+        {proofSlots(entry).map(slot => <ProofTile key={slot} slot={slot} entry={entry} onOpen={setBig} />)}
       </div>
     </section>
   );
@@ -370,6 +379,12 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
               <Trash2 className="h-3.5 w-3.5" />{P.dismiss}
             </button>
           )}
+          {state !== 'dismissed' && (
+            <button type="button" onClick={() => void move()} disabled={busy || reading || dirty} title={M.moveHint}
+              className="h-8 px-2.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5">
+              <OtherIcon className="w-3.5 h-3.5" />{M.move[other]}
+            </button>
+          )}
           {anchor && onOpenInZalo && (
             <button type="button" onClick={() => onOpenInZalo(anchor.thread_id, anchor.id, anchor.created_at, anchor.account_uid)}
               className="h-8 px-2.5 rounded-lg text-xs font-semibold text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/30 inline-flex items-center gap-1.5">
@@ -378,9 +393,9 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
           )}
           {state !== 'dismissed' && (entry.thread_id || entry.evidence.length > 0) && (
             <button type="button" onClick={() => setAddFromChat(true)} disabled={busy}
-              title={t.fuel.attach.fromChatHint}
+              title={F.attach.fromChatHint}
               className="h-8 px-2.5 rounded-lg text-xs font-semibold text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 inline-flex items-center gap-1.5">
-              <ImagePlus className="w-3.5 h-3.5" />{t.fuel.attach.fromChat}
+              <ImagePlus className="w-3.5 h-3.5" />{F.attach.fromChat}
             </button>
           )}
         </div>
@@ -390,7 +405,7 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
           <button type="button" onClick={() => void confirm()} disabled={busy || !canConfirm}
             className={`min-h-9 px-3 rounded-md text-xs font-semibold disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 inline-flex items-center justify-center gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700`}>
             {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-            {!canConfirm ? 'Kiểm tra 4 ảnh Bảo vệ' : dirty ? P.saveConfirm : P.confirm}
+            {!canConfirm ? `Kiểm tra ${entry.product === 'urea' ? 3 : 4} ảnh Bảo vệ` : dirty ? P.saveConfirm : P.confirm}
             {canConfirm && <kbd className="ml-1 px-1 rounded bg-white/20 text-[10px] font-normal">Ctrl+Enter</kbd>}
           </button>
         )}
@@ -421,8 +436,7 @@ const Field: React.FC<{ label: string; children: React.ReactNode }> = ({ label, 
 );
 
 const ProofTile: React.FC<{ slot: FuelProofSlot; entry: FuelEntry; onOpen: (src: string) => void }> = ({ slot, entry, onOpen }) => {
-  const { t } = useApp();
-  const F = t.fuel;
+  const { F } = useFuelProduct();
   const p = entry.proof[slot];
   const Icon = SLOT_ICON[slot];
   if (!p) {

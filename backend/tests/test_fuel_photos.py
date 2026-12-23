@@ -83,7 +83,7 @@ def test_run_of_photos_becomes_one_row_with_its_proof(client):
     assert proof[0]["thread_id"] == "guard"
     assert _chat_statuses(client) == dict.fromkeys(ids, "added")
     for mid in ids:
-        assert client.get(f"/api/v1/fuel/messages/{mid}/entry").json() == {"entry_id": row["id"]}
+        assert client.get(f"/api/v1/fuel/messages/{mid}/entry").json() == {"entry_id": row["id"], "product": "diesel"}
     url = f"/api/v1/fuel/entries/{row['id']}/status"
     assert client.post(url, json={"status": "dismissed"}).is_success
     assert _chat_statuses(client) == {}
@@ -153,11 +153,11 @@ def test_menu_reads_a_text_message_in_an_unwatched_chat(client):
     res = _read(client, mid)
     assert res["status"] == "added" and res["parsed"]["liters"] == 120.0
     assert _chat_statuses(client) == {mid: "added"}
-    assert client.get(f"/api/v1/fuel/messages/{mid}/entry").json() == {"entry_id": res["entry_id"]}
+    assert client.get(f"/api/v1/fuel/messages/{mid}/entry").json() == {"entry_id": res["entry_id"], "product": "diesel"}
     [row] = _entries(client)["items"]
     assert row["message_id"] == mid and row["fuel_at"] == "2025-01-02 08:00:00"
     # asked again: points at the same row, no copy
-    assert _read(client, mid) == {"status": "exists", "entry_id": row["id"]}
+    assert _read(client, mid) == {"status": "exists", "entry_id": row["id"], "product": "diesel"}
     assert _read(client, _send(client, "ok anh", "2025-01-02 08:01:00", kind="text")) == {"status": "nothing"}
 
 
@@ -172,7 +172,7 @@ def test_menu_on_one_photo_reads_its_whole_run_even_when_old(client):
     fp.assemble_ready(now="2025-01-02 12:00:00")
     [row] = _entries(client)["items"]
     assert row["evidence"] == ids and row["ticket_no"] == "FLM000043044"
-    assert _read(client, ids[0]) == {"status": "exists", "entry_id": row["id"]}
+    assert _read(client, ids[0]) == {"status": "exists", "entry_id": row["id"], "product": "diesel"}
     assert {mid for mid, status in _chat_statuses(client).items() if status == "added"} == set(ids)
 
 

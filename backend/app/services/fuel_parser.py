@@ -32,7 +32,7 @@ _LITERS_LABELLED = re.compile(
 )
 _LITERS_UNIT = re.compile(rf"({_NUM})\s*(?:lit|lits|ltr|l)(?![a-z])")
 _LITERS_DO = re.compile(
-    rf"(?<![a-z])(?:do|dau)\s*(?:dau\s*)?(?:(?:duoc|thuc\s*te|vao|het)\s*)?({_NUM})(?=\s*(?:$|[,;.\n]|(?:thi\s*|la\s*)?(?:da\s*)?day(?![a-z])|full|fun))",
+    rf"(?<![a-z])(?:dau\s*[:=]|(?:do|dau))\s*(?:dau\s*)?(?:(?:duoc|thuc\s*te|vao|het)\s*)?({_NUM})(?=\s*(?:$|[,;.\n]|(?:thi\s*|la\s*)?(?:da\s*)?day(?![a-z])|full|fun))",
     re.MULTILINE)
 # "thực tế 190", "thực đổ: 190"
 _LITERS_ACTUAL = re.compile(rf"(?<![a-z])(?:thuc\s*te|thuc\s*do){_SEP}({_NUM})(?!\s*km)")
@@ -119,6 +119,57 @@ def clean_plate(raw: str) -> str:
     return s if re.search(r"\d", s) else ""
 
 
+# Urea (AdBlue) for the exhaust: reported like fuel, kept in its own log (core/fuel.py, `product`)
+_UREA = re.compile(r"(?<![a-z])(?:ure|urea|ad[ \-]?blue)(?![a-z])")
+_UNIT = r"(?:lit|lits|ltr|l)(?![a-z])"
+# "ure: 20 lít", "ure đổ 20"; "20 lít ure"
+_UREA_AFTER = re.compile(rf"(?<![a-z])(?:ure|urea|ad[ \-]?blue)(?:\s*(?:do|duoc|thuc\s*te|la|[:=\-–>]))*\s*({_NUM})"
+                         rf"(?![\d.,]*\d)(?!\s*km)(?:\s*{_UNIT}|(?![a-z]))")
+_UREA_BEFORE = re.compile(rf"(?<![\w.,\-])({_NUM})\s*{_UNIT}\s*(?:ure|urea|ad[ \-]?blue)(?![a-z])")
+_UREA_NONE = re.compile(r"(?:(?:chua|khong|ko)\s*(?:do\s*|can\s*)?(?:ure|urea|ad[ \-]?blue)|(?:ure|urea|ad[ \-]?blue)\s*(?:chua|khong|ko))(?![a-z])")
+
+
+def mentions_urea(text: str) -> bool:
+    return bool(_UREA.search(fold(text)))
+
+
+def split_products(text: str) -> dict[str, str]:
+    """What a line says about each product: {"": text} when urea is not named, {"urea": text}, or both when one line
+    reports the two ("đổ 200 lít dầu, 20 lít ure"): the diesel text without the urea figure, and a urea text with the
+    same truck and ODO. The ticket code of such a line is the diesel's."""
+    text = unicodedata.normalize("NFC", str(text or ""))
+    folded = fold(text)
+    if not _UREA.search(folded):
+        return {"": text}
+    if len(folded) != len(text):
+        text = folded          # odd characters: positions must agree
+    m = _UREA_NONE.search(folded)
+    if m:                      # "ure chưa đổ": the line is about something else
+        return {"": text[:m.start()] + " " + text[m.end():]}
+    # "phiếu ure 0123": that number is the ticket's code
+    after = next((x for x in _UREA_AFTER.finditer(folded)
+                  if not re.search(r"phieu\s*(?:(?:so|do|xuat)\s*)?$", folded[:x.start()])), None)
+    before = _UREA_BEFORE.search(folded)
+    if after and before and re.match(r"\s*(?:dau|do|diesel)(?![a-z])", folded[after.end():]):
+        after = None           # "20 lít ure, 200 lít dầu"
+    m = after or before
+    if m:
+        rest = text[:m.start()] + " " + text[m.end():]
+        other = parse_fuel_message(rest)
+        if other["liters"] is not None:
+            urea = " ".join(filter(None, [f"xe {other['plate']}," if other["plate"] else "",
+                                          f"ODO {other['odo']}," if other["odo"] is not None else "",
+                                          f"ure {m.group(1)} lít"]))
+            return {"diesel": rest, "urea": urea}
+    return {"urea": text}
+
+
+def product_text(text: str, product: str) -> str:
+    """The part of a line a report of `product` can use; '' when the line is only about the other one."""
+    parts = split_products(text)
+    return parts.get(product) or parts.get("") or ""
+
+
 def says_full_tank(text: str) -> bool:
     """The guard wrote that the tank was full ("đổ 190 đầy", "đầy bình", "full")."""
     raw = str(text or "").lower()
@@ -129,7 +180,10 @@ def parse_fuel_message(text: str) -> dict:
     """{liters, ticket_no, plate, odo, ticket_liters, full_tank, fields}.
     `liters` is what was actually pumped; `ticket_liters` what the ticket allowed ("phiếu 300 l, đổ 190 đầy");
     `fields` counts the figures found (0-5)."""
-    folded = fold(text)
+    # urea is reported in the same words as fuel: "đổ ure 20", "phiếu ure 0123"
+    folded = _UREA.sub("dau", fold(text))
+    if folded != fold(text):
+        text = folded
     full_tank = says_full_tank(text)
     # read each field once and blank it out, so "phiếu 200" is not taken for 200 litres too
     work = folded

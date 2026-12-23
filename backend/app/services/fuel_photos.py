@@ -16,6 +16,7 @@ import queue
 import re
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timedelta
 from io import BytesIO
 from typing import Any, Optional
@@ -81,7 +82,9 @@ def create_photo_tables(conn) -> None:
                          ("thread_type", "TEXT NOT NULL DEFAULT ''"),
                          ("thread_name", "TEXT NOT NULL DEFAULT ''"),
                          ("zalo_message_id", "TEXT NOT NULL DEFAULT ''"),
-                         ("forced", "INTEGER NOT NULL DEFAULT 0")):
+                         ("forced", "INTEGER NOT NULL DEFAULT 0"),
+                         # the log the user sent this photo to ("diesel" / "urea"); '' = worked out when it is assembled
+                         ("product", "TEXT NOT NULL DEFAULT ''")):
         if column not in columns:
             conn.execute(f"ALTER TABLE fuel_photos ADD COLUMN {column} {kind}")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_fuel_digest ON fuel_photos(account_uid, group_id, digest)")
@@ -226,9 +229,17 @@ def requeue_failed() -> int:
     return len(ids)
 
 
-def unread_photos() -> list[dict]:
+def _in_log(rows: list[dict], product: str) -> list[dict]:
+    """The photos not in a row yet that belong to this log: where the user sent them, else their chat's log."""
+    from backend.app.core.fuel import default_product
+    chats = {(r["account_uid"], r["thread_id"]) for r in rows}
+    default = {c: default_product(*c) for c in chats}
+    return [r for r in rows if (r["product"] or default[(r["account_uid"], r["thread_id"])]) == product]
+
+
+def unread_photos(product: str = "diesel") -> list[dict]:
     with db.get_connection() as conn:
-        return _rows(conn, """SELECT p.message_id AS id, p.account_uid, p.thread_id, p.sender_name,
+        rows = _rows(conn, """SELECT p.message_id AS id, p.product, p.account_uid, p.thread_id, p.sender_name,
                    COALESCE(NULLIF(p.thread_name, ''), c.display_name, p.thread_id) AS thread_name,
                    p.created_at, p.error, p.engine, m.media_url, a.status AS archive_status,
                    f.message_id IS NOT NULL AS saved, m.id IS NOT NULL AS source_available
@@ -239,6 +250,7 @@ def unread_photos() -> list[dict]:
             LEFT JOIN fuel_photo_files f ON f.message_id=p.message_id
             WHERE p.assembled=0 AND p.entry_id IS NULL AND p.status IN (?, ?)
             ORDER BY p.created_at DESC, p.message_id DESC""", (UNREAD, ERROR))
+    return _in_log(rows, product)
 
 
 def resolve_unread(message_id: int, retry: bool) -> bool:
@@ -252,9 +264,12 @@ def resolve_unread(message_id: int, retry: bool) -> bool:
     return bool(changed)
 
 
-def summary() -> dict:
+def summary(product: str = "diesel") -> dict:
     with db.get_connection() as conn:
-        rows = dict(conn.execute("SELECT status, COUNT(*) FROM fuel_photos WHERE assembled = 0 OR status IN ('queued','reading') GROUP BY status;").fetchall())
+        photos = _rows(conn, """SELECT p.status, p.account_uid, p.thread_id, COALESCE(e.product, p.product) AS product
+            FROM fuel_photos p LEFT JOIN fuel_entries e ON e.id = p.entry_id
+            WHERE p.assembled = 0 OR p.status IN ('queued','reading')""")
+    rows = Counter(r["status"] for r in _in_log(photos, product))
     return {"reading": rows.get(QUEUED, 0) + rows.get(READING, 0), "waiting": rows.get(DONE, 0),
             "unread": rows.get(UNREAD, 0) + rows.get(ERROR, 0)}
 
@@ -290,7 +305,7 @@ def archive_existing_photo(message_id: int) -> bool:
     return bool(data)
 
 
-GEMINI_PROMPT = """Ảnh này thuộc một báo cáo đổ dầu cho xe tải ở Việt Nam. Hãy cho biết ảnh là loại nào và đọc các số trên ảnh.
+GEMINI_PROMPT = """Ảnh này thuộc một báo cáo đổ dầu hoặc đổ urê (AdBlue) cho xe tải ở Việt Nam. Hãy cho biết ảnh là loại nào và đọc các số trên ảnh.
 Trả về đúng một đối tượng JSON:
 {"app_kind": "new" nếu Driver App mục Đổ dầu (lít dầu, tiêu thụ, chuẩn, lịch sử), "old" nếu mẫu tạo phiếu thành công, còn lại "unknown",
  "kind": "ticket" cho thẻ Đổ dầu của Driver App kể cả khi không có mã (đọc lít yêu cầu, bỏ qua khoảng km), hoặc nếu là ảnh chụp màn hình app "TẠO PHIẾU THÀNH CÔNG" (có Mã phiếu, Ngày tạo phiếu, Số xe, Số lượng),
@@ -303,6 +318,7 @@ Trả về đúng một đối tượng JSON:
  "liters": số lít đã đổ (số, ví dụ 400) hoặc null,
  "ticket_no": "mã phiếu, ví dụ FLM000043044, hoặc chuỗi rỗng",
  "odo": số km ODO (số nguyên, không phải TRIP) hoặc null,
+ "product": "urea" nếu ảnh có ghi URE / urê / AdBlue, "diesel" nếu ghi dầu / DO / diesel, còn lại chuỗi rỗng,
  "datetime": "YYYY-MM-DD HH:MM:SS" nếu có ngày giờ tạo phiếu hoặc dấu giờ chụp trên ảnh, hoặc chuỗi rỗng}
 Không đoán: số nào không đọc rõ thì để null hoặc chuỗi rỗng."""
 
@@ -374,6 +390,8 @@ def normalize_gemini(data: dict) -> dict:
         at = ""
     out = {"kind": kind, "plate": clean_plate(data.get("plate") or ""), "liters": liters,
            "ticket_no": str(data.get("ticket_no") or "").strip().upper(), "odo": odo, "at": at}
+    if str(data.get("product") or "").lower() == "urea":
+        out["product"] = "urea"
     if data.get("app_kind") in ("old", "unknown") and kind in ("ticket", "form"):
         out["app_kind"] = data["app_kind"]
     if data.get("app_kind") == "new" and kind in ("ticket", "form"):
