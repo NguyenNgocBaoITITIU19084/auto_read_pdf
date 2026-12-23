@@ -11,6 +11,7 @@ const {
   nativeTheme,
   net,
   powerMonitor,
+  powerSaveBlocker,
   shell,
   systemPreferences,
 } = require('electron');
@@ -24,6 +25,8 @@ const updater = require('./updater');
 const { createNotifier } = require('./notifier');
 const { setupWindowsToasts } = require('./win_toast');
 const { createZaloBridge } = require('./zalo_bridge');
+const { createKeepAwake } = require('./keep_awake');
+const { createOpenAtLogin } = require('./open_at_login');
 const { raiseIncomingChat } = require('./zalo_chat_windows');
 
 const APP_NAME = 'Auto Read PDF Pro';
@@ -57,11 +60,15 @@ const notifier = createNotifier({
   log: (msg) => backend.info(`[Notifier] ${msg}`),
 });
 
+const keepAwake = createKeepAwake({ powerSaveBlocker, log: (msg) => backend.info(`[Power] ${msg}`) });
 const zaloBridge = createZaloBridge({
   userDataDir: app.getPath('userData'),
   backendRequest,
   backendOrigin: BACKEND_ORIGIN,
-  sendToRenderer: (channel, payload) => sendToRenderer(channel, payload),
+  sendToRenderer: (channel, payload) => {
+    if (channel === 'zalo-status') keepAwake.update(payload);
+    sendToRenderer(channel, payload);
+  },
   showMainWindow: () => showMainWindow(),
   isAppFocused: () => !!(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()),
   Notification,
@@ -546,6 +553,21 @@ function registerIpc() {
     if (!isFromMainWindow(event)) return;
     autoSyncSetByRenderer = true;
     setAutoSyncActive(active);
+  });
+
+  const openAtLogin = createOpenAtLogin({
+    app,
+    platform: process.platform,
+    isDev,
+    portableExe: process.env.PORTABLE_EXECUTABLE_FILE,
+  });
+  ipcMain.handle('get-open-at-login', (event) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return openAtLogin.get();
+  });
+  ipcMain.handle('set-open-at-login', (event, enabled) => {
+    if (!isFromMainWindow(event)) throw new Error('Forbidden');
+    return openAtLogin.set(enabled === true);
   });
 
   ipcMain.on('backend-retry', (event) => {

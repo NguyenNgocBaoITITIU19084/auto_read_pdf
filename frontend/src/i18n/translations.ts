@@ -27,6 +27,9 @@ export const translations = {
     },
     settingsCenter: {
       title: "Cấu hình",
+      openAtLogin: "Tự mở app khi khởi động máy",
+      openAtLoginDesc: "Mở app ngay khi bạn đăng nhập vào máy, để tiếp tục nhận tin Zalo và đồng bộ.",
+      openAtLoginFailed: "Hệ thống chưa cho phép tự mở app. Hãy kiểm tra mục ứng dụng khởi động cùng máy trong cài đặt hệ thống.",
       open: "Mở Cấu hình (giao diện, đồng bộ, tự nhập PDF, thông báo, màu sắc, sao lưu)",
       sections: {
         general: { label: "Giao diện & ứng dụng", desc: "Ngôn ngữ, chế độ sáng/tối và cập nhật ứng dụng" },
@@ -2199,6 +2202,9 @@ export const translations = {
     },
     settingsCenter: {
       title: "Settings",
+      openAtLogin: "Open the app when the computer starts",
+      openAtLoginDesc: "Opens the app as soon as you log in, to keep receiving Zalo messages and syncing.",
+      openAtLoginFailed: "The system did not allow this. Check the startup apps in your system settings.",
       open: "Open Settings (appearance, sync, PDF auto-import, notifications, colors, backup)",
       sections: {
         general: { label: "Appearance & app", desc: "Language, light/dark mode and app updates" },

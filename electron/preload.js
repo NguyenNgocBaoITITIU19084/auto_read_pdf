@@ -26,6 +26,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** Copy the image at an http(s) URL to the clipboard → true when done (false: not PNG/JPEG or not reachable). */
   copyImageToClipboard: (url) => ipcRenderer.invoke('copy-image-to-clipboard', String(url || '')),
 
+  /** Open the app when the user logs in to the computer: { supported, enabled } */
+  getOpenAtLogin: () => ipcRenderer.invoke('get-open-at-login'),
+  setOpenAtLogin: (enabled) => ipcRenderer.invoke('set-open-at-login', !!enabled),
   /** Tell main whether auto-sync is on (closing the window then hides to tray). */
   setAutoSyncActive: (active) => {
     ipcRenderer.send('set-auto-sync-active', !!active);

@@ -515,6 +515,9 @@ export interface ElectronAPI {
   copyImageToClipboard?: (url: string) => Promise<boolean>;
   /** Tells main process whether to hide-to-tray on close */
   setAutoSyncActive?: (active: boolean) => void;
+  /** Open the app when the user logs in to the computer */
+  getOpenAtLogin?: () => Promise<{ supported: boolean; enabled: boolean }>;
+  setOpenAtLogin?: (enabled: boolean) => Promise<{ supported: boolean; enabled: boolean }>;
   /** Open the folder containing app.log / errors.log. */
   openLogFolder?: () => void;
   /** Subscribe to auto-update events. Returns an unsubscribe fn. */

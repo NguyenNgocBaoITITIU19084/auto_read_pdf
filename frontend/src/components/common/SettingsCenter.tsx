@@ -6,6 +6,7 @@ import { AutoSyncSettingsCard } from './AutoSyncSettingsCard';
 import { PortGateSettingsCard } from './PortGateSettingsCard';
 import { AutoImportSettingsCard } from './AutoImportSettingsCard';
 import { AISettingsCard } from './AISettingsCard';
+import { OpenAtLoginCard } from './OpenAtLoginCard';
 import { UpdateSettingsCard } from './UpdateSettingsCard';
 import { NotificationSettingsCard } from './NotificationSettingsCard';
 import { ColorConfigPanel } from './ColorConfigPanel';
@@ -112,7 +113,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({ isOpen, onClose,
   };
 
   const body: Record<SettingsSection, React.ReactNode> = {
-    general: <><AppearanceCard /><UpdateSettingsCard /></>,
+    general: <><AppearanceCard /><OpenAtLoginCard /><UpdateSettingsCard /></>,
     sync: <AutoSyncSettingsCard />,
     portGate: <PortGateSettingsCard />,
     autoImport: <AutoImportSettingsCard />,
