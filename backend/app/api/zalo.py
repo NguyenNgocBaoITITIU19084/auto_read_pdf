@@ -68,6 +68,7 @@ class MessageIn(BaseModel):
     status: str = "received"
     created_at: Optional[str] = None
     is_history: bool = False
+    unread_after: str = ""
     media_checksum: str = ""
     cli_msg_id: str = ""
     zalo_msg_type: str = ""
@@ -89,7 +90,9 @@ class OutgoingMessageIn(BaseModel):
     media_url: str = ""
     booking_no: str = ""
     status: str = "sent"
+    created_at: Optional[str] = None
     is_history: bool = False
+    unread_after: str = ""
     media_checksum: str = ""
     cli_msg_id: str = ""
     zalo_msg_type: str = ""
@@ -262,7 +265,7 @@ def _after_record(res: dict, history: bool = False) -> dict:
             except Exception as e:
                 logger.warning(f"Zalo archive: could not queue message {msg.get('id')}: {e}")
         # A booking file in a watched chat (sent by anyone, the user included) goes to the scan queue
-        zalo_booking.on_message(msg, res.get("conversation"))
+        zalo_booking.on_message(msg, res.get("conversation"), history=history)
         # A fuel report typed in a chat watched for fuel goes to the fuel log
         fuel.on_message(msg, res.get("conversation"), history=history)
     return res

@@ -47,9 +47,9 @@ function safeJsonParse(str) {
   }
 }
 
+// Tested apart: with a caption after the link, the link's own extension must still count.
 function isImageUrlOrExt(url, name = '') {
-  const s = `${url} ${name}`.toLowerCase();
-  return /\.(png|jpe?g|gif|webp|bmp|heic)(\?|$)/.test(s);
+  return [url, name].some((s) => /\.(png|jpe?g|gif|webp|bmp|heic|jxl)(\?|$)/i.test(String(s || '')));
 }
 
 const CALL_TITLES = /^send(Bubble|GroupCall|Call|VideoCall)Message$/i;
@@ -224,9 +224,10 @@ function parseObjectPayload(obj, rawMsgType = '') {
     if (mt.includes('voice') || mt.includes('audio')) {
       return { msgType: 'voice', mediaUrl: href || thumb, content: '[Tin nhắn thoại]', checksum };
     }
+    // A photo's title is its caption: "xe 51C-123.45" is no file name.
     const looksLikeFile =
       mt.includes('file') ||
-      (title && !isImageUrlOrExt(href, title) && (params?.fileSize || params?.checksum || /\.\w{2,5}$/.test(title)));
+      (!/photo/i.test(rawMsgType) && title && !isImageUrlOrExt(href, title) && (params?.fileSize || params?.checksum || /\.\w{2,5}$/.test(title)));
     if (looksLikeFile) {
       return {
         msgType: 'file',
@@ -318,6 +319,9 @@ function stickerToken(obj) {
 
 // How long our own reaction waits for its echo before it is saved without one.
 const REACTION_ECHO_MS = 3000;
+// Waits before a message is offered to the backend again (a restart takes a while).
+const SAVE_RETRY_MS = [1000, 3000, 10000, 30000];
+const GROUP_FETCH_GAP_MS = 120000;
 
 function parseJsonObject(value) {
   if (value && typeof value === 'object') return value;
@@ -760,6 +764,10 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
   let socketWatch = null;
   // Contacts are fetched once per account and run, not again on every reconnect.
   let contactsSyncedFor = '';
+  // Group id -> when its history was last asked for on this connection.
+  const groupFetchedAt = new Map();
+  // Thread id -> the time of its last message before this connection saved any (a promise): what is newer was missed.
+  const lastKnownAt = new Map();
   const reconnector = createReconnector({
     connect: () => {
       if (!api && state.status !== 'qr_pending') restoreSession().catch(() => {});
@@ -852,10 +860,89 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     }
   }
 
+  /** Saves to the backend, trying again when it is restarting or busy: Zalo does not send a message twice.
+   * Repeats are harmless, the backend knows a message by its id. Gives up when another account logs in. */
+  async function saveWithRetry(url, body, uid) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return { res: await backendRequest('POST', url, body), retried: attempt > 0 };
+      } catch (e) {
+        const rejected = /^HTTP 4\d\d/.test(e?.message || '');
+        if (rejected || attempt >= SAVE_RETRY_MS.length) throw e;
+        await sleep(SAVE_RETRY_MS[attempt]);
+        if (state.uid !== uid) throw e;
+      }
+    }
+  }
+
+  async function applyRecalls(items, uid = state.uid) {
+    if (!items || items.length === 0) return;
+    const { res } = await saveWithRetry('/api/v1/zalo/messages/recalls', items, uid);
+    for (const threadId of res?.threads || []) {
+      sendToRenderer('zalo-message-received', { recall: true, conversation: { thread_id: threadId } });
+    }
+  }
+
+  function knownUntil(threadId) {
+    if (!lastKnownAt.has(threadId)) {
+      const asked = backendRequest('GET', `/api/v1/zalo/conversations/${encodeURIComponent(threadId)}`)
+        .then((conv) => String(conv?.last_message_at || ''))
+        .catch(() => '');
+      lastKnownAt.set(threadId, asked);
+    }
+    return lastKnownAt.get(threadId);
+  }
+
+  /** One message from Zalo (live or old) into the database; null when it is a recall or belongs to no chat. */
+  async function saveMessage(msg, uid, { history = false } = {}) {
+    const recalls = recallItemsFromContent(msg?.data?.msgType, msg?.data?.content);
+    if (recalls) {
+      await applyRecalls(recalls, uid);
+      return null;
+    }
+    // zca-js knows our own messages by sender "0"; a history may carry our real id instead.
+    const byId = !msg.isSelf && !!uid && String(msg?.data?.uidFrom || '') === uid;
+    const mine = msg.isSelf || byId;
+    const parsed = parseIncomingMessage(
+      byId ? { ...msg, isSelf: true, threadId: msg.type === ThreadType.Group ? msg.threadId : msg.data.idTo } : msg
+    );
+    if (!parsed.thread_id) return null;
+    // Asked before a live message is saved too: it would move the time.
+    const before = await knownUntil(parsed.thread_id);
+    if (history) Object.assign(parsed, { is_history: true, unread_after: before });
+    const endpoint = mine ? '/api/v1/zalo/messages/outgoing' : '/api/v1/zalo/messages/incoming';
+    return { parsed, ...(await saveWithRetry(endpoint, parsed, uid)) };
+  }
+
+  /** Messages Zalo gives back after a gap, oldest first so unread counts and previews end up right. */
+  async function saveHistory(messages, uid) {
+    const ts = (m) => Number(m?.data?.ts || 0);
+    let inserted = 0;
+    let failed = 0;
+    let changed = false;
+    for (const msg of [...messages].sort((a, b) => ts(a) - ts(b))) {
+      if (state.uid !== uid) break;
+      try {
+        const saved = await saveMessage(msg, uid, { history: true });
+        if (saved?.res && !saved.res.duplicate) {
+          changed = true;
+          if (!saved.res.updated) inserted += 1;
+        }
+      } catch (e) {
+        failed += 1;
+        log(`Old message not saved (${msg?.data?.msgType || ''} ${msg?.data?.msgId || ''}): ${e.message}`);
+      }
+    }
+    if (changed) sendToRenderer('zalo-message-received', { history: true });
+    return { inserted, failed };
+  }
+
   async function attachConnectedApi(connectedApi, { autoSyncMessages = false } = {}) {
     if (api && api !== connectedApi) stopListener();
     api = connectedApi;
     const isCurrent = () => api === connectedApi;
+    groupFetchedAt.clear();
+    lastKnownAt.clear();
     let uid = '';
     let displayName = '';
     let avatar = '';
@@ -899,6 +986,15 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     // milliseconds of opening, which is when this used to be sent.
     listener.once('cipher_key', () => {
       if (!isCurrent()) return;
+      // Zalo never re-sends what arrived while we were away: ask for the recent messages on every (re)connect.
+      // Answered by `old_messages`; the ones already stored are skipped.
+      try {
+        listener.requestOldMessages?.(ThreadType.User);
+        listener.requestOldMessages?.(ThreadType.Group);
+      } catch (e) {
+        log(`requestOldMessages warning: ${e.message}`);
+      }
+      catchUpWatched(isCurrent);
       // Ask once for the recent reactions Zalo keeps (what Zalo Web shows on open); answered by `old_reactions`.
       try {
         listener.requestOldReactions?.(ThreadType.User);
@@ -946,14 +1042,6 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
         log(`Old reactions error: ${e.message}`);
       }
     });
-
-    const applyRecalls = async (items) => {
-      if (!items || items.length === 0) return;
-      const res = await backendRequest('POST', '/api/v1/zalo/messages/recalls', items);
-      for (const threadId of res?.threads || []) {
-        sendToRenderer('zalo-message-received', { recall: true, conversation: { thread_id: threadId } });
-      }
-    };
 
     listener.on('group_event', async (event) => {
       if (!isCurrent()) return;
@@ -1018,45 +1106,20 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
       }
     });
 
-    listener.on('old_messages', async (messages) => {
-      if (!isCurrent()) return;
-      if (!Array.isArray(messages) || messages.length === 0) return;
-      let anyNew = false;
-      for (const msg of messages) {
-        try {
-          const recalls = recallItemsFromContent(msg?.data?.msgType, msg?.data?.content);
-          if (recalls) {
-            await applyRecalls(recalls);
-            continue;
-          }
-          const parsed = parseIncomingMessage(msg);
-          if (!parsed.thread_id) continue;
-          parsed.is_history = true;
-          const endpoint = msg.isSelf ? '/api/v1/zalo/messages/outgoing' : '/api/v1/zalo/messages/incoming';
-          const res = await backendRequest('POST', endpoint, parsed);
-          if (res && !res.duplicate) anyNew = true;
-        } catch (e) {
-          // skip malformed history entry
-        }
-      }
-      if (anyNew) {
-        sendToRenderer('zalo-message-received', { history: true });
-      }
+    listener.on('old_messages', async (messages, type) => {
+      if (!isCurrent() || !Array.isArray(messages)) return;
+      const res = await saveHistory(messages, uid);
+      log(`Missed ${type === ThreadType.Group ? 'group' : 'user'} messages: received ${messages.length}, new ${res.inserted}, failed ${res.failed}`);
     });
 
     listener.on('message', async (msg) => {
       if (!isCurrent()) return;
       try {
-        const recalls = recallItemsFromContent(msg?.data?.msgType, msg?.data?.content);
-        if (recalls) {
-          await applyRecalls(recalls);
-          return;
-        }
-        const parsed = parseIncomingMessage(msg);
-        if (!parsed.thread_id) return;
-        const endpoint = msg.isSelf ? '/api/v1/zalo/messages/outgoing' : '/api/v1/zalo/messages/incoming';
-        const res = await backendRequest('POST', endpoint, parsed);
-        if (res && !res.duplicate) {
+        const saved = await saveMessage(msg, uid);
+        if (!saved) return;
+        const { parsed, res } = saved;
+        // A repeat is not redrawn, unless the save was retried: its first try may have gone through unnoticed.
+        if (res && (!res.duplicate || saved.retried)) {
           sendToRenderer('zalo-message-received', res);
           const conv = res.conversation;
           if (!msg.isSelf && conv && conv.driver_id && !isAppFocused() && Notification?.isSupported?.()) {
@@ -1071,7 +1134,7 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
           }
         }
       } catch (e) {
-        log(`Incoming message error: ${e.message}`);
+        log(`Incoming message lost (${msg?.data?.msgType || ''} ${msg?.data?.msgId || ''}): ${e.message}`);
       }
     });
 
@@ -1344,62 +1407,48 @@ function createZaloBridge({ userDataDir, backendRequest, backendOrigin = '', sen
     }
   }
 
+  /** The newest messages of a group, from Zalo's cloud: fills what was missed. Asked again only after a while. */
   async function fetchGroupHistory(groupId) {
-    if (!api || !groupId) return { inserted: 0 };
-    if (typeof api.getGroupChatHistory !== 'function') return { inserted: 0 };
-    const ownId = String(api.getOwnId?.() || state.uid || '');
-    const res = await api.getGroupChatHistory(String(groupId), 40);
-    const batch = [];
-    for (const m of res?.groupMsgs || []) {
-      const data = m?.data || m || {};
-      const msgId = String(data.msgId || data.cliMsgId || '');
-      const uidFrom = String(data.uidFrom || '');
-      const isSelf = !!ownId && uidFrom === ownId;
-      let content = '';
-      let msgType = 'text';
-      let mediaUrl = '';
-      if (typeof data.content === 'string') {
-        content = data.content;
-      } else if (stickerToken(data.content)) {
-        msgType = 'sticker';
-        content = stickerToken(data.content);
-      } else if (data.content && typeof data.content === 'object') {
-        if (data.content.href || data.content.thumb || data.content.hdUrl) {
-          msgType = 'image';
-          mediaUrl = String(data.content.hdUrl || data.content.href || data.content.thumb || '');
-          content = String(data.content.title || data.content.description || '');
-        }
-      }
-      if (recallItemsFromContent(data.msgType, data.content)) continue;
-      const live = parseIncomingMessage({ type: ThreadType.Group, threadId: String(groupId), data });
-      if (live.msg_type === 'call' || live.msg_type === 'contact' || live.msg_type === 'location') {
-        msgType = live.msg_type;
-        content = live.content;
-        mediaUrl = '';
-      }
-      batch.push({
-        cli_msg_id: live.cli_msg_id,
-        zalo_msg_type: live.zalo_msg_type,
-        raw_meta: live.raw_meta,
-        mentions_json: live.mentions_json,
-        quote_json: live.quote_json,
-        call_json: live.call_json,
-        card_json: live.card_json,
-        thread_id: String(groupId),
-        msg_id: msgId || undefined,
-        thread_type: 'group',
-        direction: isSelf ? 'out' : 'in',
-        sender_id: uidFrom,
-        sender_name: String(data.dName || ''),
-        msg_type: msgType,
-        content,
-        media_url: mediaUrl,
-        created_at: formatTs(data.ts),
-      });
+    const id = String(groupId || '');
+    if (!api || !id || typeof api.getCloudMessage !== 'function') return { inserted: 0 };
+    if (Date.now() - (groupFetchedAt.get(id) ?? -Infinity) < GROUP_FETCH_GAP_MS) return { inserted: 0 };
+    groupFetchedAt.set(id, Date.now());
+    const uid = state.uid;
+    try {
+      const page = await api.getCloudMessage(id);
+      const res = await saveHistory(page?.groupMsgs || [], uid);
+      if (res.inserted || res.failed) log(`Group history: received ${page.groupMsgs.length}, new ${res.inserted}, failed ${res.failed}`);
+      return { inserted: res.inserted };
+    } catch (e) {
+      groupFetchedAt.delete(id);
+      log(`Group history error: ${e.message}`);
+      throw e;
     }
-    if (batch.length === 0) return { inserted: 0 };
-    const r = await backendRequest('POST', '/api/v1/zalo/messages/batch', batch);
-    return { inserted: Number(r?.inserted || 0) };
+  }
+
+  /** Groups read for fuel reports or bookings must be complete, and their reports read, without anyone opening them. */
+  async function catchUpWatched(isCurrent) {
+    try {
+      const res = await backendRequest('GET', '/api/v1/zalo/conversations?limit=500');
+      const groups = (res?.items || []).filter(
+        (c) => c.thread_type === 'group' && !c.left_at && (c.watch_fuel || c.watch_urea || c.watch_booking)
+      );
+      for (const g of groups) {
+        if (!isCurrent()) return;
+        await fetchGroupHistory(g.thread_id).catch(() => {});
+        await sleep(randomSafeDelayMs());
+      }
+    } catch (e) {
+      log(`Watched groups warning: ${e.message}`);
+    }
+    if (!isCurrent()) return;
+    // Messages saved but never read into the fuel log, and photos that failed while the network was down.
+    try {
+      const res = await backendRequest('POST', '/api/v1/fuel/catch-up', undefined, 60000);
+      if (res?.added || res?.photos) log(`Fuel catch-up: ${res.added} new rows, ${res.photos} photos read again`);
+    } catch (e) {
+      log(`Fuel catch-up warning: ${e.message}`);
+    }
   }
 
   /** Not connected any more: try again by ourselves, or say what the user has to do. */

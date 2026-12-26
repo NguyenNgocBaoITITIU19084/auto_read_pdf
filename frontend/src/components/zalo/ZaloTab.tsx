@@ -6,6 +6,7 @@ import { ZaloExpressionPanel } from './ZaloExpressionPanel';
 import { ZaloDrawingModal } from './ZaloDrawingModal';
 import { ZaloFeatureMenu } from './ZaloFeatureMenu';
 import { ZaloHeaderMenu } from './ZaloHeaderMenu';
+import { UnscannedFuelButton } from './UnscannedFuelButton';
 import { LabelDot, LabelFilter, LabelManager, LabelPills } from './ZaloLabels';
 import {
   ContactCardBlock,
@@ -67,7 +68,7 @@ import { useToast } from '../../context/ToastContext';
 import { useApp } from '../../context/AppContext';
 import { useImageQueue } from '../../context/ImageQueueContext';
 import { ImageBookingModal } from '../booking/ImageBookingModal';
-import { getBookingTasksApi, getFuelEntryForMessage, getZaloArchiveApi, readFuelMessageApi, setFuelWatchApi } from '../../services/api';
+import { getBookingTasksApi, getFuelEntryForMessage, getZaloArchiveApi, readFuelMessageApi, setFuelWatchApi, type UnscannedFuelPhoto } from '../../services/api';
 import { ZaloTemplateManager, type TemplateSelection } from './ZaloTemplateManager';
 import { QuickBookingList } from './QuickBookingList';
 import { BookingFillSearch } from './BookingFillSearch';
@@ -583,6 +584,10 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
           }
         }
         if (selectedThreadIdRef.current !== threadId) return;
+        // Opening a group also fills in what was missed while disconnected; the bridge announces new rows itself.
+        if (!silent && rows.length > 0 && conv?.thread_type === 'group' && bridgeState.status === 'connected') {
+          electronAPI?.zaloFetchGroupHistory?.(threadId).catch(() => {});
+        }
         if (silent) {
           // Keep older pages the user already scrolled through; only add what is new.
           setMessages((prev) => mergeMessages(prev, rows));
@@ -1398,6 +1403,17 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
     if (!bridgeState.uid || selectedThreadIdRef.current !== p.thread_id) return;
     focusRef.current = { threadId: p.thread_id, messageId: p.id, createdAt: p.created_at, pages: 0, accountUid: bridgeState.uid };
     void loadMessages(p.thread_id, selectedConv);
+  };
+
+  /** Open the chat of a photo that is in no fuel log yet, at that photo (see the focus effect). */
+  const openUnscanned = (p: UnscannedFuelPhoto) => {
+    if (selectedThreadIdRef.current === p.thread_id && messagesRef.current.some((x) => x.id === p.id)) {
+      jumpToMessage(p.id);
+      return;
+    }
+    focusRef.current = { threadId: p.thread_id, messageId: p.id, createdAt: p.created_at, pages: 0, accountUid: bridgeState.uid };
+    if (selectedThreadIdRef.current === p.thread_id) void loadMessages(p.thread_id, selectedConv);
+    else setSelectedThreadId(p.thread_id);
   };
 
   const handleMessageAction = async (m: ZaloMessage, action: MessageAction) => {
@@ -2390,6 +2406,8 @@ export const ZaloTab: React.FC<ZaloTabProps> = ({
             {(bookingSummary.in_progress > 0 || loadingReview) && <RefreshCw className="w-3 h-3 animate-spin" />}
           </button>
           )}
+
+          {loggedIn && !soloThreadId && <UnscannedFuelButton onOpen={openUnscanned} />}
 
           {bridgeState.status === 'connected' ? (
             <>

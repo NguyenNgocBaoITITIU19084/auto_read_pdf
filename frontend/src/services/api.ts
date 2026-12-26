@@ -1101,6 +1101,18 @@ export interface UnreadFuelPhoto {
   saved: boolean;
   source_available: boolean;
 }
+/** A photo of a watched chat that is in no fuel / urea log yet and waits for the user. */
+export interface UnscannedFuelPhoto {
+  id: number;
+  thread_id: string;
+  thread_name: string;
+  sender_name: string;
+  created_at: string;
+  product: FuelProduct;
+  reason: string;
+}
+export const getUnscannedFuelPhotos = async () =>
+  (await apiClient.get<UnscannedFuelPhoto[]>('/fuel/unscanned')).data;
 export const getUnreadFuelPhotos = async (scope?: { product?: FuelProduct }) =>
   (await apiClient.get<UnreadFuelPhoto[]>('/fuel/unread', { params: scope })).data;
 /** The figures the user reads on a photo the app could not: the photo then goes into a ticket like a read one. */

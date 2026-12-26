@@ -58,7 +58,8 @@ test('a refused login is tried a few times, a kicked session not at all', (t) =>
   assert.equal(r.failed('kicked'), false);
 });
 
-function setup(t, { login, backend = {} }) {
+function setup(t, { login, backend = {}, onMessage }) {
+  const posts = [];
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zalo-reconnect-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -93,13 +94,15 @@ function setup(t, { login, backend = {} }) {
     userDataDir: dir,
     backendRequest: async (method, url, body) => {
       if (method === 'POST' && url.endsWith('/session')) seen.sessions.push(body);
+      if (method === 'POST') posts.push({ url, body });
+      if (onMessage && /messages\/(incoming|outgoing)$/.test(url)) return onMessage(body);
       return backend[`${method} ${url}`] || {};
     },
     sendToRenderer() {}, showMainWindow() {}, isAppFocused: () => false, Notification, log() {}, ZaloClass: FakeZalo,
   });
   t.after(() => bridge.stop());
   const pass = async (ms) => { t.mock.timers.tick(ms); await flush(); };
-  return { bridge, seen, pass, last: () => seen.apis.at(-1).listener };
+  return { bridge, seen, pass, posts, last: () => seen.apis.at(-1).listener };
 }
 
 test('a lost connection comes back by itself, without fetching the contacts again', async (t) => {
@@ -254,4 +257,108 @@ test('silence only counts on a socket that has answered a ping', (t) => {
   t.mock.timers.tick(600000);
   assert.equal(mute.killed, 0);
   assert.equal(answered.killed, 1);
+});
+
+const chatMsg = (msgId, ts, extra = {}) => ({
+  type: 0, threadId: 'f1', isSelf: false, data: { msgId, uidFrom: 'f1', content: `tin ${msgId}`, msgType: 'webchat', ts: String(ts) }, ...extra,
+});
+
+test('every connection asks for the missed messages and saves them oldest first', async (t) => {
+  const { bridge, seen, pass, last, posts } = setup(t, {});
+  const restoring = bridge.restoreSession();
+  await flush();
+  await restoring;
+  const asked = [];
+  last().requestOldMessages = (type) => asked.push(type);
+  last().emit('connected');
+  assert.deepEqual(asked, []); // not before Zalo has set the connection up
+  last().emit('cipher_key', 'k');
+  assert.deepEqual(asked, [0, 1]);
+
+  last().emit('closed', 1006, '');
+  await flush();
+  await pass(2400);
+  assert.equal(seen.logins, 2);
+  last().requestOldMessages = (type) => asked.push(type);
+  last().emit('cipher_key', 'k');
+  assert.deepEqual(asked, [0, 1, 0, 1]);
+
+  last().emit('old_messages', [chatMsg('m2', 1700000060000, { isSelf: true }), chatMsg('m1', 1700000000000)], 0);
+  await flush();
+  const saved = posts.filter((p) => /messages\/(incoming|outgoing)$/.test(p.url));
+  assert.deepEqual(saved.map((p) => p.body.msg_id), ['m1', 'm2']);
+  assert.ok(saved.every((p) => p.body.is_history && p.body.created_at));
+  assert.match(saved[1].url, /outgoing$/);
+
+  // our own message under our real id is still ours, in the chat it was sent to
+  last().emit('old_messages', [chatMsg('m3', 1700000090000, { threadId: 'u1', data: { msgId: 'm3', uidFrom: 'u1', idTo: 'f1', content: 'x', ts: '1700000090000' } })], 0);
+  await flush();
+  assert.match(posts.at(-1).url, /outgoing$/);
+  assert.equal(posts.at(-1).body.thread_id, 'f1');
+});
+
+test('a message is offered again while the backend is away, but not when it is refused', async (t) => {
+  const answers = [new Error('fetch failed'), new Error('HTTP 500 for POST'), {}, new Error('HTTP 422 for POST')];
+  const { bridge, pass, last, posts } = setup(t, { onMessage: () => {
+    const a = answers.shift();
+    if (a instanceof Error) throw a;
+    return a;
+  } });
+  const restoring = bridge.restoreSession();
+  await flush();
+  await restoring;
+  const tries = () => posts.filter((p) => p.url.endsWith('/incoming')).length;
+  last().emit('message', chatMsg('m1', 1700000000000));
+  await flush();
+  assert.equal(tries(), 1);
+  await pass(1000);
+  await pass(3000);
+  assert.equal(tries(), 3);
+  last().emit('message', chatMsg('m2', 1700000000000));
+  await flush();
+  await pass(60000);
+  assert.equal(tries(), 4);
+});
+
+test('groups read for reports are filled in on connect, without being opened', async (t) => {
+  const items = [
+    { thread_id: 'g1', thread_type: 'group', watch_fuel: 1 },
+    { thread_id: 'g2', thread_type: 'group' },
+    { thread_id: 'g3', thread_type: 'group', watch_booking: 1 },
+  ];
+  const { bridge, seen, pass, last, posts } = setup(t, { backend: {
+    'GET /api/v1/zalo/conversations?limit=500': { items },
+    'GET /api/v1/zalo/conversations/g1': { last_message_at: '2023-11-01 00:00:00' },
+  } });
+  const restoring = bridge.restoreSession();
+  await flush();
+  await restoring;
+  const asked = [];
+  seen.apis.at(-1).getCloudMessage = async (id) => {
+    asked.push(id);
+    return { groupMsgs: [chatMsg(`m-${id}`, 1700000000000, { type: 1, threadId: id })] };
+  };
+  last().emit('cipher_key', 'k');
+  await flush();
+  await pass(3000);
+  assert.deepEqual(asked, ['g1', 'g3']);
+  await pass(3000);
+  assert.equal(posts.filter((p) => p.url === '/api/v1/fuel/catch-up').length, 1);
+  assert.equal(posts.find((p) => p.body?.msg_id === 'm-g1').body.unread_after, '2023-11-01 00:00:00');
+});
+
+test('opening a group fetches its newest messages once in a while', async (t) => {
+  const { bridge, seen, posts } = setup(t, {});
+  const restoring = bridge.restoreSession();
+  await flush();
+  await restoring;
+  let calls = 0;
+  seen.apis.at(-1).getCloudMessage = async () => {
+    calls += 1;
+    return { groupMsgs: [chatMsg('g1', 1700000000000, { type: 1, threadId: 'g' })] };
+  };
+  assert.deepEqual(await bridge.fetchGroupHistory('g'), { inserted: 1 });
+  assert.deepEqual(await bridge.fetchGroupHistory('g'), { inserted: 0 });
+  assert.equal(calls, 1);
+  assert.equal(posts.at(-1).body.thread_type, 'group');
 });

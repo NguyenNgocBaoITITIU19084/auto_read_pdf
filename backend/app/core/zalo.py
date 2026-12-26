@@ -213,6 +213,13 @@ def create_zalo_tables(conn: sqlite3.Connection) -> None:
         "WHERE recalled_at = '' AND content = ? AND zalo_msg_type IN ('36', '');",
         (SYNCED_RECALL_TEXT,),
     )
+    # Photos whose caption was once taken for a file name ("xe 51C-123.45"). Forgetting that the fuel log saw them
+    # lets its next sweep (a history sync, or the user's "read again") take the recent ones; older ones it skips.
+    if conn.execute("SELECT 1 FROM zalo_messages WHERE msg_type = 'file' AND zalo_msg_type = 'chat.photo' LIMIT 1;").fetchone():
+        if _table_exists(conn, "fuel_seen") and "purged" in _columns(conn, "fuel_seen"):
+            conn.execute("DELETE FROM fuel_seen WHERE purged = 0 AND message_id IN (SELECT id FROM zalo_messages "
+                         "WHERE msg_type = 'file' AND zalo_msg_type = 'chat.photo');")
+        conn.execute("UPDATE zalo_messages SET msg_type = 'image' WHERE msg_type = 'file' AND zalo_msg_type = 'chat.photo';")
     # Who has received / seen how far in each chat (the latest message each person reached).
     conn.execute("""
         CREATE TABLE IF NOT EXISTS zalo_receipts (
@@ -1034,6 +1041,7 @@ def record_message(
     status: str = "received",
     created_at: Optional[str] = None,
     is_history: bool = False,
+    unread_after: str = "",
     media_checksum: str = "",
     cli_msg_id: str = "",
     zalo_msg_type: str = "",
@@ -1048,6 +1056,11 @@ def record_message(
             "mentions_json": mentions_json, "call_json": call_json, "card_json": card_json}
     with _conn() as conn:
         uid = _active_uid(conn)
+        if is_history and msg_id and cli_msg_id:
+            # The phone sync stores a message without a global id under its cliMsgId: the same message, not a new one.
+            known = conn.execute("SELECT 1 FROM zalo_messages WHERE account_uid = ? AND thread_id = ? AND msg_id = ?;",
+                                 (uid, thread_id, cli_msg_id)).fetchone()
+            msg_id = cli_msg_id if known else msg_id
         if msg_id:
             dup = _rows(conn, "SELECT * FROM zalo_messages WHERE account_uid = ? AND msg_id = ?;", (uid, msg_id))
             if dup:
@@ -1069,7 +1082,11 @@ def record_message(
 
         preview = _preview(msg_type, content)
 
-        mark_unread = (direction == "in") and (not is_history)
+        # `unread_after`: the chat's last message time before this connection. An old message past it was missed while
+        # disconnected, so it is unread; without it (a first import) old messages only fill the history.
+        # The preview only ever moves forward.
+        newest = not is_history or now >= (str(existing[0].get("last_message_at") or "") if existing else "")
+        mark_unread = direction == "in" and (not is_history or bool(unread_after and now > unread_after))
         # An outgoing message names its sender (us), not the chat: never rename an existing chat from it.
         if direction == "out" and existing:
             display_name = ""
@@ -1107,10 +1124,10 @@ def record_message(
                     phone = COALESCE(NULLIF(?, ''), phone),
                     driver_id = COALESCE(driver_id, ?),
                     unread_count = unread_count + ?,
-                    last_message_preview = ?,
-                    last_message_at = ?,
-                    last_direction = ?,
-                    updated_at = ?
+                    last_message_preview = CASE WHEN ? THEN ? ELSE last_message_preview END,
+                    last_message_at = CASE WHEN ? THEN ? ELSE last_message_at END,
+                    last_direction = CASE WHEN ? THEN ? ELSE last_direction END,
+                    updated_at = CASE WHEN ? THEN ? ELSE updated_at END
                 WHERE account_uid = ? AND thread_id = ?;
                 """,
                 (
@@ -1119,10 +1136,10 @@ def record_message(
                     phone,
                     driver_id,
                     unread_delta,
-                    preview,
-                    now,
-                    direction,
-                    now,
+                    newest, preview,
+                    newest, now,
+                    newest, direction,
+                    newest, now,
                     uid,
                     thread_id,
                 ),

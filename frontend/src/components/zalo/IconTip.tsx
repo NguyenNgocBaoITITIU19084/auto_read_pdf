@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 interface Props {
-  /** What the icon means, shown on hover */
+  /** What the icon means, shown on hover ('' = no tooltip now) */
   tip: string;
   className: string;
   children: React.ReactNode;
@@ -32,9 +32,9 @@ export const IconTip: React.FC<Props> = ({ tip, className, children }) => {
   }, [at]);
 
   return (
-    <span ref={ref} title="" aria-label={tip} className={className} onMouseEnter={show} onMouseLeave={hide}>
+    <span ref={ref} title="" aria-label={tip || undefined} className={className} onMouseEnter={show} onMouseLeave={hide}>
       {children}
-      {at && createPortal(
+      {at && tip && createPortal(
         <span role="tooltip" style={{ left: at.left, top: at.top, maxWidth: MAX_WIDTH }}
           className="fixed z-[100] pointer-events-none px-2 py-1 rounded-md bg-slate-900/95 text-white text-[11px] font-medium leading-snug shadow-lg">
           {tip}

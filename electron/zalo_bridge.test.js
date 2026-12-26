@@ -372,3 +372,15 @@ test('a reaction carries its event id, whether its content is parsed (live) or a
   assert.deepEqual(_test.reactionItems(event(JSON.stringify(content)), 'me'), live);
   assert.deepEqual(_test.reactionItems(event('not json'), 'me'), []);
 });
+
+test('a photo stays a photo whatever its caption says', () => {
+  const kind = (content, msgType = 'chat.photo') =>
+    _test.parseIncomingMessage({ threadId: 't', data: { msgId: '1', msgType, content, ts: '1700000000000' } }).msg_type;
+  const href = 'https://photo-stal-1.zdn.vn/a/b.jpg';
+  assert.equal(kind({ href, title: 'phiếu xe 51C-123.45' }), 'image');
+  assert.equal(kind({ href, title: 'phiếu', params: JSON.stringify({ fileSize: '12' }) }), 'image');
+  assert.equal(kind({ href: 'https://photo-stal-1.zdn.vn/a/b', title: 'xe 51C-123.45' }), 'image');
+  assert.equal(kind(fileObj, 'share.file'), 'file');
+  // the phone sync gives a number for the type: the link's extension decides
+  assert.equal(_test.parseSyncedMessage({ msgType: '15', content: JSON.stringify({ href, title: 'xe 51C-123.45' }) }).msgType, 'image');
+});

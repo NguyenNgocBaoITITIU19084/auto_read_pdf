@@ -599,3 +599,77 @@ def test_typed_plate_puts_a_late_odo_in_its_truck_s_row(client):
     fp.assemble_ready(now="2026-12-16 11:00:00")
     [row] = _entries(client)["items"]
     assert (row["odo"], row["evidence"]) == (280618, [*_run_of, late])
+
+
+def test_reconnect_reads_what_was_missed_and_recent_failures_once_rested(client):
+    from backend.app.core import database as db
+    at = fp.now_vn_str()
+    ids = {k: _send(client, "pump", f"{at[:-2]}{n:02d}") for n, k in enumerate(
+        ("unseen", "download", "unreadable", "fresh", "no_key", "old", "skipped"))}
+    long_ago = "2020-01-01 00:00:00"
+    with db.get_connection() as conn:
+        conn.execute("UPDATE fuel_photos SET status='done', assembled=1")
+        # stored, but the live hook never got to it
+        conn.execute("DELETE FROM fuel_photos WHERE message_id=?", (ids["unseen"],))
+        conn.execute("DELETE FROM fuel_seen WHERE message_id=?", (ids["unseen"],))
+        for key, status, error, tried in (("download", "error", "Lỗi tải", long_ago), ("unreadable", "unread", "quota", long_ago),
+                                          ("fresh", "unread", "quota", at), ("no_key", "unread", fp.MSG_NO_KEY, long_ago),
+                                          ("old", "error", "Lỗi tải", long_ago), ("skipped", "skipped", "", long_ago)):
+            conn.execute("UPDATE fuel_photos SET status=?, error=?, updated_at=?, assembled=? WHERE message_id=?",
+                         (status, error, tried, int(key == "skipped"), ids[key]))
+        conn.execute("UPDATE fuel_photos SET created_at=? WHERE message_id=?", (long_ago, ids["old"]))
+    assert client.post("/api/v1/fuel/catch-up").json()["photos"] == 2
+    with db.get_connection() as conn:
+        queued = {r[0] for r in conn.execute("SELECT message_id FROM fuel_photos WHERE status='queued'")}
+    assert queued == {ids["unseen"], ids["download"], ids["unreadable"]}
+    assert client.post("/api/v1/fuel/catch-up").json()["photos"] == 0
+
+
+def test_unscanned_lists_failed_and_never_read_photos_only(client):
+    from backend.app.core import database as db
+    at = fp.now_vn_str()
+    failed, never, logged, purged, old = (_send(client, "pump", f"{at[:-2]}{n:02d}") for n in range(5))
+    with db.get_connection() as conn:
+        conn.execute("UPDATE fuel_photos SET status='error', error='Lỗi tải' WHERE message_id=?", (failed,))
+        conn.execute("UPDATE fuel_photos SET status='done', assembled=1 WHERE message_id=?", (logged,))
+        conn.execute("DELETE FROM fuel_photos WHERE message_id IN (?, ?, ?)", (never, purged, old))
+        conn.execute("UPDATE fuel_seen SET purged=1 WHERE message_id=?", (purged,))
+        conn.execute("UPDATE zalo_messages SET created_at='2020-01-01 00:00:00' WHERE id=?", (old,))
+    rows = client.get("/api/v1/fuel/unscanned").json()
+    assert [(r["id"], r["reason"]) for r in rows] == [(never, "Chưa được quét"), (failed, "Lỗi tải")]
+    assert rows[0]["thread_name"] == "Bảo vệ" and rows[0]["product"] == "diesel"
+    # a group with roles: a photo of someone without one is not a report
+    client.put("/api/v1/fuel/groups/guard/roles", json={"someone else": "guard"})
+    assert [r["id"] for r in client.get("/api/v1/fuel/unscanned").json()] == [failed]
+    client.post(f"/api/v1/fuel/unread/{failed}/skip")
+    assert client.get("/api/v1/fuel/unscanned").json() == []
+
+
+def test_unscanned_names_who_sent_each_photo(client):
+    from backend.app.core import database as db
+    at = fp.now_vn_str()
+    synced, mine = (_send(client, "pump", f"{at[:-2]}{n:02d}") for n in range(2))
+    client.post("/api/v1/zalo/people", json=[{"uid": "u9", "name": "Chú Ba"}])
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM fuel_photos WHERE message_id=?", (synced,))
+        # the phone sync stores a message with the sender's id only
+        conn.execute("UPDATE zalo_messages SET sender_id='u9', sender_name='' WHERE id=?", (synced,))
+        conn.execute("UPDATE zalo_messages SET direction='out' WHERE id=?", (mine,))
+        conn.execute("UPDATE fuel_photos SET status='error' WHERE message_id=?", (mine,))
+    names = {r["id"]: r["sender_name"] for r in client.get("/api/v1/fuel/unscanned").json()}
+    assert names == {synced: "Chú Ba", mine: "Bạn"}
+
+
+def test_unscanned_counts_only_groups_watched_now(client):
+    from backend.app.core import database as db
+    photo = _send(client, "pump", fp.now_vn_str())
+    with db.get_connection() as conn:
+        conn.execute("UPDATE fuel_photos SET status='error' WHERE message_id=?", (photo,))
+    ids = lambda: [r["id"] for r in client.get("/api/v1/fuel/unscanned").json()]
+    client.post("/api/v1/fuel/watch/guard", json={"watch": False})
+    assert ids() == []
+    client.post("/api/v1/fuel/watch/guard?product=urea", json={"watch": True})
+    assert ids() == [photo]
+    with db.get_connection() as conn:
+        conn.execute("UPDATE zalo_conversations SET thread_type='user' WHERE thread_id='guard'")
+    assert ids() == []

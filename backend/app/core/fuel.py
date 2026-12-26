@@ -24,7 +24,7 @@ from typing import Any, Optional
 
 from backend.app.core.fuel_reconciliation import ISSUERS, ROLES, SLOTS, SLOT_OF, reconcile
 from backend.app.services.fuel_photo_parser import ticket_key
-from backend.app.core.timezone import now_vn_str
+from backend.app.core.timezone import VN_TZ, now_vn_str
 from backend.app.services.fuel_parser import (clean_plate, fold, has_fuel_figures, looks_like_fuel_report,
                                                parse_fuel_message, parse_liters, product_text, split_products)
 from backend.app.services.fuel_photos import REPORT_GAP_MINUTES
@@ -162,6 +162,61 @@ def watched_threads(product: str = "diesel") -> list[dict]:
                            f"WHERE account_uid = ? AND thread_id IN ({','.join('?' * len(ids))});", (uid, *ids))
     known = {r["thread_id"]: r for r in rows}
     return [known.get(t) or {"thread_id": t, "display_name": "", "thread_type": "", "avatar": ""} for t in ids]
+
+
+def _name_senders(photos: list[dict]) -> None:
+    """`sender_name` as the chat shows it: a message synced from the phone comes without one, so it is looked up."""
+    from backend.app.core import zalo
+    if not photos:
+        return
+    with _conn() as conn:
+        msgs = {m["id"]: m for m in _rows(conn, f"""
+            SELECT m.id, m.direction, m.sender_id, m.sender_name FROM zalo_messages m
+            WHERE m.id IN ({','.join('?' * len(photos))});""", tuple(p["id"] for p in photos))}
+        zalo._attach_senders(conn, list(msgs.values()))
+    for p in photos:
+        m = msgs.get(p["id"], {})
+        p["sender_name"] = "Bạn" if m.get("direction") == "out" else m.get("sender_name") or p["sender_name"]
+
+
+# Photos never read are only reported this long: turning a chat on must not list months of old pictures.
+UNSCANNED_DAYS = 7
+
+
+def unscanned() -> list[dict]:
+    """The active account's photos in group chats watched for fuel or urea now that are in no log and wait for the user,
+    newest first: the ones that failed (until skipped in the fuel tab), and recent ones never read. Photos of people
+    without a role in a group that has roles are not reports, so they are left out."""
+    from backend.app.services import fuel_photos as fp
+    uid = _active_uid()
+    if not uid:
+        return []
+    threads = sorted({c["thread_id"] for p in PRODUCTS for c in watched_threads(p) if c["thread_type"] == "group"})
+    failed = [dict(p, product=product, reason=p["error"] or "Không đọc được ảnh")
+              for product in PRODUCTS for p in fp.unread_photos(product)
+              if p["account_uid"] == uid and p["source_available"] and p["thread_id"] in threads]
+    never = []
+    if threads:
+        since = (datetime.now(VN_TZ) - timedelta(days=UNSCANNED_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+        with _conn() as conn:
+            rows = _rows(conn, f"""
+                SELECT m.id, m.account_uid, m.thread_id, m.sender_id, m.sender_name, m.direction, m.created_at,
+                       COALESCE(NULLIF(c.display_name, ''), m.thread_id) AS thread_name
+                FROM zalo_messages m
+                LEFT JOIN zalo_conversations c ON c.account_uid = m.account_uid AND c.thread_id = m.thread_id
+                LEFT JOIN fuel_photos p ON p.message_id = m.id
+                LEFT JOIN fuel_seen s ON s.message_id = m.id
+                WHERE m.account_uid = ? AND m.thread_id IN ({','.join('?' * len(threads))}) AND m.msg_type = 'image'
+                  AND m.created_at >= ? AND m.recalled_at = '' AND p.message_id IS NULL AND COALESCE(s.purged, 0) = 0;
+            """, (uid, *threads, since))
+            for m in rows:
+                group, role = assignment(conn, m)
+                if (group and not role) or entry_for_message(conn, m["id"]):
+                    continue
+                never.append(dict(m, product=default_product(uid, m["thread_id"]), reason="Chưa được quét"))
+    _name_senders(failed + never)
+    keep = ("id", "thread_id", "thread_name", "sender_name", "created_at", "product", "reason")
+    return sorted(({k: r[k] for k in keep} for r in failed + never), key=lambda r: (r["created_at"], r["id"]), reverse=True)
 
 
 def set_watch(thread_id: str, watch: bool, product: str = "diesel") -> dict:

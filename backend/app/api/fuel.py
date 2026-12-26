@@ -183,6 +183,12 @@ def evidence_image(message_id: int):
     return Response(photo[1], media_type=photo[0], headers={"X-Content-Type-Options": "nosniff"})
 
 
+@router.get("/unscanned")
+def list_unscanned():
+    """Both logs together, for the alert button of the Zalo tab."""
+    return fuel.unscanned()
+
+
 @router.get("/unread")
 def list_unread(product: Product = "diesel"):
     return fuel_photos.unread_photos(product)
@@ -244,6 +250,14 @@ def watch_thread(thread_id: str, body: WatchIn, product: Product = "diesel"):
 def rescan():
     # photos nobody could read are tried again too (OCR, then Gemini)
     return {"added": fuel.sweep(reread=True), "photos": fuel_photos.requeue_failed()}
+
+
+@router.post("/catch-up")
+def catch_up():
+    """Called by the app each time Zalo reconnects: what the watched chats hold but was never read, and recent photos
+    that failed. Unlike /rescan it does not read again what was already judged not to be a report."""
+    return {"added": fuel.sweep(), "photos": fuel_photos.retry_recent_failed()}
+
 
 @router.get("/groups/{group_id}/roles")
 def get_roles(group_id: str):

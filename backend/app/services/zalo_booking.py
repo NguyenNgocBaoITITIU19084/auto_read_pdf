@@ -240,6 +240,10 @@ def history_counts(thread_id: str) -> dict:
     }
 
 
+# A missed message this recent is scanned like a live one.
+MISSED_DAYS = 3
+
+
 def _since(days: Optional[int]) -> str:
     """Message times are Vietnam wall-clock strings, so compare against one."""
     if not days:
@@ -273,12 +277,15 @@ def scan_history(thread_id: str, days: Optional[int]) -> int:
 # ---------------------------------------------------------------------------
 # Entry points from the message flow
 # ---------------------------------------------------------------------------
-def on_message(msg: Optional[dict], conversation: Optional[dict]) -> None:
-    """Called after a live message (incoming or the user's own) is stored, or when its link arrives later."""
+def on_message(msg: Optional[dict], conversation: Optional[dict], history: bool = False) -> None:
+    """Called after a live message (incoming or the user's own) is stored, or when its link arrives later.
+    `history`: a message missed while Zalo was disconnected; older ones wait for the user's "scan older files"."""
     try:
         if not msg or not conversation or not conversation.get("watch_booking"):
             return
         if not is_candidate(msg):
+            return
+        if history and str(msg.get("created_at") or "") < _since(MISSED_DAYS):
             return
         if get_scan(int(msg["id"])):
             return

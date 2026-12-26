@@ -39,6 +39,10 @@ RUN_GAP_MINUTES = REPORT_GAP_MINUTES
 QUIET_MINUTES = 2
 # Turning a chat on reads the photos of the last few days only (older ones stay unread, so no surprise AI bill)
 HISTORY_DAYS = 3
+# How long a failed photo rests before a reconnect reads it again. A failed download costs nothing; one that OCR and
+# Gemini both failed on costs a Gemini call each time, and the connection can drop often.
+RETRY_DOWNLOAD_MINUTES = 10
+RETRY_READ_MINUTES = 360
 GEMINI_GAP_SECONDS = 3.0
 IDLE_SECONDS = 30
 
@@ -227,6 +231,22 @@ def requeue_failed() -> int:
         conn.executemany("UPDATE fuel_photos SET status = 'queued', assembled=0, error = '' WHERE message_id = ?;", [(i,) for i in ids])
     kick()
     return len(ids)
+
+
+def retry_recent_failed() -> int:
+    """After Zalo reconnects: the last days' photos that could not be downloaded or read are read again, each only
+    after a rest. Photos the user skipped, or already in a row, are left alone."""
+    now = datetime.now(VN_TZ)
+    ago = lambda **t: (now - timedelta(**t)).strftime("%Y-%m-%d %H:%M:%S")
+    with db.get_connection() as conn:
+        count = conn.execute("""
+            UPDATE fuel_photos SET status = ?, error = '', updated_at = ?
+            WHERE assembled = 0 AND entry_id IS NULL AND created_at >= ?
+              AND ((status = ? AND updated_at <= ?) OR (status = ? AND error != ? AND updated_at <= ?));
+        """, (QUEUED, now_vn_str(), ago(days=HISTORY_DAYS), ERROR, ago(minutes=RETRY_DOWNLOAD_MINUTES),
+              UNREAD, MSG_NO_KEY, ago(minutes=RETRY_READ_MINUTES))).rowcount
+    kick()
+    return count
 
 
 def _in_log(rows: list[dict], product: str) -> list[dict]:
