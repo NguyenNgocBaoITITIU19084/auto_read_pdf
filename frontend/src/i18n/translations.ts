@@ -356,6 +356,10 @@ export const translations = {
         tileLate: "Đang trễ",
         tileTomorrow: "Cut-off ngày mai",
         tileVessels: "Tàu cắt máng hôm nay",
+        otherWork: "Việc khác đang chờ",
+        fuelLine: "Phiếu {product}: {waiting} chờ BV báo · {pending} chờ duyệt · {review} cần kiểm tra",
+        zaloLine: "Zalo: {pending} cuộc trò chuyện chờ xử lý · {unread} chưa đọc",
+        products: { diesel: "đổ dầu", urea: "đổ urê" },
         chipToday: "{count} hôm nay",
         chipLate: "{count} trễ",
         chipTomorrow: "{count} ngày mai",
@@ -571,6 +575,8 @@ export const translations = {
       loadFailed: "Không tải được danh sách mẫu",
     },
     common: {
+      savedFilters: { button: "Bộ lọc đã lưu", save: "Lưu", namePlaceholder: "Tên bộ lọc hiện tại", empty: "Chưa lưu bộ lọc nào. Đặt tên rồi bấm Lưu để giữ bộ lọc đang dùng.",
+        remove: "Xóa", hint: "Lưu và mở lại nhanh bộ lọc hay dùng (lưu trên máy này)" },
       relativeTime: { justNow: "Vừa xong", minutes: "{n} phút trước", hours: "{n} giờ trước", days: "{n} ngày trước" },
       all: "Tất cả",
       search: "Tìm kiếm...",
@@ -914,6 +920,14 @@ export const translations = {
         "Thời gian thêm": "Thời gian thêm",
         "Trạng thái": "Trạng thái"
       },
+      editStats: {
+        button: "Sửa tay", tooltip: "Trường nào của booking đọc từ file hay phải sửa tay, theo hãng tàu",
+        title: "Thống kê sửa tay", since: "Đếm từ {date}: chỉ các booking đọc từ file (PDF/ảnh) được thêm từ ngày này, và chỉ những lần anh bấm Lưu trong ô sửa booking.",
+        caveat: "Sửa tay không phải lúc nào cũng là đọc sai: hãng tàu đổi tàu hay đổi cut-off cũng tính. Chỗ sửa trong cửa sổ duyệt trước khi lưu lần đầu chưa được đếm.",
+        read: "Đã đọc", edited: "Có sửa", rate: "Tỷ lệ sửa", carrier: "Hãng tàu", noCarrier: "(chưa rõ hãng)", field: "Trường",
+        bookings: "booking", empty: "Chưa có booking nào đọc từ file kể từ khi bắt đầu đếm.", noEdits: "Chưa có lần sửa tay nào.",
+        byField: "Theo trường", byCarrier: "Theo hãng tàu", error: "Không tải được thống kê",
+      },
       tasks: {
         button: "Việc hôm nay",
         buttonTooltip: "Booking chưa hạ bãi có cut-off đã qua, hôm nay hoặc ngày mai — sao chép cả danh sách gửi nhóm",
@@ -990,7 +1004,10 @@ export const translations = {
         filterReturnCy: "Nơi hạ bãi",
         onlyLate: "Chỉ booking trễ",
         filtersActive: "Đang lọc {count} điều kiện",
-        clearFilters: "Xóa lọc"
+        clearFilters: "Xóa lọc",
+        exportIcs: "Tải lịch (.ics)",
+        exportIcsHint: "Tải hạn cut-off của các booking đang hiện trong tuần thành file lịch để mở bằng Outlook hoặc điện thoại (nhắc trước 2 giờ). Đây là hạn cut-off, không phải lịch hẹn giao hàng.",
+        icsName: "Cut-off booking",
       },
       noteQuick: {
         title: "Thêm ghi chú",
@@ -1616,7 +1633,7 @@ export const translations = {
         lPer100: "L/100km", sender: "Người báo", source: "Nguồn", note: "Ghi chú", warnings: "Cần xem", raw: "Tin nhắn gốc",
         month: "Tháng", fills: "Số lần đổ", odoRange: "ODO đầu – cuối", status: "Trạng thái",
         unitPrice: "Đơn giá chưa VAT (đ/lít)", vatRate: "VAT (%)", costNet: "Tiền chưa VAT (đ)", costVat: "Tiền VAT (đ)",
-        costTotal: "Thành tiền (đ)",
+        costTotal: "Thành tiền (đ)", costPerKm: "đ/km (gồm VAT)",
       },
       prices: {
         button: "Đơn giá", title: "Đơn giá dầu", hint: "Mỗi giá áp dụng từ ngày đã chọn cho đến khi có giá mới. Mỗi lần đổ lấy giá đang áp dụng vào ngày đổ. Sửa hoặc xóa một giá sẽ tính lại tiền của mọi lần đổ trong khoảng đó.",
@@ -2548,6 +2565,10 @@ export const translations = {
         tileLate: "Late",
         tileTomorrow: "Cut-offs tomorrow",
         tileVessels: "Vessels closing today",
+        otherWork: "Other work waiting",
+        fuelLine: "{product} tickets: {waiting} awaiting the guard · {pending} to approve · {review} to check",
+        zaloLine: "Zalo: {pending} chats waiting · {unread} unread",
+        products: { diesel: "Fuel", urea: "Urea" },
         chipToday: "{count} today",
         chipLate: "{count} late",
         chipTomorrow: "{count} tomorrow",
@@ -2763,6 +2784,8 @@ export const translations = {
       loadFailed: "Could not load the templates",
     },
     common: {
+      savedFilters: { button: "Saved filters", save: "Save", namePlaceholder: "Name for the current filter", empty: "No saved filters yet. Type a name and press Save to keep the current filter.",
+        remove: "Remove", hint: "Save and reopen filters you use often (kept on this computer)" },
       relativeTime: { justNow: "Just now", minutes: "{n} min ago", hours: "{n} h ago", days: "{n} days ago" },
       all: "All",
       search: "Search...",
@@ -3106,6 +3129,14 @@ export const translations = {
         "Thời gian thêm": "Added",
         "Trạng thái": "Status"
       },
+      editStats: {
+        button: "Manual edits", tooltip: "Which fields of bookings read from a file are fixed by hand, per carrier",
+        title: "Manual edit stats", since: "Counting since {date}: only bookings read from a file (PDF/photo) added since then, and only saves from the booking edit form.",
+        caveat: "An edit is not always a misread: a carrier changing the vessel or cut-off counts too. Corrections in the review window before the first save are not counted.",
+        read: "Read", edited: "Edited", rate: "Edit rate", carrier: "Carrier", noCarrier: "(no carrier)", field: "Field",
+        bookings: "bookings", empty: "No bookings read from a file since counting began.", noEdits: "No manual edits yet.",
+        byField: "By field", byCarrier: "By carrier", error: "Could not load the stats",
+      },
       tasks: {
         button: "Today's work",
         buttonTooltip: "Bookings not gated in whose cut-off has passed, is today or tomorrow — copy the whole list for the team",
@@ -3180,7 +3211,9 @@ export const translations = {
         filterCarrier: "Shipping line",
         filterStatus: "Status",
         filterReturnCy: "Return CY",
-        onlyLate: "Late only",
+        onlyLate: "Late only", exportIcs: "Download calendar (.ics)",
+        exportIcsHint: "Save the cut-offs of the bookings shown this week as a calendar file for Outlook or a phone (reminder 2 hours before). These are cut-off deadlines, not delivery appointments.",
+        icsName: "Booking cut-offs",
         filtersActive: "{count} filter(s) on",
         clearFilters: "Clear filters"
       },
@@ -3808,7 +3841,7 @@ export const translations = {
         lPer100: "L/100km", sender: "Reported by", source: "Source", note: "Note", warnings: "To check", raw: "Original message",
         month: "Month", fills: "Fills", odoRange: "ODO first – last", status: "Status",
         unitPrice: "Unit price before VAT (VND/L)", vatRate: "VAT (%)", costNet: "Cost before VAT (VND)", costVat: "VAT (VND)",
-        costTotal: "Cost (VND)",
+        costTotal: "Cost (VND)", costPerKm: "VND/km (incl. VAT)",
       },
       prices: {
         button: "Prices", title: "Fuel prices", hint: "Each price applies from its date until the next price. Every fill uses the price in effect on the day it was filled. Editing or removing a price recalculates every fill it covers.",

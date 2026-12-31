@@ -644,6 +644,9 @@ def init_db():
 
         from backend.app.core.zalo import clear_automatic_pending_marks
         clear_automatic_pending_marks(conn)
+        # Manual edits of bookings read from a file (core/booking_edits.py); counting starts the first time this runs
+        from backend.app.core.booking_edits import create_table as create_booking_edits
+        create_booking_edits(conn)
 
         # Vessels looked up before this feature existed already know their cut-off: fill it in once at startup
         try:
@@ -2721,6 +2724,26 @@ def scan_cutoff_reminders(now: datetime | None = None, col_ids: list[int] | None
     return created
 
 
+def _brief_extras() -> dict:
+    """The rest of the day's work for the brief: open fuel / urea tickets and Zalo chats waiting. Each part is read on
+    its own, so one failing leaves the brief and the other part as they are."""
+    out: dict = {"fuel": {}, "zalo": None}
+    try:
+        from backend.app.core import fuel
+        out["fuel"] = {p: fuel.work_counts(p) for p in fuel.PRODUCTS}
+    except Exception as e:
+        logger.error(f"Morning brief: fuel counts failed: {e}", exc_info=True)
+    try:
+        from backend.app.core import zalo
+        session = zalo.get_session()
+        if session.get("status") == "connected" and session.get("uid"):
+            counts = zalo.list_conversations(limit=1)["counts"]
+            out["zalo"] = {"pending": int(counts.get("pending", 0)), "unread": int(counts.get("unread", 0))}
+    except Exception as e:
+        logger.error(f"Morning brief: Zalo counts failed: {e}", exc_info=True)
+    return out
+
+
 def maybe_send_morning_brief(now: datetime | None = None, col_ids: list[int] | None = None) -> bool:
     """Once a day, from the brief time (default 07:30) for BRIEF_WINDOW_HOURS: today's open cut-offs, the late ones,
     tomorrow's and the vessels closing today, over every collection (broken down per collection when several have
@@ -2761,6 +2784,13 @@ def maybe_send_morning_brief(now: datetime | None = None, col_ids: list[int] | N
                                                     "tomorrow": 0})[key] += 1
     summary = (f"{len(todays)} cut-off hôm nay · {len(late)} trễ · {len(tomorrows)} ngày mai · "
                f"{len(closing_today)} tàu cắt máng hôm nay")
+    extras = _brief_extras()
+    for product, word in (("diesel", "dầu"), ("urea", "urê")):
+        c = extras["fuel"].get(product)
+        if c and (open_ := c["waiting"] + c["pending"] + c["review"]):
+            summary += f" · {open_} phiếu {word} đang chờ"
+    if extras["zalo"] and extras["zalo"]["pending"]:
+        summary += f" · {extras['zalo']['pending']} chat Zalo chờ xử lý"
     detail = {
         "date": today.strftime("%d/%m/%Y"), "today": len(todays), "late": len(late), "tomorrow": len(tomorrows),
         "vessels_today": len(closing_today),
@@ -2768,6 +2798,8 @@ def maybe_send_morning_brief(now: datetime | None = None, col_ids: list[int] | N
                    "vessel": b.get("vessel") or "", "collection": names.get(b["collection_id"], "")}
                   for b in todays[:BRIEF_LIST_LIMIT]],
         "collections": list(per_col.values()) if len(per_col) > 1 else [],
+        # open fuel / urea tickets ({product: {waiting, pending, review}}) and Zalo chats (None: not connected)
+        **extras,
     }
     stamp_now = now.replace(tzinfo=None)
     with get_connection() as conn:

@@ -163,3 +163,17 @@ def test_no_prices_means_no_cost_anywhere(client):
     s = client.get("/api/v1/fuel/stats").json()
     assert s["total"]["cost_total"] is None and s["total"]["unpriced"] == 1
     assert s["by_truck"][0]["cost_total"] is None
+
+
+def test_cost_per_km_counts_only_fills_with_an_interval_and_a_price(client):
+    _price(client, "2026-12-05", 20000, vat_rate=0)
+    _fill(client, "2026-12-01 08:00:00", 100, odo=1000)  # first fill: no interval; also before any price
+    _fill(client, "2026-12-03 08:00:00", 50, odo=1500)   # interval 500 km but no price
+    _fill(client, "2026-12-06 08:00:00", 60, odo=2000)   # interval 500 km, 1.200.000 đ
+    _fill(client, "2026-12-08 08:00:00", 40, odo=2200)   # interval 200 km, 800.000 đ
+    _fill(client, "2026-12-09 08:00:00", 30, plate="51D-678.90", odo=500)  # first fill, priced, no interval
+    s = client.get("/api/v1/fuel/stats").json()
+    truck = {t["truck"]: t for t in s["by_truck"]}
+    assert truck["51C-123.45"]["cost_per_km"] == round(2_000_000 / 700)
+    assert truck["51D-678.90"]["cost_per_km"] is None
+    assert s["total"]["cost_per_km"] == round(2_000_000 / 700)

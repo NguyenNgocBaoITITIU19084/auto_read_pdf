@@ -1838,6 +1838,12 @@ def notify_reviews() -> list[int]:
     return added
 
 
+def work_counts(product: str = "diesel") -> dict:
+    """Tickets still open in one log, whatever their date: waiting for the guard, to approve, to check."""
+    rows = _derived(product)
+    return {key: sum(1 for r in rows if ENTRY_VIEWS[key](r)) for key in ("waiting", "pending", "review")}
+
+
 def review_count(product: str = "diesel") -> int:
     return sum(1 for r in _derived(product) if r["needs_review"] or (r["status"] == "new" and r["stage"] == "filled"))
 
@@ -1866,7 +1872,9 @@ def _cost_totals(rows: list[dict]) -> dict:
 def _summarize_fills(all_rows: list[dict], rows: list[dict]) -> dict:
     def bucket() -> dict:
         return {"fills": 0, "liters": 0.0, "km": 0, "liters_measured": 0.0, "odo_min": None, "odo_max": None,
-                "cost_net": None, "cost_vat": None, "cost_total": None, "unpriced": 0}
+                "cost_net": None, "cost_vat": None, "cost_total": None, "unpriced": 0,
+                # đ/km: the cost (with VAT) of the fills that have both an interval and a price, over those km
+                "cost_measured": 0, "km_costed": 0}
 
     def add_cost(b: dict, r: dict) -> None:
         if r.get("cost_total") is None:
@@ -1894,6 +1902,9 @@ def _summarize_fills(all_rows: list[dict], rows: list[dict]) -> dict:
             if by_id.get(r["id"]) and r["liters"] is not None:
                 b["km"] += by_id[r["id"]]
                 b["liters_measured"] += r["liters"]
+                if r.get("cost_total") is not None:
+                    b["km_costed"] += by_id[r["id"]]
+                    b["cost_measured"] += r["cost_total"]
             if r["odo"] is not None:
                 b["odo_min"] = r["odo"] if b["odo_min"] is None else min(b["odo_min"], r["odo"])
                 b["odo_max"] = r["odo"] if b["odo_max"] is None else max(b["odo_max"], r["odo"])
@@ -1904,6 +1915,7 @@ def _summarize_fills(all_rows: list[dict], rows: list[dict]) -> dict:
             "l_per_100km": round(b["liters_measured"] / b["km"] * 100, 2) if b["km"] else None,
             "odo_min": b["odo_min"], "odo_max": b["odo_max"],
             **{k: b[k] for k in (*COSTS, "unpriced")},
+            "cost_per_km": round(b["cost_measured"] / b["km_costed"]) if b["km_costed"] else None,
         }
 
     by_month = [out(t, b, m) for (t, m), b in sorted(months.items())]
@@ -1915,6 +1927,8 @@ def _summarize_fills(all_rows: list[dict], rows: list[dict]) -> dict:
         all_b["km"] += b["km"]
         all_b["liters_measured"] += b["liters_measured"]
         all_b["unpriced"] += b["unpriced"]
+        all_b["cost_measured"] += b["cost_measured"]
+        all_b["km_costed"] += b["km_costed"]
         for k in COSTS:
             if b[k] is not None:
                 all_b[k] = (all_b[k] or 0) + b[k]

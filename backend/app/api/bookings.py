@@ -14,6 +14,7 @@ from backend.app.core.database import (
     BOOKING_TRASH_KEEP_DAYS, BOOKING_STATUSES, set_booking_status, get_booking_status_counts,
     get_bookings_calendar, get_booking_links,
 )
+from backend.app.core import booking_edits
 from backend.app.schemas.models import BatchIdsRequest
 from backend.app.services.port_templates import PORT_TEMPLATES, export_port_template, sheet_grid
 from backend.app.services.extractor import (
@@ -390,6 +391,11 @@ def delete_trashed_bookings_now(req: BatchDeleteRequest):
     logger.info(f"Permanently deleted {deleted} booking(s) from the trash")
     return {"status": "success", "deleted": deleted}
 
+@router.get("/edit-stats")
+def booking_edit_stats(collection_id: Optional[int] = Query(None)):
+    """How often each field of bookings read from a file is fixed by hand, per carrier (core/booking_edits.py)."""
+    return booking_edits.stats(collection_id)
+
 @router.put("/{booking_id}")
 def edit_booking(booking_id: int, req: UpdateBookingRequest):
     data, errors = normalize_manual_booking(req.booking, require_identity=False)
@@ -404,6 +410,10 @@ def edit_booking(booking_id: int, req: UpdateBookingRequest):
         raise HTTPException(status_code=400, detail="Cần nhập ít nhất Booking No hoặc Tàu (Vessel)")
     item = update_booking(booking_id, data)
     col_id = get_booking_collection_id(booking_id)
+    try:
+        booking_edits.record(current[0], data, col_id)
+    except Exception:
+        logger.exception("Could not log the manual edit of booking %s", booking_id)
     warnings = _duplicate_warnings(col_id, merged_no, booking_id) if col_id is not None else []
     logger.info(f"Booking updated id={booking_id} fields={sorted(data.keys())}")
     return {"status": "success", "item": item, "warnings": warnings}

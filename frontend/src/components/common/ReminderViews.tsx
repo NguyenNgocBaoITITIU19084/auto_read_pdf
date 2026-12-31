@@ -249,6 +249,24 @@ export const MorningBriefDetail: React.FC<{ item: AppNotification }> = ({ item }
         {more > 0 && <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{tf(r.more, { count: more })}</p>}
       </div>
 
+      {(() => {
+        const fuel = info.fuel || {};
+        const lines = (['diesel', 'urea'] as const).flatMap((p) => {
+          const c = fuel[p];
+          return c && c.waiting + c.pending + c.review > 0 ? [tf(r.fuelLine, { product: r.products[p], ...c })] : [];
+        });
+        const zalo = info.zalo;
+        if (zalo && (zalo.pending || zalo.unread)) lines.push(tf(r.zaloLine, zalo));
+        return lines.length > 0 && (
+          <div>
+            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5">{r.otherWork}</div>
+            <ul className="space-y-1 rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700 dark:border-slate-700 dark:text-slate-200">
+              {lines.map((l) => <li key={l}>{l}</li>)}
+            </ul>
+          </div>
+        );
+      })()}
+
       {(info.collections || []).length > 0 && (
         <div>
           <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5">{r.perCollection}</div>

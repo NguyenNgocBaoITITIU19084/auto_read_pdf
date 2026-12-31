@@ -37,6 +37,8 @@ export function FuelOverview({ fuel, open }: {
     [F.stats.distance, number.format(total.km), 'km'],
     [F.stats.average, total.l_per_100km == null ? F.stats.insufficient : number.format(total.l_per_100km),
       total.l_per_100km == null ? '' : 'L/100 km'],
+    [F.stats.cost, total.cost_total == null ? F.stats.noPrice : number.format(total.cost_total), total.cost_total == null ? '' : 'đ',
+      total.cost_per_km == null ? '' : `${number.format(total.cost_per_km)} đ/km`],
   ];
   return <section aria-label={labels.title} className={`${card} tabular-nums`}>
     <header className="flex flex-wrap items-center gap-3 px-4 py-3">
@@ -58,12 +60,16 @@ export function FuelOverview({ fuel, open }: {
         {labels.open}<ArrowRight className="h-4 w-4" />
       </button>
     </header>
-    <dl className="grid grid-cols-2 gap-y-2 border-y border-slate-100 bg-slate-50/70 py-3 dark:border-slate-800 dark:bg-slate-800/40 md:grid-cols-4">
-      {metrics.map(([label, value, unit]) => <div key={label} className="border-slate-200 px-4 even:border-l dark:border-slate-700 md:border-l md:first:border-l-0">
+    <dl className="grid grid-cols-2 gap-y-2 border-y border-slate-100 bg-slate-50/70 py-3 dark:border-slate-800 dark:bg-slate-800/40 md:grid-cols-5">
+      {metrics.map(([label, value, unit, sub]) => <div key={label} className="border-slate-200 px-4 even:border-l dark:border-slate-700 md:border-l md:first:border-l-0">
         <dt className="text-xs text-slate-500 dark:text-slate-400">{label}</dt>
         <dd className="mt-1 text-lg font-bold">{value} <span className="text-xs font-medium text-slate-500 dark:text-slate-400">{unit}</span></dd>
+        {sub && <dd className="text-[11px] text-slate-500 dark:text-slate-400">{sub}</dd>}
       </div>)}
     </dl>
+    {!!total.unpriced && <p role="status" className="border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+      {F.stats.unpriced.replace('{count}', number.format(total.unpriced))}
+    </p>}
     {total.fills ? <div className="grid gap-5 p-4 lg:grid-cols-[minmax(0,2fr)_minmax(260px,1fr)]">
       <div className="min-w-0">
         <h3 className="text-xs font-semibold">{F.summary.byDay}</h3>

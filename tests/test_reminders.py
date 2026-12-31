@@ -125,6 +125,29 @@ def test_morning_brief_once_a_day_in_its_window(col_id):
     assert note["new_value"].startswith("2 cut-off hôm nay · 1 trễ · 1 ngày mai")
 
 
+def test_morning_brief_counts_open_fuel_tickets_and_zalo(col_id, monkeypatch):
+    from backend.app.core import fuel, zalo
+    counts = {"diesel": {"waiting": 2, "pending": 1, "review": 1}, "urea": {"waiting": 0, "pending": 0, "review": 0}}
+    monkeypatch.setattr(fuel, "work_counts", lambda p: counts[p])
+    monkeypatch.setattr(zalo, "get_session", lambda: {"status": "connected", "uid": "u1"})
+    monkeypatch.setattr(zalo, "list_conversations", lambda limit=1: {"counts": {"pending": 3, "unread": 5}})
+    assert db.maybe_send_morning_brief(at(24, 8, 0), [col_id]) is True
+    note = [n for n in _notes(cd.MORNING_BRIEF) if n["entity_key"] == "brief|2026-11-24"][0]
+    assert note["detail"]["fuel"] == counts
+    assert note["detail"]["zalo"] == {"pending": 3, "unread": 5}
+    assert note["new_value"].endswith("· 4 phiếu dầu đang chờ · 3 chat Zalo chờ xử lý")
+
+
+def test_morning_brief_without_fuel_work_or_zalo(col_id, monkeypatch):
+    from backend.app.core import fuel, zalo
+    monkeypatch.setattr(fuel, "work_counts", lambda p: {"waiting": 0, "pending": 0, "review": 0})
+    monkeypatch.setattr(zalo, "get_session", lambda: {"status": "disconnected"})
+    assert db.maybe_send_morning_brief(at(25, 8, 0), [col_id]) is True
+    note = [n for n in _notes(cd.MORNING_BRIEF) if n["entity_key"] == "brief|2026-11-25"][0]
+    assert note["detail"]["zalo"] is None
+    assert note["new_value"].endswith("tàu cắt máng hôm nay")
+
+
 def test_morning_brief_follows_its_time_and_toggle(col_id):
     db.set_notification_settings(cd.ALL_KINDS, True, "09:15")
     assert db.maybe_send_morning_brief(at(22, 8, 0), [col_id]) is False

@@ -16,6 +16,12 @@ import { RowContextMenu, useRowContextMenu, type MenuItem } from '../common/RowC
 import { Modal } from '../common/Modal';
 import { Switch } from '../common/Switch';
 import { ExportModal } from '../common/ExportModal';
+import { SavedFilters } from '../common/SavedFilters';
+
+type FuelSavedFilter = {
+  period: { month: string } | { days: 1 | 7 | 30 } | { from: string; to: string };
+  truck?: string; sender?: string; manual?: string; role?: string; q?: string; filter?: FuelView;
+};
 import { ZaloConvAvatar } from '../zalo/ZaloGroupAvatar';
 import { FuelGroupRoles, roleLabels } from './FuelGroupRoles';
 import { FuelStatistics } from './FuelStatistics';
@@ -354,7 +360,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
       { key: 'STT', label: t.common.stt }, { key: 'truck', label: F.cols.truck }, { key: 'month', label: F.cols.month },
       { key: 'fills', label: F.cols.fills }, { key: 'liters', label: F.cols.liters }, { key: 'km', label: F.cols.km },
       { key: 'lPer100', label: F.cols.lPer100 }, { key: 'costNet', label: F.cols.costNet }, { key: 'costVat', label: F.cols.costVat },
-      { key: 'costTotal', label: F.cols.costTotal }, { key: 'odoRange', label: F.cols.odoRange },
+      { key: 'costTotal', label: F.cols.costTotal }, { key: 'costPerKm', label: F.cols.costPerKm }, { key: 'odoRange', label: F.cols.odoRange },
     ]), [view, F, t.common.stt]);
   const exportRows = useMemo(() => {
     if (!exportOpen) return [];
@@ -369,7 +375,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
     const line = (r: FuelStatRow, i: number | string, label?: string) => ({
       STT: i, truck: label ?? (r.truck || F.noTruck), month: monthLabel(r.month) || (month ? monthLabel(month) : F.allTime),
       fills: r.fills, liters: r.liters, km: r.km, lPer100: r.l_per_100km ?? '',
-      costNet: r.cost_net ?? '', costVat: r.cost_vat ?? '', costTotal: r.cost_total ?? '',
+      costNet: r.cost_net ?? '', costVat: r.cost_vat ?? '', costTotal: r.cost_total ?? '', costPerKm: r.cost_per_km ?? '',
       odoRange: r.odo_min != null ? `${num(r.odo_min)} – ${num(r.odo_max)}` : '',
     });
     const out: Record<string, string | number>[] = (stats?.by_month ?? []).map((r, i) => line(r, i + 1));
@@ -521,6 +527,25 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
           {!moreFilters && (dateFrom || dateTo) && (dateFrom === dateTo ? [dateFrom] : [dateFrom, dateTo]).map(day => day ? day.split('-').reverse().join('/') : '…').join(' – ')}
           {extraFilters > 0 && ` (${extraFilters})`}
         </button>
+        <SavedFilters<FuelSavedFilter>
+          storageKey={`${product}_saved_filters`}
+          labels={t.common.savedFilters}
+          canSave={!!(rollingDays || dateFrom || dateTo || truck || sender || manual || role || query.trim() || filter !== 'all')}
+          current={{ period, truck, sender, manual, role, q: query.trim(), filter }}
+          describe={(f) => ['days' in f.period ? `${f.period.days} ngày` : 'month' in f.period ? f.period.month.split('-').reverse().join('/')
+            : [f.period.from, f.period.to].filter(Boolean).join(' – '), f.truck, f.sender, f.q && `"${f.q}"`].filter(Boolean).join(' · ')}
+          onApply={(f) => {
+            setPeriod(f.period);
+            setTruck(f.truck ?? '');
+            setSender(f.sender ?? '');
+            setManual(f.manual ?? '');
+            setRole(f.role ?? '');
+            setQuery(f.q ?? '');
+            setFilter(f.filter ?? 'all');
+            setPage(1);
+            setSelectedId(null);
+          }}
+        />
         <button type="button" onClick={clearFilters}
           disabled={!month && !dateFrom && !dateTo && !truck && !sender && !manual && !role && !query && filter === 'all'}
           className="px-2 py-1 text-xs font-semibold text-sky-700 hover:underline disabled:text-slate-400 disabled:no-underline dark:text-sky-300">

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
-  UploadCloud, Search, RefreshCw, Trash2, FileSpreadsheet,
+  UploadCloud, Search, RefreshCw, Trash2, FileSpreadsheet, PencilRuler,
   SlidersHorizontal, Eye, Copy, FileText, Sparkles, Ship, Layers, Pencil, Plus, Smartphone, StickyNote, Loader2,
   ArchiveRestore, ListChecks, EyeOff, CalendarClock
 } from 'lucide-react';
@@ -54,6 +54,12 @@ import { useVirtualRows } from '../../hooks/useVirtualRows';
 import { tf } from '../../services/i18nFormat';
 import type { TabId } from '../common/Tabs';
 import { identifyBookingFile, isEditableTarget } from './clipboard';
+import { SavedFilters } from '../common/SavedFilters';
+import { BookingEditStatsModal } from './BookingEditStats';
+
+type BookingSavedFilter = {
+  q?: string; field?: string; carriers?: string[]; statuses?: string[]; return_cys?: string[]; hide_closed?: boolean;
+};
 
 /** Files pasted anywhere in the app (routed here by App's global paste handler). */
 export interface BookingPasteRequest {
@@ -297,6 +303,7 @@ export const BookingTab: React.FC<BookingTabProps> = ({
   const confirm = useConfirm();
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery || '');
   const [searchField, setSearchField] = useState('all');
+  const [editStatsOpen, setEditStatsOpen] = useState(false);
   // Column sort (server side; default newest first) and the carrier column filter
   const { sort, toggleSort, sortDirOf } = useTableSort('booking_sort');
   const [carrierFilter, setCarrierFilter] = useState<string[]>([]);
@@ -737,6 +744,9 @@ export const BookingTab: React.FC<BookingTabProps> = ({
     weekdays: t.booking.calendar.weekdays,
     summary: t.booking.calendar.summary,
     lateSummary: t.booking.calendar.lateSummary,
+    exportIcs: t.booking.calendar.exportIcs,
+    exportIcsHint: t.booking.calendar.exportIcsHint,
+    icsName: t.booking.calendar.icsName,
     undated: t.booking.calendar.undated,
     empty: t.booking.calendar.empty,
     allDay: t.booking.calendar.allDay,
@@ -1070,6 +1080,21 @@ export const BookingTab: React.FC<BookingTabProps> = ({
         {/* Table / calendar and the done-cancelled toggle, right after the search */}
         <div className="flex items-center gap-2 shrink-0">
           <ViewToggle view={view} onChange={setView} labels={t.booking.calendar} />
+          <SavedFilters<BookingSavedFilter>
+            storageKey="booking_saved_filters"
+            labels={t.common.savedFilters}
+            canSave={!!(searchQuery.trim() || carrierFilter.length || statusFilter.length || returnCyFilter.length)}
+            current={{ q: searchQuery, field: searchField, carriers: carrierFilter, statuses: statusFilter, return_cys: returnCyFilter, hide_closed: hideClosed }}
+            describe={(f) => [f.q && `"${f.q}"`, ...(f.carriers ?? []), ...(f.statuses ?? []).map((s) => t.booking.status.labels?.[s as BookingStatus] ?? s), ...(f.return_cys ?? [])].filter(Boolean).join(' · ')}
+            onApply={(f) => {
+              setSearchQuery(f.q ?? '');
+              setSearchField(f.field || 'all');
+              setCarrierFilter(f.carriers ?? []);
+              setStatusFilter(f.statuses ?? []);
+              setReturnCyFilter(f.return_cys ?? []);
+              if (typeof f.hide_closed === 'boolean') setHideClosed(f.hide_closed);
+            }}
+          />
           <Tooltip content={hideClosed ? t.booking.status.hideClosedTooltip : t.booking.status.showClosedTooltip}>
             <button
               type="button"
@@ -1181,6 +1206,17 @@ export const BookingTab: React.FC<BookingTabProps> = ({
               </button>
             </Tooltip>
           )}
+
+          <Tooltip content={t.booking.editStats.tooltip}>
+            <button
+              onClick={() => setEditStatsOpen(true)}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors"
+            >
+              <PencilRuler className="w-3.5 h-3.5" />
+              <span>{t.booking.editStats.button}</span>
+            </button>
+          </Tooltip>
+          {editStatsOpen && <BookingEditStatsModal collectionId={activeCollection?.id} onClose={() => setEditStatsOpen(false)} />}
 
           {onNavigateTab && (
             <Tooltip content={t.booking.tasks.buttonTooltip}>

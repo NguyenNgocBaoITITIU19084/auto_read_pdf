@@ -1,6 +1,6 @@
 import axios from 'axios';
 import {
-  Collection, Booking, BookingLinks, BookingStatus, ExportColumn, ExportTab, ExportTemplate, ImportTab, ImportMode, ImportPreview, ImportCommitResult, VesselSchedule, VesselWatchlist, ContainerInfo, ContainerWatchlist, ColorRule,
+  Collection, Booking, BookingEditStats, BookingLinks, BookingStatus, ExportColumn, ExportTab, ExportTemplate, ImportTab, ImportMode, ImportPreview, ImportCommitResult, VesselSchedule, VesselWatchlist, ContainerInfo, ContainerWatchlist, ColorRule,
   AutoSyncStatus, AutoSyncMode, ImageExtractResult, ContainerImageResult, BulkEntity,
   VesselWatchlistBatchItem, ContainerWatchlistBatchItem, ResyncResult, RunSyncNowStatus,
   PageResult, ContainerPageResult, TableQuery, MobileSession, AppNotification, NotificationSettings,
@@ -128,6 +128,9 @@ export const getBookingCarriers = async (collectionId: number): Promise<ColumnVa
 export const getBookingReturnCys = async (collectionId: number): Promise<ColumnValueCount[]> =>
   (await apiClient.get<ColumnValueCount[]>('/bookings/return-cys', { params: { collection_id: collectionId } })).data;
 /** Bookings whose cut-off falls between two days ('YYYY-MM-DD'), with the table's filters (its sort is ignored). */
+export const getBookingEditStatsApi = async (collectionId?: number): Promise<BookingEditStats> =>
+  (await apiClient.get<BookingEditStats>('/bookings/edit-stats', { params: collectionId ? { collection_id: collectionId } : {} })).data;
+
 export const getBookingsCalendar = async (
   collectionId: number, dateFrom: string, dateTo: string, q: TableQuery,
 ): Promise<{ items: Booking[]; undated: number }> =>

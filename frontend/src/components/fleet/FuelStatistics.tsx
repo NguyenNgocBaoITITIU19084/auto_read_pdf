@@ -8,7 +8,7 @@ import { getFuelEntriesApi, getFuelStatsApi } from '../../services/api';
 import { daysBefore, formatIsoDate, todayVnIso } from './fleetUtils';
 import { FuelReviewPanel } from './FuelReviewPanel';
 
-type Column = 'truck' | 'month' | 'fills' | 'liters' | 'km' | 'l_per_100km' | 'cost_total';
+type Column = 'truck' | 'month' | 'fills' | 'liters' | 'km' | 'l_per_100km' | 'cost_total' | 'cost_per_km';
 const percent = new Intl.NumberFormat('vi-VN', { style: 'percent', maximumFractionDigits: 1 });
 
 interface Props {
@@ -46,7 +46,8 @@ export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range,
     { label: labels.distance, value: total.km, unit: 'km', icon: Route, color: 'text-indigo-600 dark:text-indigo-400' },
     { label: labels.average, value: total.l_per_100km, unit: 'L/100 km', icon: Gauge, color: 'text-amber-600 dark:text-amber-400' },
     { label: labels.cost, value: total.cost_total ?? null, unit: 'đ', icon: Banknote, color: 'text-emerald-600 dark:text-emerald-400',
-      empty: labels.noPrice, sub: total.cost_net != null ? `${labels.costNet} ${num(total.cost_net)} đ` : '' },
+      empty: labels.noPrice, sub: [total.cost_net != null ? `${labels.costNet} ${num(total.cost_net)} đ` : '',
+        total.cost_per_km != null ? `${num(total.cost_per_km)} đ/km` : ''].filter(Boolean).join(' · ') },
   ];
   const unpriced = total.unpriced ?? 0;
   const rows = [...(monthly ? by_month : by_truck)].sort((a, b) => {
@@ -120,6 +121,7 @@ export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range,
             {header('km', F.cols.km)}
             {header('l_per_100km', F.cols.lPer100)}
             {header('cost_total', F.cols.costTotal)}
+            {header('cost_per_km', F.cols.costPerKm)}
             <th scope="col">{F.cols.odoRange}</th>
           </tr>
         </thead>
@@ -149,6 +151,7 @@ export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range,
               <td title={row.unpriced ? labels.unpriced.replace('{count}', num(row.unpriced)) : undefined}>{row.cost_total == null ?
                 <span className="text-xs text-slate-500 dark:text-slate-400">{labels.noPrice}</span>
                 : <>{num(row.cost_total)}{!!row.unpriced && <span aria-hidden className="ml-0.5 text-amber-600">*</span>}</>}</td>
+              <td>{row.cost_per_km == null ? <span className="text-xs text-slate-500 dark:text-slate-400">—</span> : num(row.cost_per_km)}</td>
               <td className="text-slate-500 dark:text-slate-400">{odoRange(row)}</td>
             </tr>;
           })}
@@ -254,6 +257,7 @@ function TruckHistory({ row: selected, entries, range, onRefresh, onOpenInZalo, 
                 [F.cols.odoRange, odoRange(row)],
                 [labels.cost, row.cost_total == null ? labels.noPrice : num(row.cost_total) + ' đ'],
                 [labels.costNet, row.cost_net == null ? labels.noPrice : num(row.cost_net) + ' đ'],
+                [F.cols.costPerKm, row.cost_per_km == null ? '—' : num(row.cost_per_km) + ' đ'],
               ].map(([label, value]) => <div key={label}>
                 <dt className="text-xs text-slate-500 dark:text-slate-400">{label}</dt>
                 <dd className="mt-1 text-base font-semibold">{value}</dd>

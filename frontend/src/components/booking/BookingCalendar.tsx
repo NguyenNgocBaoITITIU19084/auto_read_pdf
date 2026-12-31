@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, CalendarArrowDown } from 'lucide-react';
+import { bookingCutoffEvents, buildIcs, downloadText } from '../../utils/ics';
 import { Booking, TableQuery } from '../../types';
 import { getBookingsCalendar } from '../../services/api';
 import { tf } from '../../services/i18nFormat';
@@ -31,6 +32,9 @@ export interface BookingCalendarLabels extends WeekNavLabels {
   undated: string;
   allDay: string;
   error: string;
+  exportIcs?: string;
+  exportIcsHint?: string;
+  icsName?: string;
 }
 
 /** Bookings grouped by the day of their cut-off ('YYYY-MM-DD HH:MM'). */
@@ -115,6 +119,11 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({
     return cards;
   }, [items, onlyLate, labels.allDay, statusLabels, onOpen, onContextMenu, onChangeStatus]);
   const late = items.filter((b) => b[OVERDUE_KEY]).length;
+  const shown = onlyLate ? items.filter((b) => b[OVERDUE_KEY]) : items;
+  const exportIcs = () => {
+    const events = bookingCutoffEvents(shown, DEADLINE_KEY, ALL_DAY_KEY);
+    downloadText(buildIcs(events, labels.icsName || 'Cut-off'), `cutoff_${from}_${to}.ics`);
+  };
   const activeFilters = (carriers.length > 0 ? 1 : 0) + (statuses.length > 0 ? 1 : 0) + (returnCys.length > 0 ? 1 : 0)
     + (onlyLate ? 1 : 0);
 
@@ -180,6 +189,12 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({
             </span>
           )}
           {undated > 0 && <span>· {tf(labels.undated, { count: undated })}</span>}
+          {labels.exportIcs && (
+            <button type="button" onClick={exportIcs} disabled={loading || !shown.length} title={labels.exportIcsHint}
+              className="ml-1 inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-0.5 font-semibold text-sky-700 hover:bg-sky-50 disabled:opacity-50 dark:border-slate-700 dark:text-sky-300 dark:hover:bg-sky-950">
+              <CalendarArrowDown className="w-3 h-3" />{labels.exportIcs}
+            </button>
+          )}
         </>
       )}
     />

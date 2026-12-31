@@ -1029,6 +1029,15 @@ export interface ContainerPageResult extends PageResult<ContainerInfo> {
   event_type_counts: Record<string, number>;
 }
 
+/** GET /bookings/edit-stats (backend core/booking_edits.py) */
+export interface BookingEditStats {
+  since: string;
+  read: number;
+  edited: number;
+  fields: { field: string; bookings: number }[];
+  carriers: { carrier: string; read: number; edited: number; fields: Record<string, number> }[];
+}
+
 export interface TableQuery {
   search_query?: string;
   search_field?: string;
@@ -1142,6 +1151,9 @@ export interface AppNotification {
     skipped_count?: number; imported?: AutoImportNoticeItem[]; skipped?: AutoImportNoticeItem[];
     // fleet_expiry (count = documents; expired = how many of them already expired)
     expired?: number; documents?: FleetDocument[];
+    /** morning brief: open tickets per log, and Zalo chats waiting (null: Zalo not connected) */
+    fuel?: Partial<Record<FuelProduct, { waiting: number; pending: number; review: number }>>;
+    zalo?: { pending: number; unread: number } | null;
   };
   nav_tab: 'fuel' | 'urea' | 'vessel' | 'container' | 'booking' | 'fleet' | 'trucks' | 'drivers' | 'trailers' | null;
   nav_query: string | null;
@@ -1664,6 +1676,8 @@ export interface FuelCostTotals {
   cost_vat: number | null;
   cost_total: number | null;
   unpriced: number;
+  /** VND with VAT per km, over the fills that have both an interval and a price (null: none) */
+  cost_per_km?: number | null;
 }
 /** a price per litre before VAT, from `effective_from` until the next one */
 export interface FuelPrice {
