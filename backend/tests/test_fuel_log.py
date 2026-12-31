@@ -186,7 +186,8 @@ def test_combined_filters_scope_entries_counts_and_stats(client):
     data = _entries(client, **filters)
     assert [row["ticket_no"] for row in data["items"]] == ["700002"]
     assert data["counts"]["confirmed"] == 1
-    assert data["totals"] == {"fills": 1, "liters": 150.0, "trucks": 1}
+    assert data["totals"] == {"fills": 1, "liters": 150.0, "trucks": 1,
+                              "cost_net": None, "cost_vat": None, "cost_total": None, "unpriced": 1}
     assert set(data["filter_options"]["trucks"]) == {"51C-123.45", "51D-678.90"}
     assert data["filter_options"]["senders"] == ["Bảo vệ"]
     assert [row["ticket_no"] for row in _entries(client, q="51D67890")["items"]] == ["700003"]

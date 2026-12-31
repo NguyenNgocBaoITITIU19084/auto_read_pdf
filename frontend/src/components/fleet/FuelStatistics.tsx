@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, ChevronRight, Gauge, Route, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Banknote, CheckCircle2, ChevronRight, Gauge, Route, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { FuelEntry, FuelStatRow, FuelStats } from '../../types';
 import { num, stamp } from './FuelParts';
@@ -8,7 +8,7 @@ import { getFuelEntriesApi, getFuelStatsApi } from '../../services/api';
 import { daysBefore, formatIsoDate, todayVnIso } from './fleetUtils';
 import { FuelReviewPanel } from './FuelReviewPanel';
 
-type Column = 'truck' | 'month' | 'fills' | 'liters' | 'km' | 'l_per_100km';
+type Column = 'truck' | 'month' | 'fills' | 'liters' | 'km' | 'l_per_100km' | 'cost_total';
 const percent = new Intl.NumberFormat('vi-VN', { style: 'percent', maximumFractionDigits: 1 });
 
 interface Props {
@@ -18,6 +18,8 @@ interface Props {
   onOpenInZalo?: React.ComponentProps<typeof FuelReviewPanel>['onOpenInZalo'];
   /** the filtered period (inclusive ISO dates; empty = open end), so the chart shows the days without a fill too */
   range?: { from: string; to: string };
+  /** opens the price list, offered when some fills have no price */
+  onSetPrices?: () => void;
 }
 
 const monthLabel = (month: string) => month.split('-').reverse().join('/');
@@ -28,7 +30,7 @@ const odoRange = (row: FuelStatRow) => {
   return `${num(row.odo_min)} – ${num(row.odo_max)}`;
 };
 
-export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range }: Props) {
+export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range, onSetPrices }: Props) {
   const [selection, select] = useState<Pick<FuelStatRow, 'truck' | 'month'> | null>(null);
   const { t } = useApp();
   const { F, scope, Icon: ProductIcon } = useFuelProduct();
@@ -43,7 +45,10 @@ export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range 
     { label: labels.approved, value: total.fills, unit: '', icon: CheckCircle2, color: 'text-emerald-600 dark:text-emerald-400' },
     { label: labels.distance, value: total.km, unit: 'km', icon: Route, color: 'text-indigo-600 dark:text-indigo-400' },
     { label: labels.average, value: total.l_per_100km, unit: 'L/100 km', icon: Gauge, color: 'text-amber-600 dark:text-amber-400' },
+    { label: labels.cost, value: total.cost_total ?? null, unit: 'đ', icon: Banknote, color: 'text-emerald-600 dark:text-emerald-400',
+      empty: labels.noPrice, sub: total.cost_net != null ? `${labels.costNet} ${num(total.cost_net)} đ` : '' },
   ];
+  const unpriced = total.unpriced ?? 0;
   const rows = [...(monthly ? by_month : by_truck)].sort((a, b) => {
     const x = a[sort.key], y = b[sort.key];
     if (x == null || y == null) return Number(x == null) - Number(y == null);
@@ -66,19 +71,24 @@ export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range 
   const selected = rows.find(r => r.truck === selection?.truck && r.month === selection.month);
 
   return <div className="flex h-full flex-col text-slate-800 dark:text-slate-100">
-    <dl className="grid shrink-0 grid-cols-2 gap-y-2 border-b border-slate-200 py-2 dark:border-slate-700 md:grid-cols-4">
-      {metrics.map(({ label, value, unit, icon: Icon, color }) => (
+    <dl className="grid shrink-0 grid-cols-2 gap-y-2 border-b border-slate-200 py-2 dark:border-slate-700 md:grid-cols-5">
+      {metrics.map(({ label, value, unit, icon: Icon, color, empty, sub }) => (
         <div key={label} className="border-slate-200 px-4 even:border-l dark:border-slate-700 md:border-l md:first:border-l-0 xl:px-6">
           <dt className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
             <Icon aria-hidden className={`h-4 w-4 shrink-0 ${color}`} />{label}
           </dt>
           <dd className="flex flex-wrap items-baseline gap-x-1 text-xl font-semibold tabular-nums tracking-tight">
-            {value == null ? <span className="text-base font-medium text-slate-500">{labels.insufficient}</span> :
+            {value == null ? <span className="text-base font-medium text-slate-500">{empty ?? labels.insufficient}</span> :
               <>{num(value)} <span className="text-xs font-medium tracking-normal text-slate-500 dark:text-slate-400">{unit}</span></>}
           </dd>
+          {sub && <dd className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400">{sub}</dd>}
         </div>
       ))}
     </dl>
+    {unpriced > 0 && <p role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200 xl:px-6">
+      {labels.unpriced.replace('{count}', num(unpriced))}
+      {onSetPrices && <button type="button" onClick={onSetPrices} className="font-semibold text-sky-700 underline-offset-2 hover:underline dark:text-sky-300">{labels.setPrices}</button>}
+    </p>}
     <LitresChart entries={entries} range={range} />
     <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
       <h3 className="text-base font-semibold">{labels.title}
@@ -109,6 +119,7 @@ export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range 
             <th scope="col" className="w-1/5 min-w-24 text-left">{labels.share}</th>
             {header('km', F.cols.km)}
             {header('l_per_100km', F.cols.lPer100)}
+            {header('cost_total', F.cols.costTotal)}
             <th scope="col">{F.cols.odoRange}</th>
           </tr>
         </thead>
@@ -135,6 +146,9 @@ export function FuelStatistics({ stats, entries, onRefresh, onOpenInZalo, range 
               <td>{num(row.km)}</td>
               <td className="font-semibold">{row.l_per_100km == null ?
                 <span className="text-xs font-normal text-slate-500 dark:text-slate-400">{labels.insufficient}</span> : num(row.l_per_100km)}</td>
+              <td title={row.unpriced ? labels.unpriced.replace('{count}', num(row.unpriced)) : undefined}>{row.cost_total == null ?
+                <span className="text-xs text-slate-500 dark:text-slate-400">{labels.noPrice}</span>
+                : <>{num(row.cost_total)}{!!row.unpriced && <span aria-hidden className="ml-0.5 text-amber-600">*</span>}</>}</td>
               <td className="text-slate-500 dark:text-slate-400">{odoRange(row)}</td>
             </tr>;
           })}
@@ -238,6 +252,8 @@ function TruckHistory({ row: selected, entries, range, onRefresh, onOpenInZalo, 
                 [labels.distance, num(row.km) + ' km'],
                 [labels.average, row.l_per_100km == null ? labels.insufficient : num(row.l_per_100km) + ' L/100 km'],
                 [F.cols.odoRange, odoRange(row)],
+                [labels.cost, row.cost_total == null ? labels.noPrice : num(row.cost_total) + ' đ'],
+                [labels.costNet, row.cost_net == null ? labels.noPrice : num(row.cost_net) + ' đ'],
               ].map(([label, value]) => <div key={label}>
                 <dt className="text-xs text-slate-500 dark:text-slate-400">{label}</dt>
                 <dd className="mt-1 text-base font-semibold">{value}</dd>

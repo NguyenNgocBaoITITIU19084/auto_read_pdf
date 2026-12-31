@@ -7,7 +7,7 @@ import {
   AutoImportSettings, AutoImportFile, AutoImportRunResult, AutoImportSchedule, BookingPageResult, BookingTask, BookingTasks,
   FleetVehicle, FleetDriver, FleetAssignment, FleetDocument, VehicleCategory, VehicleStatus, VehicleStatusResult, FleetHistoryPage,
   FleetTrashedVehicle, FleetTrashedDriver, FleetTrashedTrailer, DriverDocument, VehicleDocument, FleetTrailer, FleetHitch, FleetHitchPage, HitchResult, VehicleTrailerResult,
-  FuelAttachCandidate, FuelEntriesResponse, FuelFilters, FuelEntry, FuelEntryInput, FuelEvidence, FuelProduct, FuelRole, FuelPhotoLabel, FuelProofSlot, FuelStats, FuelStatus, FuelView, FuelWatchedThread, ZaloConversation,
+  FuelAttachCandidate, FuelEntriesResponse, FuelFilters, FuelEntry, FuelEntryInput, FuelEvidence, FuelProduct, FuelRole, FuelPhotoLabel, FuelPrice, FuelPriceInput, FuelProofSlot, FuelStats, FuelStatus, FuelView, FuelWatchedThread, ZaloConversation,
 } from '../types';
 
 // The Docker build sets VITE_API_BASE=/api/v1 (same origin as the page); Electron keeps the local backend.
@@ -1043,6 +1043,13 @@ export const setFuelEntryStatusApi = async (id: number, status: FuelStatus): Pro
   (await apiClient.post<FuelEntry>(`/fuel/entries/${id}/status`, { status })).data;
 export const getFuelStatsApi = async (params: FuelFilters): Promise<FuelStats> =>
   (await apiClient.get<FuelStats>('/fuel/stats', { params })).data;
+export const getFuelPricesApi = async (scope?: { product?: FuelProduct }): Promise<FuelPrice[]> =>
+  (await apiClient.get<{ items: FuelPrice[] }>('/fuel/prices', { params: scope })).data.items;
+export const saveFuelPriceApi = async (data: FuelPriceInput, scope?: { product?: FuelProduct }, id?: number): Promise<FuelPrice> =>
+  (id == null ? await apiClient.post<FuelPrice>('/fuel/prices', data, { params: scope })
+    : await apiClient.put<FuelPrice>(`/fuel/prices/${id}`, data)).data;
+export const deleteFuelPriceApi = async (id: number) =>
+  (await apiClient.delete(`/fuel/prices/${id}`)).data;
 export const getFuelWatchedApi = async (scope?: { product?: FuelProduct }): Promise<FuelWatchedThread[]> =>
   (await apiClient.get<FuelWatchedThread[]>('/fuel/watch', { params: scope })).data;
 export const setFuelWatchApi = async (threadId: string, watch: boolean, scope?: { product?: FuelProduct }): Promise<{ added: number; conversation: ZaloConversation | null }> =>

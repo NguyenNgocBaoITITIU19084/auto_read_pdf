@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta
 from statistics import median
 from typing import Any, Optional
 
+from backend.app.core.fuel_prices import cost_of, create_price_table, price_lookup
 from backend.app.core.fuel_reconciliation import ISSUERS, ROLES, SLOTS, SLOT_OF, reconcile
 from backend.app.services.fuel_photo_parser import ticket_key
 from backend.app.core.timezone import VN_TZ, now_vn_str
@@ -98,6 +99,7 @@ def create_fuel_tables(conn: sqlite3.Connection) -> None:
     conn.execute("""CREATE TABLE IF NOT EXISTS fuel_groups (
         account_uid TEXT, group_id TEXT, roles TEXT NOT NULL, PRIMARY KEY(account_uid, group_id))""")
     conn.execute("CREATE TABLE IF NOT EXISTS fuel_guard_reports (message_id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+    create_price_table(conn)
     cols = {r[1] for r in conn.execute("PRAGMA table_info(fuel_entries)")}
     for name, kind in (("deleted_at", "TEXT NOT NULL DEFAULT ''"), ("previous_status", "TEXT NOT NULL DEFAULT 'new'"),
                        ("manual_created_at", "TEXT NOT NULL DEFAULT ''"), ("group_id", "TEXT NOT NULL DEFAULT ''"),
@@ -1588,6 +1590,7 @@ def _derived(product: str = "diesel") -> list[dict]:
             ORDER BY e.fuel_at, e.id;
         """, (product,))
         match = _vehicle_matcher(conn)
+        price_at = price_lookup(conn, product)
         reads = _photo_reads(conn)
         reports = _reports(conn, product=product)
         senders = dict(conn.execute(
@@ -1709,6 +1712,8 @@ def _derived(product: str = "diesel") -> list[dict]:
             r["stage"] != "waiting" or match["issues"] != ["unassigned"]
         )
         r["needs_review"] = r["status"] == "new" and bool(warning_needs_review or evidence_needs_review)
+        # cost in VND (core/fuel_prices.py): approved fills only, at the price of the day they were filled
+        r.update(cost_of(r["liters"], price_at(r["fuel_at"])) if _counts_as_fill(r) else cost_of(None, None))
     return rows
 
 
@@ -1774,7 +1779,7 @@ def list_entries(date_from: str = "", date_to: str = "", view: str = "all",
     # Only closed fills go into official totals.
     done = [r for r in rows if _counts_as_fill(r)]
     totals = {"fills": len(done), "liters": round(sum(r["liters"] or 0 for r in done), 2),
-              "trucks": len({r["truck"] for r in done if r["truck"]})}
+              "trucks": len({r["truck"] for r in done if r["truck"]}), **_cost_totals(done)}
     # The statistics detail needs approved fills even when the log shows a different status.
     # Reuse the same filtered snapshot instead of deriving every entry again on tab switches.
     extra = {"confirmed_items": done} if include_confirmed and view not in ("all", "confirmed") else {}
@@ -1847,9 +1852,28 @@ def stats(date_from: str = "", date_to: str = "", truck: str = "", sender: str =
     return _summarize_fills(all_rows, rows)
 
 
+COSTS = ("cost_net", "cost_vat", "cost_total")
+
+
+def _cost_totals(rows: list[dict]) -> dict:
+    """Sums of the fills' rounded costs; None when no fill has a price. `unpriced`: fills with litres but no price."""
+    priced = [r for r in rows if r.get("cost_total") is not None]
+    out = {k: sum(r[k] for r in priced) if priced else None for k in COSTS}
+    out["unpriced"] = sum(1 for r in rows if r.get("cost_total") is None and r.get("liters") is not None)
+    return out
+
+
 def _summarize_fills(all_rows: list[dict], rows: list[dict]) -> dict:
     def bucket() -> dict:
-        return {"fills": 0, "liters": 0.0, "km": 0, "liters_measured": 0.0, "odo_min": None, "odo_max": None}
+        return {"fills": 0, "liters": 0.0, "km": 0, "liters_measured": 0.0, "odo_min": None, "odo_max": None,
+                "cost_net": None, "cost_vat": None, "cost_total": None, "unpriced": 0}
+
+    def add_cost(b: dict, r: dict) -> None:
+        if r.get("cost_total") is None:
+            b["unpriced"] += r.get("liters") is not None
+            return
+        for k in COSTS:
+            b[k] = (b[k] or 0) + r[k]
 
     months: dict[tuple[str, str], dict] = {}
     totals: dict[str, dict] = {}
@@ -1866,6 +1890,7 @@ def _summarize_fills(all_rows: list[dict], rows: list[dict]) -> dict:
         for b in (months.setdefault((truck, r["fuel_at"][:7]), bucket()), totals.setdefault(truck, bucket())):
             b["fills"] += 1
             b["liters"] += r["liters"] or 0
+            add_cost(b, r)
             if by_id.get(r["id"]) and r["liters"] is not None:
                 b["km"] += by_id[r["id"]]
                 b["liters_measured"] += r["liters"]
@@ -1878,6 +1903,7 @@ def _summarize_fills(all_rows: list[dict], rows: list[dict]) -> dict:
             "truck": truck, "month": month, "fills": b["fills"], "liters": round(b["liters"], 2), "km": b["km"],
             "l_per_100km": round(b["liters_measured"] / b["km"] * 100, 2) if b["km"] else None,
             "odo_min": b["odo_min"], "odo_max": b["odo_max"],
+            **{k: b[k] for k in (*COSTS, "unpriced")},
         }
 
     by_month = [out(t, b, m) for (t, m), b in sorted(months.items())]
@@ -1888,6 +1914,10 @@ def _summarize_fills(all_rows: list[dict], rows: list[dict]) -> dict:
         all_b["liters"] += b["liters"]
         all_b["km"] += b["km"]
         all_b["liters_measured"] += b["liters_measured"]
+        all_b["unpriced"] += b["unpriced"]
+        for k in COSTS:
+            if b[k] is not None:
+                all_b[k] = (all_b[k] or 0) + b[k]
     total = out("", all_b)
     total.pop("odo_min"), total.pop("odo_max")
     return {"by_month": by_month, "by_truck": by_truck, "total": total}

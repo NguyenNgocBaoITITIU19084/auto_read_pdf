@@ -1571,6 +1571,13 @@ export interface FuelEntry {
   reconciliation?: FuelReconciliation;
   /** 'tractor' (đầu kéo) | 'truck' (xe tải) | '' (not in the fleet) */
   vehicle_category: string;
+  /** VND, approved fills with a price in effect only (else null): price per litre before VAT, VAT %, cost before
+   * VAT, the VAT, cost with VAT, each fill rounded to whole đồng (backend core/fuel_prices.py) */
+  unit_price?: number | null;
+  vat_rate?: number | null;
+  cost_net?: number | null;
+  cost_vat?: number | null;
+  cost_total?: number | null;
 }
 export type FuelView = 'all' | 'waiting' | 'pending' | 'review' | 'confirmed' | 'dismissed';
 export interface FuelFilters {
@@ -1589,7 +1596,7 @@ export interface FuelEntriesResponse {
   counts: Record<FuelView, number>;
   filter_options?: { trucks: string[]; senders: string[] };
   /** the period's fills (tickets still waiting and dismissed rows left out) */
-  totals?: { fills: number; liters: number; trucks: number };
+  totals?: { fills: number; liters: number; trucks: number } & Partial<FuelCostTotals>;
   /** photos of watched chats: being read, read and waiting for their run to end, unreadable */
   photos?: { reading: number; waiting: number; unread: number };
 }
@@ -1640,7 +1647,7 @@ export interface FuelAttachCandidate {
   created_at: string;
   archive_status: ZaloArchiveStatus | '';
 }
-export interface FuelStatRow {
+export interface FuelStatRow extends Partial<FuelCostTotals> {
   truck: string;
   /** 'YYYY-MM'; '' on a whole-range line */
   month: string;
@@ -1650,6 +1657,30 @@ export interface FuelStatRow {
   l_per_100km: number | null;
   odo_min?: number | null;
   odo_max?: number | null;
+}
+/** VND sums of the fills' rounded costs (null: no fill has a price); `unpriced`: fills with litres but no price */
+export interface FuelCostTotals {
+  cost_net: number | null;
+  cost_vat: number | null;
+  cost_total: number | null;
+  unpriced: number;
+}
+/** a price per litre before VAT, from `effective_from` until the next one */
+export interface FuelPrice {
+  id: number;
+  product: FuelProduct;
+  effective_from: string;
+  price: number;
+  vat_rate: number;
+  price_with_vat: number;
+  note: string;
+  updated_at: string;
+}
+export interface FuelPriceInput {
+  effective_from: string;
+  price: string | number;
+  vat_rate?: string | number;
+  note?: string;
 }
 export interface FuelStats {
   by_month: FuelStatRow[];

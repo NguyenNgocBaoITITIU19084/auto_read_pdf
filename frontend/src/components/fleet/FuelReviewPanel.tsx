@@ -250,6 +250,12 @@ export const FuelReviewPanel: React.FC<Props> = ({ entry, hasPrev, hasNext, onPr
           {entry.l_per_100km != null && <> · {F.cols.lPer100}: <b className={entry.warnings.includes('unusual_consumption') ? 'text-rose-600' : 'text-slate-700 dark:text-slate-200'}>{nf.format(entry.l_per_100km)}</b></>}
         </p>
       )}
+      {entry.cost_total != null && (
+        <p className="px-3 pb-3 text-xs text-slate-500">
+          {F.cols.costTotal}: <b className="text-slate-700 dark:text-slate-200">{nf.format(entry.cost_total)}</b>
+          {' '}({nf.format(entry.liters ?? 0)} L × {nf.format(entry.unit_price ?? 0)} đ + VAT {nf.format(entry.vat_rate ?? 0)}%)
+        </p>
+      )}
     </details>
 
     {/* every message the row was read from */}

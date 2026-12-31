@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, Camera, Check, Clock, FileCheck, FileSearch, RotateCcw, Trash2, FileSpreadsheet, Loader2, MessageCircle, Plus, RefreshCw, Search, SlidersHorizontal, X,
+  AlertTriangle, ArrowDown, BadgeDollarSign, ArrowUp, ArrowUpDown, Camera, Check, Clock, FileCheck, FileSearch, RotateCcw, Trash2, FileSpreadsheet, Loader2, MessageCircle, Plus, RefreshCw, Search, SlidersHorizontal, X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useToastActions } from '../../context/ToastContext';
@@ -19,6 +19,7 @@ import { ExportModal } from '../common/ExportModal';
 import { ZaloConvAvatar } from '../zalo/ZaloGroupAvatar';
 import { FuelGroupRoles, roleLabels } from './FuelGroupRoles';
 import { FuelStatistics } from './FuelStatistics';
+import { FuelPricesModal } from './FuelPrices';
 import { FuelReviewPanel } from './FuelReviewPanel';
 import {
   ProofStrip, StatePill, byImportance, canConfirmFuel, clock, isChecked, litersDiffText, litersGap, nf, num, proofSlots, rowState, sortFuelRows, stamp,
@@ -104,6 +105,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
   const [watchOpen, setWatchOpen] = useState(false);
   const [watched, setWatched] = useState<FuelWatchedThread[]>([]);
   const [exportOpen, setExportOpen] = useState(false);
+  const [pricesOpen, setPricesOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -342,27 +344,32 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
     ? [
       { key: 'STT', label: t.common.stt }, { key: 'issued', label: 'Giờ tạo phiếu' }, { key: 'at', label: 'Giờ đổ thực tế' }, { key: 'truck', label: F.cols.truck },
       { key: 'liters', label: F.cols.liters }, { key: 'ticket', label: F.cols.ticket }, { key: 'odo', label: F.cols.odo },
-      { key: 'km', label: F.cols.km }, { key: 'lPer100', label: F.cols.lPer100 }, { key: 'sender', label: F.cols.sender },
+      { key: 'km', label: F.cols.km }, { key: 'lPer100', label: F.cols.lPer100 },
+      { key: 'unitPrice', label: F.cols.unitPrice }, { key: 'vatRate', label: F.cols.vatRate }, { key: 'costNet', label: F.cols.costNet },
+      { key: 'costVat', label: F.cols.costVat }, { key: 'costTotal', label: F.cols.costTotal }, { key: 'sender', label: F.cols.sender },
       { key: 'source', label: F.cols.source }, { key: 'status', label: F.cols.status }, { key: 'warnings', label: F.cols.warnings },
       { key: 'note', label: F.cols.note }, { key: 'raw', label: F.cols.raw },
     ]
     : [
       { key: 'STT', label: t.common.stt }, { key: 'truck', label: F.cols.truck }, { key: 'month', label: F.cols.month },
       { key: 'fills', label: F.cols.fills }, { key: 'liters', label: F.cols.liters }, { key: 'km', label: F.cols.km },
-      { key: 'lPer100', label: F.cols.lPer100 }, { key: 'odoRange', label: F.cols.odoRange },
+      { key: 'lPer100', label: F.cols.lPer100 }, { key: 'costNet', label: F.cols.costNet }, { key: 'costVat', label: F.cols.costVat },
+      { key: 'costTotal', label: F.cols.costTotal }, { key: 'odoRange', label: F.cols.odoRange },
     ]), [view, F, t.common.stt]);
   const exportRows = useMemo(() => {
     if (!exportOpen) return [];
     if (view === 'log') {
       return fillBlanks(rows.filter(r => r.status === 'confirmed' && r.stage === 'filled').map((r, i) => ({
         STT: i + 1, issued: stamp(r.reconciliation?.issued_at || ''), at: stamp(actualTime(r)), truck: r.truck, liters: r.liters ?? '', ticket: r.ticket_no, odo: r.odo ?? '',
-        km: r.interval_km ?? '', lPer100: r.l_per_100km ?? '', sender: r.reconciliation?.guard_name || r.sender_name, source: F.source[r.source],
+        km: r.interval_km ?? '', lPer100: r.l_per_100km ?? '', unitPrice: r.unit_price ?? '', vatRate: r.vat_rate ?? '',
+        costNet: r.cost_net ?? '', costVat: r.cost_vat ?? '', costTotal: r.cost_total ?? '', sender: r.reconciliation?.guard_name || r.sender_name, source: F.source[r.source],
         status: F.stage[rowState(r)], warnings: r.warnings.map((w) => F.warn[w]).join('; '), note: r.note, raw: r.raw_text,
       })), t.fleet.none);
     }
     const line = (r: FuelStatRow, i: number | string, label?: string) => ({
       STT: i, truck: label ?? (r.truck || F.noTruck), month: monthLabel(r.month) || (month ? monthLabel(month) : F.allTime),
       fills: r.fills, liters: r.liters, km: r.km, lPer100: r.l_per_100km ?? '',
+      costNet: r.cost_net ?? '', costVat: r.cost_vat ?? '', costTotal: r.cost_total ?? '',
       odoRange: r.odo_min != null ? `${num(r.odo_min)} – ${num(r.odo_max)}` : '',
     });
     const out: Record<string, string | number>[] = (stats?.by_month ?? []).map((r, i) => line(r, i + 1));
@@ -453,6 +460,9 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
             <button type="button" onClick={() => setWatchOpen(true)} title={F.watch.hint} className={`${BTN} text-sky-700 dark:text-sky-400`}>
               <MessageCircle className="w-3.5 h-3.5" /><span className="hidden lg:inline">{F.watch.button}</span>
               <span className="min-w-[1.1rem] px-1 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] leading-4 text-center">{watched.length}</span>
+            </button>
+            <button type="button" onClick={() => setPricesOpen(true)} title={F.prices.title} className={`${BTN} text-amber-700 dark:text-amber-400`}>
+              <BadgeDollarSign className="w-3.5 h-3.5" /><span className="hidden lg:inline">{F.prices.button}</span>
             </button>
             <button type="button" onClick={() => setAdding(true)} title={F.actions.add} className={`${BTN} text-primary-700 dark:text-primary-400`}>
               <Plus className="w-3.5 h-3.5" /><span className="hidden lg:inline">{F.actions.add}</span>
@@ -635,7 +645,8 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
             )
           ) : (
             <FuelStatistics stats={stats} entries={data?.confirmed_items ?? data?.items ?? []}
-              range={{ from: params.date_from ?? '', to: params.date_to ?? '' }} onOpenInZalo={onOpenInZalo} onRefresh={() => void load()} />
+              range={{ from: params.date_from ?? '', to: params.date_to ?? '' }} onOpenInZalo={onOpenInZalo} onRefresh={() => void load()}
+              onSetPrices={() => setPricesOpen(true)} />
           )}
         </div>
         {view === 'log' && selected && (
@@ -657,6 +668,7 @@ export const FuelTab: React.FC<FuelTabProps> = ({ onOpenInZalo, focus, onFocused
       {watchOpen && (
         <FuelWatchModal watched={watched} onClose={() => setWatchOpen(false)} onChanged={() => void load()} />
       )}
+      {pricesOpen && <FuelPricesModal onClose={() => setPricesOpen(false)} onChanged={() => void load()} />}
       {exportOpen && <ExportModal isOpen onClose={() => setExportOpen(false)} data={exportRows} allColumns={exportColumns}
         tab={exportTab} filenamePrefix={view === 'log' ? `so_do_${fileWord}_${exportPeriod}` : `thong_ke_${fileWord}_${exportPeriod}`} />}
     </div>

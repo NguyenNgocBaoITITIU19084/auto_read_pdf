@@ -8,6 +8,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
 from backend.app.core import fuel
+from backend.app.core import fuel_prices
 from backend.app.core import zalo as zalo_core
 from backend.app.services import fuel_photos
 from backend.app.services.fuel_parser import clean_plate
@@ -223,6 +224,41 @@ def get_stats(date_from: str = Query(""), date_to: str = Query(""),
               q: str = Query("", max_length=250), manual: str = Query("", pattern="^(pending|done)?$"),
               role: str = Query("", pattern="^(guard|dispatcher|manager)?$"), product: Product = "diesel"):
     return fuel.stats(*_range(date_from, date_to), truck, sender, q, manual, role, product)
+
+
+class PriceIn(BaseModel):
+    effective_from: str = Field("", max_length=10)
+    price: float | str = ""
+    vat_rate: Optional[float | str] = None
+    note: str = Field("", max_length=200)
+
+
+def _price_call(fn, *args):
+    try:
+        return fn(*args)
+    except fuel_prices.PriceError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+
+
+@router.get("/prices")
+def list_prices(product: Product = "diesel"):
+    return {"items": fuel_prices.list_prices(product)}
+
+
+@router.post("/prices")
+def add_price(body: PriceIn, product: Product = "diesel"):
+    return _price_call(fuel_prices.save_price, product, body.model_dump())
+
+
+@router.put("/prices/{price_id}")
+def update_price(price_id: int, body: PriceIn):
+    return _price_call(fuel_prices.save_price, "", body.model_dump(), price_id)
+
+
+@router.delete("/prices/{price_id}")
+def delete_price(price_id: int):
+    _price_call(fuel_prices.delete_price, price_id)
+    return {"ok": True}
 
 
 @router.get("/summary")
