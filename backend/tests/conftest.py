@@ -8,6 +8,11 @@ import pytest
 _TEST_DB_DIR = tempfile.mkdtemp(prefix="backend_tests_db_")
 os.environ["DB_PATH"] = os.path.join(_TEST_DB_DIR, "backend_test_booking_data.db")
 
+# FastAPI's TestClient sends "Host: testserver"; the desktop backend only accepts loopback Host names (DNS-rebinding
+# guard), so treat that name as loopback for the test run.
+from backend.app.core import origin_guard as _origin_guard  # noqa: E402  (after DB_PATH is set)
+_origin_guard.LOOPBACK_HOSTNAMES.add("testserver")
+
 
 @pytest.fixture(scope="session", autouse=True)
 def _init_shared_test_db():
