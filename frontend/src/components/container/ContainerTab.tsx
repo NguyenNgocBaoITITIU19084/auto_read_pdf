@@ -14,8 +14,10 @@ import {
   getContainers, getContainersPage, getContainerIds, getContainersByIds, getContainerLineOpers, searchContainersApi, deleteContainer, deleteContainersBatch, clearContainers,
   addContainerWatchlist, getContainerWatchlist, deleteContainerWatchlist,
   addContainerWatchlistBatch, removeContainerWatchlistBatch, resyncContainersApi,
-  containerTrashApi, getSpItcCaptchaApi, SpItcCaptchaResponse,
+  containerTrashApi, getSpItcCaptchaApi, SpItcCaptchaResponse, saveContainerResultsApi,
 } from '../../services/api';
+import { LookupResultsModal, LookupResultItem, NO_LOOKUP_ITEMS } from '../common/LookupResultsModal';
+import { formatEportDate } from '../../utils/vessel';
 import { tf } from '../../services/i18nFormat';
 import { ImportButton, ImportModal } from '../common/ImportModal';
 import { ExportModal } from '../common/ExportModal';
@@ -83,11 +85,21 @@ const toExportRow = (row: ContainerInfo): ContainerInfo => ({
   haz: String(getContainerExportValue(row, 'haz') || ''),
 });
 
+const pickRaw = (row: Record<string, any>, ...keys: string[]): string => {
+  for (const k of keys) {
+    const v = row?.[k];
+    if (v !== undefined && v !== null && String(v).trim() !== '' && String(v) !== 'null') return String(v).trim();
+  }
+  return '';
+};
+
 export const ContainerTab: React.FC<ContainerTabProps> = ({ initialSearchQuery }) => {
   const { t, activeCollection, autoSyncEnabled, autoSyncStatus } = useApp();
   const { addToast } = useToastActions();
   const confirm = useConfirm();
   const [querying, setQuerying] = useState(false);
+  // ePort results waiting in the popup: nothing is saved until the user adds them
+  const [lookupItems, setLookupItems] = useState<LookupResultItem[] | null>(null);
   const [bulkBusy, setBulkBusy] = useState<string | null>(null);
 
   // Filter by event type
@@ -538,9 +550,11 @@ export const ContainerTab: React.FC<ContainerTabProps> = ({ initialSearchQuery }
         isSearchByBatch,
         isManual ? captchaInput.trim() : undefined,
         isManual ? manualCaptcha?.session_id : undefined,
+        { save: false },
       );
-      if (res.count > 0) {
-        addToast(`Tìm thấy ${res.count} kết quả tra cứu container!`, 'success');
+      const rows: Record<string, any>[] = Array.isArray(res?.items) ? res.items : [];
+      if (rows.length > 0) {
+        setLookupItems(rows.map(toContainerLookupItem));
       } else {
         addToast(res.message || 'Không tìm thấy thông tin container trên ePort', 'info');
       }
@@ -553,8 +567,6 @@ export const ContainerTab: React.FC<ContainerTabProps> = ({ initialSearchQuery }
         nextCaptcha = res.next_captcha || null;
         addToast(tf(t.container.captchaNext, { done: res.searched || '', count: remaining.length }), 'info');
       }
-      selection.clear(); // re-queried rows get new ids (ON CONFLICT REPLACE)
-      await loadData('refresh');
     } catch (e: any) {
       addToast(errorMessage(e, t.common.error), 'error');
     } finally {
@@ -568,6 +580,40 @@ export const ContainerTab: React.FC<ContainerTabProps> = ({ initialSearchQuery }
         }
       }
     }
+  };
+
+  const toContainerLookupItem = (row: Record<string, any>, idx: number): LookupResultItem => {
+    const col = t.container.columns as Record<string, string>;
+    const no = pickRaw(row, 'CONTAINERNO', 'containerno');
+    const event = pickRaw(row, 'EVENT_TYPE', 'event_type');
+    const time = pickRaw(row, 'EVENT_TIME', 'event_time');
+    return {
+      key: `${no}|${event}|${time}|${idx}`,
+      title: no,
+      tags: [event, pickRaw(row, 'SITE', 'SITE_ID', 'site_id') || siteId],
+      raw: row,
+      fields: [
+        [col.event_time, formatEportDate(time)],
+        [col.fel, pickRaw(row, 'FEL', 'fel')],
+        [col.iso, pickRaw(row, 'ISO', 'iso')],
+        [col.location, pickRaw(row, 'LOCATION', 'location')],
+        [col.line_oper, pickRaw(row, 'LINE_OPER', 'line_oper')],
+        [col.im_exp, pickRaw(row, 'IM_EXP', 'im_exp')],
+        [col.bill_book, pickRaw(row, 'BILL_BOOK', 'bill_book')],
+        [col.truck_vessel, pickRaw(row, 'TRUCK_VESSEL', 'truck_vessel')],
+        [col.load_to_vessel, pickRaw(row, 'LOAD_TO_VESSEL', 'load_to_vessel')],
+        [col.custom_clearance_status, pickRaw(row, 'CUSTOM_CLEARANCE_STATUS', 'custom_clearance_status')],
+        [col.item_seal_no, pickRaw(row, 'ITEM_SEAL_NO', 'item_seal_no')],
+        [col.note, pickRaw(row, 'NOTE', 'note')],
+      ],
+    };
+  };
+
+  const addLookupRows = async (rows: Record<string, any>[]) => {
+    if (!activeCollection) return;
+    await saveContainerResultsApi(activeCollection.id, rows);
+    selection.clear(); // re-saved rows get new ids (ON CONFLICT REPLACE)
+    await loadData('refresh');
   };
 
   const handleCopyRow = useStableCallback(async (item: ContainerInfo) => {
@@ -1327,6 +1373,14 @@ export const ContainerTab: React.FC<ContainerTabProps> = ({ initialSearchQuery }
       />
 
       {/* Modals */}
+      <LookupResultsModal
+        isOpen={lookupItems !== null}
+        onClose={() => setLookupItems(null)}
+        title={t.lookupResult.containerTitle}
+        icon={<Box className="w-4 h-4 text-primary-500 shrink-0" />}
+        items={lookupItems ?? NO_LOOKUP_ITEMS}
+        onAdd={addLookupRows}
+      />
       <ContainerDetailModal
         isOpen={!!selectedContainer}
         onClose={() => setSelectedContainer(null)}

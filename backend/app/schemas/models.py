@@ -64,6 +64,12 @@ class ContainerSearchRequest(BaseModel):
     is_search_by_batch: Optional[bool] = False
     captcha_code: Optional[str] = None
     captcha_session_id: Optional[str] = None
+    # False: look up only (the screen shows the results and saves the ones the user picks via /containers/save)
+    save: Optional[bool] = True
+
+class ContainerSaveResultsRequest(BaseModel):
+    collection_id: int
+    items: List[dict]
 
 class ContainerWatchlistAddRequest(BaseModel):
     collection_id: int

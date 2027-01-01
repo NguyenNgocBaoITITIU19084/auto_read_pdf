@@ -1266,6 +1266,17 @@ export const translations = {
         refreshError: "Không cập nhật được: {message}"
       }
     },
+    lookupResult: {
+      vesselTitle: "Kết quả tra cứu lịch tàu",
+      containerTitle: "Kết quả tra cứu container",
+      found: "Tìm thấy {count} kết quả trên ePort. Chọn kết quả muốn thêm vào danh sách.",
+      add: "Thêm vào danh sách",
+      added: "Đã thêm",
+      addAll: "Thêm tất cả ({count})",
+      allAdded: "Đã thêm hết",
+      addSuccess: "Đã thêm {count} kết quả vào danh sách",
+      close: "Đóng",
+    },
     vessel: {
       calendar: {
         viewTable: "Bảng",
@@ -3473,6 +3484,17 @@ export const translations = {
         refreshNotFound: "Not found on ePort: {items}.",
         refreshError: "Could not update: {message}"
       }
+    },
+    lookupResult: {
+      vesselTitle: "Vessel schedule results",
+      containerTitle: "Container results",
+      found: "Found {count} result(s) on ePort. Pick the ones to add to the list.",
+      add: "Add to list",
+      added: "Added",
+      addAll: "Add all ({count})",
+      allAdded: "All added",
+      addSuccess: "Added {count} result(s) to the list",
+      close: "Close",
     },
     vessel: {
       calendar: {

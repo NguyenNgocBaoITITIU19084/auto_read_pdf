@@ -14,8 +14,10 @@ import {
   getVessels, getVesselsPage, getVesselIds, getVesselsByIds, searchVesselsApi, deleteVessel, deleteVesselsBatch, clearVessels,
   addVesselWatchlist, getVesselWatchlist, deleteVesselWatchlist,
   addVesselWatchlistBatch, removeVesselWatchlistBatch, resyncVesselsApi,
-  vesselTrashApi,
+  vesselTrashApi, saveVesselResultsApi,
 } from '../../services/api';
+import { LookupResultsModal, LookupResultItem, NO_LOOKUP_ITEMS } from '../common/LookupResultsModal';
+import { formatEportDate } from '../../utils/vessel';
 import { tf } from '../../services/i18nFormat';
 import { ImportButton, ImportModal } from '../common/ImportModal';
 import { ExportModal } from '../common/ExportModal';
@@ -58,11 +60,21 @@ const normSite = (s?: string | null) => (s || '').trim().toUpperCase();
 const previewList = (items: string[], max = 5) =>
   items.length > max ? `${items.slice(0, max).join(', ')}, … (+${items.length - max})` : items.join(', ');
 
+const pickRaw = (row: Record<string, any>, ...keys: string[]): string => {
+  for (const k of keys) {
+    const v = row?.[k];
+    if (v !== undefined && v !== null && String(v).trim() !== '' && String(v) !== 'null') return String(v).trim();
+  }
+  return '';
+};
+
 export const VesselTab: React.FC<VesselTabProps> = ({ initialSearchQuery, onNavigateTab }) => {
   const { t, activeCollection, autoSyncEnabled, autoSyncStatus } = useApp();
   const { addToast } = useToastActions();
   const confirm = useConfirm();
   const [querying, setQuerying] = useState(false);
+  // ePort results waiting in the popup: nothing is saved until the user adds them
+  const [lookupItems, setLookupItems] = useState<LookupResultItem[] | null>(null);
   const [bulkBusy, setBulkBusy] = useState<string | null>(null);
 
   // Search in database
@@ -312,11 +324,10 @@ export const VesselTab: React.FC<VesselTabProps> = ({ initialSearchQuery, onNavi
     try {
       setQuerying(true);
       localStorage.setItem('last_vessel_site_id', siteId);
-      const res = await searchVesselsApi(activeCollection.id, siteId, vesselName.trim(), voyage.trim());
-      if (res.count > 0) {
-        addToast(`Tìm thấy ${res.count} kết quả lịch tàu khớp!`, 'success');
-        selection.clear(); // re-queried rows get new ids (ON CONFLICT REPLACE)
-        await loadData('refresh');
+      const res = await searchVesselsApi(activeCollection.id, siteId, vesselName.trim(), voyage.trim(), { save: false });
+      const rows: Record<string, any>[] = Array.isArray(res?.items) ? res.items : [];
+      if (rows.length > 0) {
+        setLookupItems(rows.map((row, idx) => toVesselLookupItem(row, idx)));
       } else {
         addToast(res.message || 'Không tìm thấy thông tin chuyến tàu khớp trên ePort', 'info');
       }
@@ -325,6 +336,34 @@ export const VesselTab: React.FC<VesselTabProps> = ({ initialSearchQuery, onNavi
     } finally {
       setQuerying(false);
     }
+  };
+
+  const toVesselLookupItem = (row: Record<string, any>, idx: number): LookupResultItem => {
+    const name = pickRaw(row, 'VESSELNAME', 'vessel_name') || vesselName.trim();
+    const voy = pickRaw(row, 'IN_OUT_VOYAGE', 'in_out_voyage');
+    const site = pickRaw(row, 'SITE_ID', 'site_id') || siteId;
+    const col = t.vessel.columns as Record<string, string>;
+    return {
+      key: `${site}|${name}|${voy}|${idx}`,
+      title: name,
+      tags: [voy, site],
+      raw: row,
+      fields: [
+        [col.agent, pickRaw(row, 'AGENT', 'agent')],
+        [col.actual_berth_time, formatEportDate(pickRaw(row, 'ACTUAL_BERTH_TIME', 'actual_berth_time'))],
+        [col.actual_departure_time, formatEportDate(pickRaw(row, 'ACTUAL_DEPATURE_TIME', 'ACTUAL_DEPARTURE_TIME', 'actual_departure_time'))],
+        [col.closing_time, formatEportDate(pickRaw(row, 'CLOSING_TIME', 'closing_time'))],
+        [col.closing_time_icd, formatEportDate(pickRaw(row, 'CLOSING_TIME_ICD', 'closing_time_icd'))],
+        [col.open_ts, formatEportDate(pickRaw(row, 'OPEN_TS', 'open_ts'))],
+      ],
+    };
+  };
+
+  const addLookupRows = async (rows: Record<string, any>[]) => {
+    if (!activeCollection) return;
+    await saveVesselResultsApi(activeCollection.id, rows);
+    selection.clear(); // re-saved rows get new ids (ON CONFLICT REPLACE)
+    await loadData('refresh');
   };
 
   const handleCopyRow = useStableCallback(async (item: VesselSchedule) => {
@@ -884,6 +923,14 @@ export const VesselTab: React.FC<VesselTabProps> = ({ initialSearchQuery, onNavi
       />
 
       {/* Modals */}
+      <LookupResultsModal
+        isOpen={lookupItems !== null}
+        onClose={() => setLookupItems(null)}
+        title={t.lookupResult.vesselTitle}
+        icon={<Ship className="w-4 h-4 text-primary-500 shrink-0" />}
+        items={lookupItems ?? NO_LOOKUP_ITEMS}
+        onAdd={addLookupRows}
+      />
       <VesselDetailModal
         isOpen={!!selectedSchedule}
         onClose={() => setSelectedSchedule(null)}

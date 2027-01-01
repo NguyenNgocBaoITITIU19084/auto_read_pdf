@@ -448,6 +448,7 @@ export const searchContainersApi = async (
   isSearchByBatch: boolean = false,
   captchaCode?: string,
   captchaSessionId?: string,
+  options: { save?: boolean } = {},
 ): Promise<any> => {
   const res = await apiClient.post('/containers/search', {
     collection_id: collectionId,
@@ -457,9 +458,13 @@ export const searchContainersApi = async (
     is_search_by_batch: isSearchByBatch,
     captcha_code: captchaCode || undefined,
     captcha_session_id: captchaSessionId || undefined,
+    save: options.save ?? true,
   });
   return res.data;
 };
+
+export const saveContainerResultsApi = async (collectionId: number, items: Record<string, any>[]) =>
+  (await apiClient.post<{ status: string; saved: number }>('/containers/save', { collection_id: collectionId, items })).data;
 
 export const deleteContainer = async (id: number): Promise<void> => {
   await apiClient.delete(`/containers/${id}`);

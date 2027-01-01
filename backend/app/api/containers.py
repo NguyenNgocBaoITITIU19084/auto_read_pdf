@@ -17,7 +17,7 @@ from backend.app.core.database import get_notification_settings
 from backend.app.schemas.models import (
     ContainerSearchRequest, ContainerWatchlistAddRequest, BatchDeleteRequest,
     ContainerWatchlistBatchAddRequest, BatchIdsRequest, ResyncRequest, ResyncResponse,
-    ContainerResyncRequest, SpItcBookingSyncRequest
+    ContainerResyncRequest, SpItcBookingSyncRequest, ContainerSaveResultsRequest
 )
 
 logger = logging.getLogger("backend.api.containers")
@@ -93,11 +93,12 @@ def _query_sp_itc_manual(payload: ContainerSearchRequest) -> dict:
         logger.warning(f"[API /containers/search] SP-ITC manual search failed: {e}")
         raise HTTPException(status_code=400, detail=str(e))
     rows = res["rows"]
-    if rows:
+    saved = bool(rows) and payload.save is not False
+    if saved:
         insert_containers(payload.collection_id, rows)
         logger.info(f"[API /containers/search] ✅ SP-ITC '{res['searched']}': saved {len(rows)} container event(s)")
     message = "" if rows else f"Không tìm thấy thông tin container {res['searched']} trên ePort SP-ITC"
-    return {"count": len(rows), "items": rows, "message": message, "searched": res["searched"],
+    return {"count": len(rows), "items": rows, "message": message, "saved": saved, "searched": res["searched"],
             "remaining": res["remaining"], "next_captcha": res["captcha"]}
 
 
@@ -116,16 +117,28 @@ def query_containers(payload: ContainerSearchRequest):
             is_search_by_in_yard=bool(payload.is_search_by_in_yard),
             is_search_by_batch=bool(payload.is_search_by_batch)
         )
-        if results:
+        saved = bool(results) and payload.save is not False
+        if saved:
             insert_containers(payload.collection_id, results)
             logger.info(f"[API /containers/search] ✅ Found and saved {len(results)} container event(s)")
+        elif results:
+            logger.info(f"[API /containers/search] ✅ Found {len(results)} container event(s) (not saved)")
         else:
             logger.warning(f"[API /containers/search] ⚠️ No container info found for '{payload.container_nos}'")
         message = "Không tìm thấy thông tin container trên ePort" if len(results) == 0 else ""
-        return {"count": len(results), "items": results, "message": message}
+        return {"count": len(results), "items": results, "message": message, "saved": saved}
     except Exception as e:
         logger.exception(f"[API /containers/search] ❌ Error querying containers: {e}")
         raise HTTPException(status_code=400, detail=str(e))
+
+@router.post("/save")
+def save_container_results(payload: ContainerSaveResultsRequest):
+    """Stores container events a look-up (save=false) returned and the user chose to add."""
+    items = [it for it in payload.items if isinstance(it, dict) and (it.get("CONTAINERNO") or it.get("containerno"))]
+    if items:
+        insert_containers(payload.collection_id, items)
+    logger.info(f"[API /containers/save] saved {len(items)} container event(s)")
+    return {"status": "success", "saved": len(items)}
 
 @router.post("/sp-itc-booking")
 def sync_sp_itc_booking(payload: SpItcBookingSyncRequest):
